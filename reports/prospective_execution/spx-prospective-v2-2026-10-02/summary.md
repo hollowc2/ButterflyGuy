@@ -3,60 +3,60 @@
 - Asset: SPX
 - Cohort label: prospective
 - Prospective start: 2026-10-02
-- Generated: 2026-11-27T02:33:47.243738+00:00
+- Generated: 2026-11-28T02:34:01.200251+00:00
 - Primary result: **stressed_marketable** (corrected midpoint is a comparison baseline only)
 
 ## Sessions
 
-- Sessions recorded: 38
+- Sessions recorded: 39
 - No signal: 1
 - Incomplete data: 1
-- Session completion coverage: 97.4%
-- Deferred sessions: 2026-11-25
-- Eligible trades: 37
+- Session completion coverage: 97.5%
+- Deferred sessions: 2026-11-27
+- Eligible trades: 38
 - Cash-settled trades: 7
 
 ## Accounting models
 
 | Model | Trades | Net P&L | Expectancy | PF | Win% | Median | Max DD | Avg MFE | MFE cap | Top-3 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| stressed_marketable | 37 | $-2,981.20 | $-80.57 | 0.678 | 16.2% | $-205.20 | $5,960.60 | $473.92 | 35.8% | 79.1% |
-| marketable | 37 | $-1,641.20 | $-44.36 | 0.797 | 18.9% | $-165.20 | $5,345.40 | $502.15 | 34.6% | 78.2% |
-| corrected_midpoint | 37 | $1,569.80 | $42.43 | 1.311 | 24.3% | $-135.20 | $2,721.40 | $559.95 | 31.9% | 76.7% |
+| stressed_marketable | 38 | $-3,556.40 | $-93.59 | 0.639 | 15.8% | $-207.70 | $6,535.80 | $476.05 | 34.7% | 79.1% |
+| marketable | 38 | $-2,176.40 | $-57.27 | 0.747 | 18.4% | $-167.70 | $5,880.60 | $504.59 | 33.5% | 78.2% |
+| corrected_midpoint | 38 | $1,236.60 | $32.54 | 1.230 | 23.7% | $-136.20 | $3,054.60 | $566.85 | 30.7% | 76.7% |
 
 ## Coverage
 
-- stressed_marketable: eligible=37 priced=37 unpriced=0 coverage=100.0% missing_entry=0 crossed_entry=0 missing_exit=0 crossed_exit=0 skipped_exit_obs=0 settlement_fallbacks=0
-- marketable: eligible=37 priced=37 unpriced=0 coverage=100.0% missing_entry=0 crossed_entry=0 missing_exit=0 crossed_exit=0 skipped_exit_obs=0 settlement_fallbacks=0
-- corrected_midpoint: eligible=37 priced=37 unpriced=0 coverage=100.0% missing_entry=0 crossed_entry=0 missing_exit=0 crossed_exit=0 skipped_exit_obs=0 settlement_fallbacks=0
+- stressed_marketable: eligible=38 priced=38 unpriced=0 coverage=100.0% missing_entry=0 crossed_entry=0 missing_exit=0 crossed_exit=0 skipped_exit_obs=0 settlement_fallbacks=0
+- marketable: eligible=38 priced=38 unpriced=0 coverage=100.0% missing_entry=0 crossed_entry=0 missing_exit=0 crossed_exit=0 skipped_exit_obs=0 settlement_fallbacks=0
+- corrected_midpoint: eligible=38 priced=38 unpriced=0 coverage=100.0% missing_entry=0 crossed_entry=0 missing_exit=0 crossed_exit=0 skipped_exit_obs=0 settlement_fallbacks=0
 
 ## stressed_marketable by half
 
 | Group | Trades | Net P&L | Expectancy | PF | Win% |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | first_half | 19 | $1,089.20 | $57.33 | 1.351 | 26.3% |
-| second_half | 18 | $-4,070.40 | $-226.13 | 0.339 | 5.6% |
+| second_half | 19 | $-4,645.60 | $-244.51 | 0.310 | 5.3% |
 
 ## stressed_marketable by settlement
 
 | Group | Trades | Net P&L | Expectancy | PF | Win% |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | cash_settled | 7 | $5,454.80 | $779.26 | 8.790 | 71.4% |
-| intraday_exit | 30 | $-8,436.00 | $-281.20 | 0.015 | 3.3% |
+| intraday_exit | 31 | $-9,011.20 | $-290.68 | 0.014 | 3.2% |
 
 ## stressed_marketable by direction
 
 | Group | Trades | Net P&L | Expectancy | PF | Win% |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | CALL | 20 | $-1,214.60 | $-60.73 | 0.695 | 15.0% |
-| PUT | 17 | $-1,766.60 | $-103.92 | 0.666 | 17.6% |
+| PUT | 18 | $-2,341.80 | $-130.10 | 0.601 | 16.7% |
 
 ## stressed_marketable by month
 
 | Group | Trades | Net P&L | Expectancy | PF | Win% |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 2026-10 | 21 | $2,979.40 | $141.88 | 1.901 | 28.6% |
-| 2026-11 | 16 | $-5,960.60 | $-372.54 | 0.000 | 0.0% |
+| 2026-11 | 17 | $-6,535.80 | $-384.46 | 0.000 | 0.0% |
 
 ## stressed_marketable by exit_reason
 
@@ -64,12 +64,12 @@
 | --- | ---: | ---: | ---: | ---: | ---: |
 | cash_settled | 7 | $5,454.80 | $779.26 | 8.790 | 71.4% |
 | drawdown_afternoon | 8 | $-1,696.60 | $-212.07 | 0.071 | 12.5% |
-| drawdown_late_morning | 4 | $-3,100.80 | $-775.20 | 0.000 | 0.0% |
+| drawdown_late_morning | 5 | $-3,676.00 | $-735.20 | 0.000 | 0.0% |
 | drawdown_morning | 18 | $-3,638.60 | $-202.14 | 0.000 | 0.0% |
 
 ## Registered endpoint
 
-- eligible_trades: 37/120 (not met)
+- eligible_trades: 38/120 (not met)
 - cash_settled_trades: 7/20 (not met)
 - stressed_winners: 6/15 (not met)
 - Endpoint reached: no
