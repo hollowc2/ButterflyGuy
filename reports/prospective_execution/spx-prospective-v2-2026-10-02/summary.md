@@ -3,7 +3,7 @@
 - Asset: SPX
 - Cohort label: prospective
 - Prospective start: 2026-10-02
-- Generated: 2026-11-28T02:34:01.200251+00:00
+- Generated: 2026-12-01T02:32:46.773098+00:00
 - Primary result: **stressed_marketable** (corrected midpoint is a comparison baseline only)
 
 ## Sessions
