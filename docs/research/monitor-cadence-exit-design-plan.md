@@ -504,9 +504,13 @@ acceptance criteria remain as registered unless explicitly amended below.
 2. **Settlement evidence and cash-settled lifecycle.** Every settlement in this
    study, baseline or counterfactual, is valued from same-session authoritative
    closing evidence for the trade date: the official index close (the
-   `daily_bars` close that `reconcile_paper_settlements.py` already uses), with
-   source and timestamp lineage. An arbitrary final intraday or post-exit spot is
-   not settlement. This is a **trade-date eligibility requirement applied to every
+   `daily_bars` close that `reconcile_paper_settlements.py` already uses).
+   `daily_bars` stores no source or load-time column, so the accepted evidence
+   is defined here: the `daily_bars` row for (trade date, `SPX`), read only after
+   the next session's collector has loaded it. The frozen eligibility ledger
+   records, per trade date, that row's close, the table/key it came from and
+   the time it was read. An arbitrary final intraday or post-exit spot is not
+   settlement. This is a **trade-date eligibility requirement applied to every
    candidate trade, whatever A0's exit, and decided before any arm is scored**: an
    arm that holds past A0's intraday exit to expiry needs the same official close
    as a trade A0 held to settlement. Missing, stale, contradictory or unverified
@@ -524,10 +528,38 @@ acceptance criteria remain as registered unless explicitly amended below.
    trade date, polling cadence or an entry-only quote does not establish this.
    Missing/conflicting attestation means exclude and count as provenance
    unavailable. Do not infer direct mode from November 17 onward by date alone.
-   Expected consequence, for the approval decision: the December 1 audit found
-   access mode absent from all eight candidates' per-trade metadata. Unless
-   deployment evidence attests their recording windows, all eight would
-   currently be excluded, and the development cohort would start from zero.
+   **Recorded provider observation (from its deployment onward):** each
+   monitor start appends `{access_mode, provider, monitor_started_at}` to the
+   trade's `metadata.market_data_access` list. Held and post-exit quotes come
+   from that same provider for the life of the process. A trade qualifies on
+   this evidence only if the list is nonempty and every entry is `direct`;
+   gaps from restarts are already caught by the 30-second coverage rule. A
+   `gateway` or `unknown` entry excludes the trade. An empty list falls back to
+   deployment evidence and otherwise excludes the trade.
+   **Earlier trades (no stamp):** attest each recording window from the paper
+   release and deployment records: the effective `SCHWAB_ACCESS_MODE` and
+   container start times covering entry through the close. The result per trade
+   is recorded in the eligibility ledger before outcomes are scored. The
+   December 1 audit found access mode absent from all candidates' per-trade
+   metadata, so these trades depend on that deployment evidence.
+   **Deployment-evidence inventory (read-only, 2026-12-02 ~04:00 UTC; outcomes
+   not viewed).** Paper SPX ran four containers over the nine completed
+   candidates (trades 417–440). Each window below has no container restart, and
+   every session's entry through close falls inside one window:
+
+   | Container start (UTC) | Evidence through | Trades | Access-mode evidence |
+   |---|---|---|---|
+   | 11-17 00:36:51 | 11-18 21:52 (370d110 `paper.before`) | 417, 420 | Release record `.rollbacks/spx-a283610-20261116`: `SCHWAB_ACCESS_MODE_SPX=direct` |
+   | 11-19 02:40:17 | 11-19 22:08 (bd870ae `paper.before`) | 422 | Same record: `SCHWAB_ACCESS_MODE=direct` |
+   | 11-19 22:09:06 | 11-20 21:07 (fe051d6 `paper.before`) | 426 | Same record: `SCHWAB_ACCESS_MODE=direct` |
+   | 11-23 22:52:27 | 12-02 03:40 (replaced by the reporting release) | 428, 432, 435, 437, 440 | Inferred, not recorded on the container: compose default `${SCHWAB_ACCESS_MODE_SPX:-direct}` (unchanged since 2026-08-24); `.env` has no SPX override and was last modified 11-23 15:45, before the start. Its replacement renders identically except the image, and shows `direct`. |
+
+   The XSP and NDX containers ran gateway mode in the same period; that does not
+   affect SPX. This inventory supports direct access for all nine. It does not
+   by itself qualify any trade: coverage, settlement and as-live matching are
+   still decided in the frozen eligibility ledger. The fourth window's evidence
+   is configuration-derived; the owner should state at approval whether that
+   suffices.
 4. **Cohort boundary.** Recompute the ordered eligibility ledger under the approved
    amendment before scoring outcomes. Freeze each included/excluded trade ID,
    reason and input hash. The first 30 eligible paper trades develop, the next 30

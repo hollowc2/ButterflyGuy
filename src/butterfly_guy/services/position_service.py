@@ -37,6 +37,7 @@ from butterfly_guy.core.time_utils import (
 from butterfly_guy.data.chain_utils import iter_chain_options
 from butterfly_guy.data.providers import (
     CollectorMarketDataProvider,
+    DirectSchwabMarketDataProvider,
     GatewayAuthoritativeMarketDataProvider,
 )
 from butterfly_guy.data.schemas import ButterflyCandidate, OptionQuote, TradeRecord
@@ -69,6 +70,7 @@ from butterfly_guy.execution.order_manager import (
     parse_broker_fill,
     walk_orders,
 )
+from butterfly_guy.gateway_client.shadow import ShadowComparingMarketDataProvider
 from butterfly_guy.notify import send_async as notify_telegram
 from butterfly_guy.position.position_manager import (
     PositionManager,
@@ -316,6 +318,24 @@ def final_regular_session_close_from_candles(
     return closes[-1]
 
 
+# Research eligibility evidence (monitor-cadence plan, Amendment 2): which read path
+# produced the held and post-exit quotes. Appended per monitor start, so a restart
+# that changes the path stays visible.
+MARKET_DATA_ACCESS_KEY = "market_data_access"
+
+
+def market_data_access(provider: Any) -> dict[str, str]:
+    """Classify the quote path; anything unrecognized is ``unknown``, never direct."""
+    if isinstance(provider, GatewayAuthoritativeMarketDataProvider):
+        mode = "gateway"
+    elif isinstance(provider, (DirectSchwabMarketDataProvider, SchwabClientWrapper,
+                               ShadowComparingMarketDataProvider)):
+        mode = "direct"  # the shadow provider always returns its direct read
+    else:
+        mode = "unknown"
+    return {"access_mode": mode, "provider": provider.__class__.__name__}
+
+
 class PositionService:
     """Monitors open positions and manages exits via the profit state machine."""
 
@@ -421,6 +441,19 @@ class PositionService:
         poll_interval = self.config.position_data.poll_interval_seconds
 
         log.info("position_monitor_started", trade_id=trade.trade_id)
+        access = {
+            **market_data_access(getattr(self, "market_data", None)),
+            "monitor_started_at": now_utc().isoformat(),
+        }
+        # Background, so a slow DB cannot delay the first poll.
+        access_task = asyncio.create_task(self._best_effort(
+            "market_data_access_metadata",
+            self.trade_queries.append_metadata_item(
+                trade.trade_id, MARKET_DATA_ACCESS_KEY, access,
+            ),
+        ))
+        self._background_tasks.add(access_task)
+        access_task.add_done_callback(self._background_tasks.discard)
 
         exited = False
         market_data_failures = 0

@@ -409,6 +409,24 @@ class TradeQueries:
             json.dumps(metadata),
         )
 
+    async def append_metadata_item(self, trade_id: int, key: str, item: dict[str, Any]) -> None:
+        """Append to a metadata list, keeping earlier items (e.g. from before a restart)."""
+        await self.db.pool.execute(
+            """
+            UPDATE butterfly_trades
+            SET metadata = jsonb_set(
+                COALESCE(metadata, '{}'::jsonb), ARRAY[$2::text],
+                CASE WHEN jsonb_typeof(metadata->$2::text) = 'array'
+                     THEN metadata->$2::text ELSE '[]'::jsonb END
+                || jsonb_build_array($3::jsonb)
+            )
+            WHERE id = $1
+            """,
+            trade_id,
+            key,
+            json.dumps(item),
+        )
+
     async def get_open_trades(self, underlying: str) -> list[dict]:
         rows = await self.db.pool.fetch(
             """
