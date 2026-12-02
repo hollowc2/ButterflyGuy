@@ -222,9 +222,13 @@ verify_live() {
 export_evidence() {
   # report_spx_live_test.py runs inside the live container, so it reads the live DB only.
   # docker cp cannot read the container's tmpfs /tmp, so stream it out with tar.
-  docker exec -i "$LIVE_C" python - --date "$DATE" --out-dir /tmp/spx-live-evidence \
+  # The exporter refuses existing output directories. Keep every capture in a new
+  # workspace, including repeated captures before the final close-out.
+  local workspace
+  workspace=$(docker exec "$LIVE_C" mktemp -d /tmp/spx-live-evidence.XXXXXXXX) || return 1
+  docker exec -i "$LIVE_C" python - --date "$DATE" --out-dir "$workspace/export" \
     <"$REL/tools/report_spx_live_test.py" \
-    && docker exec "$LIVE_C" tar -C /tmp/spx-live-evidence -cf - . | tar -C "$1" -xf -
+    && docker exec "$LIVE_C" tar -C "$workspace/export" -cf - . | tar -C "$1" -xf -
 }
 
 save_logs() { docker logs "$LIVE_C" >"$1/container.log" 2>&1; }

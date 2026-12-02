@@ -12,15 +12,32 @@ if [ "$(running "$LIVE_C")" = 0 ]; then
 fi
 
 out="$D/evidence-$(date -u +%Y%m%dT%H%M%SZ)"
-act mkdir -p "$out"
+rc=0
+failures=()
+if ! act mkdir -p "$out"; then
+  rc=1
+  failures+=("output directory")
+fi
 if act export_evidence "$out"; then
   ev="evidence saved to $out"
 else
   ev="evidence export FAILED"
+  rc=1
+  failures+=("evidence export")
 fi
-act save_logs "$out" || echo "$(ts) saving container logs FAILED"
-act paired_report "$out" || echo "$(ts) paired report FAILED"
+if ! act save_logs "$out"; then
+  echo "$(ts) saving container logs FAILED"
+  rc=1
+  failures+=("container logs")
+fi
+if ! act paired_report "$out"; then
+  echo "$(ts) paired report FAILED"
+  rc=1
+  failures+=("paired report")
+fi
 echo "$(ts) $ev"
+artifact_note=""
+[ "${#failures[@]}" = 0 ] || artifact_note=" ⚠️ close-out incomplete: ${failures[*]}."
 
 p0=$(cat "$D/paper.fingerprint" 2>/dev/null)
 paper_note="paper untouched"
@@ -28,11 +45,13 @@ paper_note="paper untouched"
 
 if live_flat_for_stop; then
   if stop_live; then
-    notify "🏁 $LABEL $DATE closed: broker & $LIVE_DB flat, $ev, live container stopped, $paper_note."
+    notify "🏁 $LABEL $DATE closed: broker & $LIVE_DB flat, $ev, live container stopped, $paper_note.$artifact_note" || rc=1
   else
-    notify "🚨 $LABEL $DATE: flat but the live container did not stop. Check Helios: $D/closeout.log"
+    rc=1
+    notify "🚨 $LABEL $DATE: flat but the live container did not stop. Check Helios: $D/closeout.log$artifact_note" || rc=1
   fi
 else
-  notify "⚠️ $LABEL $DATE: not flat yet (broker positions/orders or an open live trade, e.g. settlement not posted). Live container left running (no new entries after today). $ev. Stop it once flat: $D/stop-live.sh. $paper_note."
+  notify "⚠️ $LABEL $DATE: not flat yet (broker positions/orders or an open live trade, e.g. settlement not posted). Live container left running (no new entries after today). $ev. Stop it once flat: $D/stop-live.sh. $paper_note.$artifact_note" || rc=1
 fi
 echo "=== $(ts) close-out done"
+exit "$rc"

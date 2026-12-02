@@ -15,6 +15,12 @@ is archived with the historical deployment records.
 None of them creates, recreates, restarts or stops `butterfly_spx_app`.
 `tests/test_spx_live_scripts.py` enforces this for every path.
 
+Every evidence capture uses a fresh container temporary directory, preserving earlier
+captures. Close-out still attempts its guarded stop if an export, log capture or paired
+report fails. It returns nonzero for those failures, a failed stop, or an unaccepted
+notification, even when the live container stopped safely. Check both the service result
+and the `STOPPED` marker; a successful stop alone does not establish complete evidence.
+
 ## Per session
 
 1. Copy this directory to `/opt/butterflyguy-releases/spx-live-<DATE>-<sha7>/`.
