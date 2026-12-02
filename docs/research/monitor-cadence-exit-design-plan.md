@@ -366,8 +366,9 @@ a plan while deferring deployment until after the market settles. It does not
 change the approved arm grid, selection criteria, confirmation split, trading
 configuration or order routing. Research outcomes do not authorize activation.
 Following the independent review, the proposed changes to inclusion and settlement
-requirements below are **blocked pending owner approval of draft Amendment 2**.
-Calling them implementation repairs does not exempt them from amendment review.
+requirements below were held for owner review and are now governed by **Amendment 2**
+(owner-approved 2026-12-01 20:41 PT). Calling them implementation repairs did not
+exempt them from amendment review.
 The approved plan before this addendum is preserved with the
 [readiness manifest](../../reports/research/spx-monitor-cadence-exit/readiness-20261201T1659Z/manifest.json).
 
@@ -486,13 +487,12 @@ and two replay-mechanics defects need correction. The next executable research
 step is Phase 1's offline regressions and repairs; the next post-market evidence
 step is a fresh, non-overwriting capture after session close and verified close-out.
 
-## Draft Amendment 2 — pending owner approval, December 1
+## Amendment 2 — owner-approved 2026-12-01 20:41 PT (2026-12-02 04:41 UTC)
 
-**Status: proposed, not in force. No owner approval has been recorded.** This
-draft was prepared before any C1–C6 development outcomes were computed in the
-readiness audit. No research helper or inclusion rule has been changed to apply it.
-Approval must name this amendment and be recorded with its date/time before those
-changes or any economic selection run. The six arms, thresholds and economic
+**Status: in force.** Corey approved it on 2026-12-01 at 20:41 PT
+(2026-12-02 04:41 UTC), writing: "i approve 2   1 trade is enough". It was drafted and
+approved before any C1–C6 development outcome was computed. At approval, no
+research helper or inclusion rule had yet been changed to apply it. The six arms, thresholds and economic
 acceptance criteria remain as registered unless explicitly amended below.
 
 1. **Calendar close.** Replace literal 16:00 ET inclusion/coverage bounds with the
@@ -558,8 +558,8 @@ acceptance criteria remain as registered unless explicitly amended below.
    affect SPX. This inventory supports direct access for all nine. It does not
    by itself qualify any trade: coverage, settlement and as-live matching are
    still decided in the frozen eligibility ledger. The fourth window's evidence
-   is configuration-derived; the owner should state at approval whether that
-   suffices.
+   is configuration-derived. At approval, the owner accepted that evidence as
+   sufficient ("1 trade is enough", taken as answering that question).
 4. **Cohort boundary.** Recompute the ordered eligibility ledger under the approved
    amendment before scoring outcomes. Freeze each included/excluded trade ID,
    reason and input hash. The first 30 eligible paper trades develop, the next 30
@@ -586,4 +586,4 @@ The inventory and release-config hash verification are preserved in
 [`lifecycle-review-20261201T1810`](../../reports/execution_audits/spx-live-2026-12-01/lifecycle-review-20261201T1810/).
 After approval, first add offline failing regressions for these amended rules and
 repair only the research helper. No economic run, strategy/routing activation,
-deployment or service restart is authorized by this draft.
+deployment or service restart is authorized by this amendment.
