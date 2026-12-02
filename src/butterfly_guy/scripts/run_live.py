@@ -1258,6 +1258,8 @@ async def main() -> None:
         exit_notifications = ExitNotifications(
             db, config.strategy.underlying, instance_role, notifier,
             enabled=config.strategy.underlying == "SPX",
+            broker=schwab if not config.execution.paper_trading else None,
+            paper_trading=config.execution.paper_trading,
         )
         # Account warnings use Discord for every asset, independently of trade alerts.
         account_monitor = AccountMonitor(

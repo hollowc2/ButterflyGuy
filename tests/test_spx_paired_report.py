@@ -131,6 +131,18 @@ def test_cash_settled_paper_trade_backs_out_only_the_entry_fee():
     assert p["pnl_usd"] == -185.4
 
 
+def test_multi_lot_paper_report_backs_out_per_spread_commission_once():
+    paper = _trade(418, entry=1.90, exit_price=1.60, paper=True)
+    paper["quantity"] = 3
+    p = pair_report(DAY, [paper], [], [], [], paper_commission_per_contract=1.15)["paper"][0]
+    assert p["entry_fill"] == 1.854 and p["exit_fill"] == 1.646
+    assert p["paper_fees_backed_out_usd"] == 27.6
+    assert p["net_pnl_usd"] == -90.0
+    assert p["gross_pnl_usd"] == -62.4
+    assert p["exit_fill_time_basis"] == "modeled paper fill"
+    assert p["exit_signal_to_fill_uncertainty_s"] is None
+
+
 def test_fill_check_uses_order_time_marks_and_reports_drift_apart():
     # Selection mark 1.85 but 1.95 at the order: 0.10 is drift, only 0.05 is fill cost.
     # Exit signal mark 1.65, 1.60 at the order, filled 1.30.
@@ -219,6 +231,36 @@ def test_one_bot_without_a_trade_shows_its_last_entry_decisions():
 def test_paper_row_in_the_live_db_is_flagged():
     report = pair_report(DAY, [_trade(418, paper=True)], [_trade(5, paper=True)], [], [])
     assert report["flags"][0].startswith("live DB holds a paper trade")
+
+
+@pytest.mark.parametrize("cash,status", [
+    ({"fee_status": "unavailable"}, "unavailable"),
+    ({"fee_status": "confirmed", "gross_pnl_usd": -1.0, "actual_fees_usd": 9.22,
+      "net_pnl_usd": -10.22}, "stale"),
+])
+def test_live_fees_needing_manual_review_are_flagged(cash, status):
+    live = _trade(100_000)
+    live["metadata"] = json.dumps({**json.loads(live["metadata"]), "broker_cash_pnl": cash})
+
+    report = pair_report(DAY, [], [live], [], [])
+
+    assert report["live"][0]["fee_status"] == status
+    assert report["live"][0]["actual_fees_usd"] is None
+    assert any(f.startswith(f"live trade 100000 broker fees {status}: ")
+               for f in report["flags"])
+
+
+@pytest.mark.parametrize("cash", [None, {"fee_status": "pending"},
+                                  {"fee_status": "read_error"}])
+def test_retrying_live_fees_are_not_flagged_for_manual_review(cash):
+    live = _trade(100_000)
+    if cash:
+        live["metadata"] = json.dumps({**json.loads(live["metadata"]),
+                                       "broker_cash_pnl": cash})
+
+    flags = pair_report(DAY, [], [live], [], [])["flags"]
+
+    assert not any("manual review" in f for f in flags)
 
 
 def test_session_window_is_the_eastern_calendar_day():

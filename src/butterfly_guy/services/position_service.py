@@ -75,6 +75,7 @@ from butterfly_guy.position.position_manager import (
     PositionQuotesUnavailableError,
     fly_settlement_value,
 )
+from butterfly_guy.position.profit_policy import effective_drawdown_threshold
 from butterfly_guy.position.state_machine import ProfitStateMachine
 from butterfly_guy.reports.live_performance import trade_pnl_dollars
 from butterfly_guy.risk.risk_engine import RiskEngine
@@ -1755,6 +1756,13 @@ class PositionService:
             at_utc,
             max_lag_seconds=DB_EXIT_PARITY_MAX_LAG_SECONDS,
         )
+        settings = self.config.profit_management
+        regime = settings.regimes.get(pos_state.time_regime)
+        threshold = effective_drawdown_threshold(
+            strategy=settings.strategy, entry_price=pos_state.entry_price,
+            peak_value=pos_state.peak_value, regime_config=regime,
+            protector_settings=settings.profitprotector,
+        ) if regime is not None else None
         return build_exit_mark_parity(
             candidate=candidate,
             live_quotes=quotes,
@@ -1766,6 +1774,7 @@ class PositionService:
             snapshot=snapshot,
             underlying=underlying,
             expiration=expiration,
+            drawdown_threshold=threshold,
         )
 
     async def _record_monitoring_leg_quotes(

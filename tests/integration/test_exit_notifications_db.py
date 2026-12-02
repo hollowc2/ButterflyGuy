@@ -6,6 +6,7 @@ import json
 import os
 import uuid
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,6 +23,7 @@ from butterfly_guy.risk.risk_engine import RiskEngine
 from butterfly_guy.scripts.spx_live_db import dsn_for
 from butterfly_guy.services.exit_notifications import ExitNotifications
 from tests.integration.test_spx_live_db import _settings
+from tests.test_live_trade_accounting import evidence, live_trade
 from tests.test_position_service_settlement import _monitor_patches, _pos_state, _telemetry_service
 
 NOW = dt.datetime(2026, 11, 23, 16, 7, tzinfo=dt.timezone.utc)
@@ -250,4 +252,122 @@ async def test_monitor_one_exit_one_accounting_update_despite_delivery_failure(
     service.risk_engine.record_pnl.assert_awaited_once()
     risk = await risk_queries.get_or_create(DAY, "SPX")
     assert float(risk["realized_pnl"]) == pnl_dollars
+    assert (await state(db, trade_id))["exit_notification_status"] == "sent"
+
+
+async def insert_live_fixture(db):
+    trade = live_trade()
+    trade["trade_date"] = dt.date(2026, 12, 1)
+    for key in ("center_strike", "lower_strike", "upper_strike", "entry_price"):
+        trade[key] = Decimal(trade[key])
+    queries = TradeQueries(db, instance_role="live")
+    trade_id = await queries.insert_trade({**trade, "underlying": "SPX"})
+    await queries.close_trade(trade_id, 1.80, trade["exit_time"], "drawdown_morning", -2.05, 4.10)
+    return trade_id
+
+
+async def test_late_posted_fees_update_an_accepted_receipt_once_without_rebooking(notification_db):
+    db = notification_db
+    trade_id = await insert_live_fixture(db)
+    await db.pool.execute(
+        "UPDATE butterfly_trades SET metadata = metadata || "
+        "'{\"exit_notification_status\":\"sent\","
+        "\"exit_notification_accepted_at\":\"2026-12-01T15:10:00+00:00\"}'::jsonb "
+        "WHERE id = $1", trade_id,
+    )
+    notifier = SimpleNamespace(notify_exit=AsyncMock(return_value=True))
+    broker = SimpleNamespace(get_transactions_for_day=AsyncMock(return_value=[]))
+    now = dt.datetime(2026, 12, 1, 16, tzinfo=dt.timezone.utc)
+    worker_instance = worker(db, notifier, role="live", broker=broker, paper_trading=False)
+    await worker_instance.tick(now)
+    notifier.notify_exit.assert_not_awaited()  # original gross receipt was already accepted
+    assert (await state(db, trade_id))["broker_cash_pnl"]["fee_status"] == "pending"
+    broker.get_transactions_for_day.return_value = evidence()["transactions"]
+    await worker_instance.tick(now + dt.timedelta(minutes=14, seconds=59))
+    assert broker.get_transactions_for_day.await_count == 1
+    await worker_instance.tick(now + dt.timedelta(minutes=15))
+    assert notifier.notify_exit.await_args.kwargs["accounting"]["net_pnl_usd"] == -214.22
+    assert notifier.notify_exit.await_args.kwargs["fee_update"] is True
+    assert (await state(db, trade_id))["exit_notification_status"] == "sent"
+    assert (await state(db, trade_id))["exit_notification_accepted_at"] \
+        == "2026-12-01T15:10:00+00:00"
+    assert (await state(db, trade_id))["exit_fee_update_accepted_at"] \
+        == (now + dt.timedelta(minutes=15)).isoformat()
+    await worker(db, notifier, role="live", broker=broker, paper_trading=False).tick(
+        now + dt.timedelta(minutes=16),
+    )
+    notifier.notify_exit.assert_awaited_once()
+    row = await db.pool.fetchrow("SELECT pnl FROM butterfly_trades WHERE id=$1", trade_id)
+    assert float(row["pnl"]) == -2.05
+
+
+async def test_pending_fees_wait_and_transient_errors_back_off_across_restarts(notification_db):
+    db = notification_db
+    trade_id = await insert_live_fixture(db)
+    now = dt.datetime(2026, 12, 1, 16, tzinfo=dt.timezone.utc)
+    broker = SimpleNamespace(get_transactions_for_day=AsyncMock(return_value=[]))
+    notifier = SimpleNamespace(notify_exit=AsyncMock(return_value=True))
+
+    async def tick(minutes):
+        await worker(db, notifier, role="live", broker=broker, paper_trading=False).tick(
+            now + dt.timedelta(minutes=minutes),
+        )
+
+    await tick(0)
+    first = await state(db, trade_id)
+    await tick(1)
+    assert await state(db, trade_id) == first  # no repeated writes while not due
+    assert broker.get_transactions_for_day.await_count == 1
+    broker.get_transactions_for_day.side_effect = TimeoutError("temporary read failure")
+    for minute, deadline in ((15, 30), (30, 60), (60, 120), (120, 180)):
+        await tick(minute)
+        cash = (await state(db, trade_id))["broker_cash_pnl"]
+        assert cash["fee_status"] == "read_error"
+        assert cash["next_check_at"] == (now + dt.timedelta(minutes=deadline)).isoformat()
+    assert broker.get_transactions_for_day.await_count == 5
+    notifier.notify_exit.assert_awaited_once()
+    broker.get_transactions_for_day.side_effect = None
+    broker.get_transactions_for_day.return_value = evidence()["transactions"]
+    await tick(180)
+    assert (await state(db, trade_id))["broker_cash_pnl"]["fee_status"] == "confirmed"
+    assert notifier.notify_exit.await_count == 2
+    assert notifier.notify_exit.await_args.kwargs["fee_update"] is True
+
+
+async def test_ambiguous_cash_stops_automatic_fee_reads(notification_db):
+    db = notification_db
+    trade_id = await insert_live_fixture(db)
+    transactions = evidence()["transactions"]
+    transactions[0]["netAmount"] = 999
+    broker = SimpleNamespace(get_transactions_for_day=AsyncMock(return_value=transactions))
+    notifier = SimpleNamespace(notify_exit=AsyncMock(return_value=True))
+    instance = worker(db, notifier, role="live", broker=broker, paper_trading=False)
+    now = dt.datetime(2026, 12, 1, 16, tzinfo=dt.timezone.utc)
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        await instance.tick(now)
+        assert (await state(db, trade_id))["broker_cash_pnl"]["fee_status"] == "unavailable"
+        await instance.tick(now + dt.timedelta(days=1))
+    broker.get_transactions_for_day.assert_awaited_once()
+    notifier.notify_exit.assert_awaited_once()
+    review = [e for e in logs if e["event"] == "exit_fee_manual_review_required"]
+    assert [e["trade_id"] for e in review] == [trade_id]  # logged once, not per tick
+
+
+async def test_stale_confirmed_cash_does_not_block_original_receipt(notification_db):
+    from butterfly_guy.reports.trade_accounting import posted_trade_accounting
+
+    db = notification_db
+    trade_id = await insert_live_fixture(db)
+    cash = posted_trade_accounting(evidence()["transactions"], live_trade())
+    await db.pool.execute(
+        "UPDATE butterfly_trades SET exit_price=1.75, metadata=metadata || $2::jsonb WHERE id=$1",
+        trade_id, json.dumps({"broker_cash_pnl": cash}),
+    )
+    notifier = SimpleNamespace(notify_exit=AsyncMock(return_value=True))
+    await worker(db, notifier, role="live", paper_trading=False).tick(
+        dt.datetime(2026, 12, 1, 16, tzinfo=dt.timezone.utc),
+    )
+    assert notifier.notify_exit.await_args.kwargs["accounting"]["fee_status"] == "stale"
     assert (await state(db, trade_id))["exit_notification_status"] == "sent"

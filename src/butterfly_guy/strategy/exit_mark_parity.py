@@ -55,6 +55,7 @@ def build_exit_mark_parity(
     snapshot: dict[str, Any] | None,
     underlying: str,
     expiration,
+    drawdown_threshold: float | None = None,
 ) -> dict[str, object]:
     """Return a JSON-serializable Schwab vs DB exit mark comparison."""
     strikes = [candidate.lower_strike, candidate.center_strike, candidate.upper_strike]
@@ -94,7 +95,15 @@ def build_exit_mark_parity(
 
     fly_delta = round(live_fly_mark - db_fly_mark, 4)
     drawdown_exit = exit_reason.startswith("drawdown_")
-    replay_would_miss = drawdown_exit and fly_delta < -0.01
+    db_drawdown = (live_peak - db_fly_mark) / live_peak if live_peak > 0 else None
+    live_drawdown = (live_peak - live_fly_mark) / live_peak if live_peak > 0 else None
+    # A higher snapshot mark may still trigger the same exit. This is only a
+    # same-peak threshold comparison, not a replay of historical state/confirmation.
+    replay_would_miss = (
+        live_drawdown >= drawdown_threshold > db_drawdown
+        if drawdown_exit and drawdown_threshold is not None and db_drawdown is not None
+        else None
+    )
 
     base.update(
         {
@@ -105,6 +114,9 @@ def build_exit_mark_parity(
             "fly_mark_delta": fly_delta,
             "db_legs": _legs_payload(db_by_strike, strikes),
             "replay_would_miss_drawdown": replay_would_miss,
+            "drawdown_threshold": drawdown_threshold,
+            "db_drawdown_pct": round(db_drawdown * 100, 4) if db_drawdown is not None else None,
+            "comparison_scope": "same_live_peak_threshold_only",
         }
     )
     return base

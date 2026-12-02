@@ -226,6 +226,8 @@ class DiscordNotifier:
         manual_detail: str | None = None,
         exit_time: "dt.datetime | None" = None,
         instance_role: str | None = None,
+        accounting: dict | None = None,
+        fee_update: bool = False,
     ) -> bool:
         """Post an exit; *manual_detail* marks a close the operator made in Schwab."""
         emoji = "✅" if pnl > 0 else "❌"
@@ -245,16 +247,47 @@ class DiscordNotifier:
             except Exception:
                 pass
         title = "BUTTERFLY CLOSED MANUALLY" if manual_detail else "BUTTERFLY EXITED"
+        if fee_update:
+            title = "BUTTERFLY FEE UPDATE"
         role_prefix = f"[{instance_role.upper()}] " if instance_role else ""
         manual_line = f"> 🖐️ {manual_detail}\n" if manual_detail else ""
+        accounting_line = ""
+        pnl_label = "P&L"
+        if accounting is not None:
+            pnl_label = "Ledger P&L"
+            gross = accounting.get("gross_pnl_usd")
+            status = accounting["fee_status"]
+            if gross is not None:
+                accounting_line = f"> Gross: **${gross:+.2f}** | "
+            else:
+                accounting_line = "> "
+            if status == "confirmed":
+                accounting_line += (
+                    f"Posted broker fees: **${accounting['actual_fees_usd']:.2f}** | "
+                    f"Net: **${accounting['net_pnl_usd']:+.2f}**\n"
+                )
+            elif status == "provisional":
+                accounting_line += (
+                    "Broker fees/settlement pending; provisional net: "
+                    f"${accounting['net_pnl_usd']:+.2f}\n"
+                )
+            else:
+                accounting_line += f"Broker fees: {status}; net unavailable\n"
+        update_line = (
+            "> Accounting update for the previously reported close.\n" if fee_update else ""
+        )
+        footer = ("Posted fee reconciliation." if fee_update
+                  else "EOD chart follows after market close.")
         msg = (
             f"{emoji} **{role_prefix}{underlying} {title}** #{trade_id}\n"
+            f"{update_line}"
             f"> **{direction}** | Reason: `{exit_reason}`\n"
             f"{manual_line}"
             f"> Entry: ${entry_price:.2f} → Exit: ${exit_price:.2f}\n"
-            f"> P&L: **{pnl_str}** ({pnl_pct_str}) | Peak: ${peak_value:.2f}\n"
+            f"> {pnl_label}: **{pnl_str}** ({pnl_pct_str}) | Peak: ${peak_value:.2f}\n"
+            f"{accounting_line}"
             f"> Time: {now_et.strftime('%H:%M:%S ET')}{duration_str}\n"
-            f"> EOD chart follows after market close."
+            f"> {footer}"
         )
         return await self._post(msg, redact_errors=True)
 
