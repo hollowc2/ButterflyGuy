@@ -1,7 +1,8 @@
 """Retry closed-trade Discord receipts independently of position management.
 
 Delivery is at least once: acceptance followed by a lost acknowledgment or failed
-receipt commit can produce a duplicate. The worker never calls a broker or books P&L.
+receipt commit can produce a duplicate. Optional live transaction reads reconcile
+reporting metadata only; the worker never submits orders or books ledger P&L.
 """
 
 from __future__ import annotations
@@ -9,15 +10,20 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+from typing import Any
 
 from butterfly_guy.core.logging import get_logger
 from butterfly_guy.core.time_utils import EASTERN
 from butterfly_guy.db.connection import DatabasePool
+from butterfly_guy.reports.trade_accounting import posted_trade_accounting, trade_accounting
 from butterfly_guy.services.notifier import DiscordNotifier
 
 log = get_logger(__name__)
 RETRY_SECONDS = 60
 DELIVERY_TIMEOUT_SECONDS = 15
+FEE_READ_TIMEOUT_SECONDS = 10
+FEE_RECHECK_SECONDS = 15 * 60
+FEE_READ_BACKOFF_MAX_SECONDS = 60 * 60
 
 
 def trade_notifier(
@@ -34,12 +40,15 @@ class ExitNotifications:
     def __init__(
         self, db: DatabasePool, underlying: str, role: str | None,
         notifier: DiscordNotifier | None, *, enabled: bool,
+        broker: Any = None, paper_trading: bool = True,
     ) -> None:
         self.db = db
         self.underlying = underlying
         self.role = role
         self.notifier = notifier
         self.enabled = enabled
+        self.broker = broker
+        self.paper_trading = paper_trading
 
     async def run(self) -> None:
         """Poll even outside market hours; a restart resumes CLOSED pending rows."""
@@ -53,6 +62,13 @@ class ExitNotifications:
 
     async def tick(self, now: dt.datetime | None = None) -> None:
         now = now or dt.datetime.now(dt.timezone.utc)
+        if self.enabled and not self.paper_trading and self.broker is not None:
+            try:
+                async with asyncio.timeout(DELIVERY_TIMEOUT_SECONDS):
+                    await self._reconcile_fees(now)
+            except Exception as error:
+                # Failed cash evidence must not prevent the original gross receipt.
+                log.warning("exit_fee_reconciliation_failed", error_type=type(error).__name__)
         async with self.db.pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 """
@@ -79,6 +95,7 @@ class ExitNotifications:
             metadata = row["metadata"]
             if isinstance(metadata, str):
                 metadata = json.loads(metadata)
+            fee_update = metadata.get("exit_notification_kind") == "fee_update"
             state = {
                 "exit_notification_status": "pending",
                 "exit_notification_retry_at": (
@@ -116,13 +133,18 @@ class ExitNotifications:
                             entry_time=row["entry_time"], exit_time=row["exit_time"],
                             quantity=row["quantity"], manual_detail=detail,
                             instance_role=self.role,
+                            accounting=None if self.paper_trading else trade_accounting(dict(row)),
+                            fee_update=fee_update,
                         )
                     if accepted is True:
                         state.update(
                             exit_notification_status="sent",
-                            exit_notification_accepted_at=now.isoformat(),
                             exit_notification_error=None,
                         )
+                        if fee_update:
+                            state["exit_fee_update_accepted_at"] = now.isoformat()
+                        elif not metadata.get("exit_notification_accepted_at"):
+                            state["exit_notification_accepted_at"] = now.isoformat()
                     else:
                         state["exit_notification_error"] = "not_accepted"
                 except Exception as error:
@@ -135,3 +157,73 @@ class ExitNotifications:
                 "UPDATE butterfly_trades SET metadata = metadata || $2::jsonb WHERE id = $1",
                 row["id"], json.dumps(state),
             )
+
+    async def _reconcile_fees(self, now: dt.datetime) -> None:
+        """Retry recent closed live fills even after their gross receipt was accepted.
+
+        Poll due sessions at 15-minute intervals; failed reads back off to one hour.
+        Permanent ambiguous attribution needs manual review, not repeated API reads;
+        the transition is logged once.
+        A confirmed transition reuses the outbox for an explicitly labeled fee update.
+        The window includes today and the preceding seven dates. No ledger P&L is rewritten.
+        """
+        rows = await self.db.pool.fetch(
+            """
+            SELECT * FROM butterfly_trades
+            WHERE underlying = $1 AND status = 'CLOSED' AND exit_reason <> 'cash_settled'
+              AND trade_date BETWEEN $2::date - 7 AND $2::date
+              AND NOT metadata ? 'paper_fill_model'
+              AND COALESCE(metadata->>'exit_notification_role', $3, '') = COALESCE($3, '')
+              AND COALESCE(metadata->'broker_cash_pnl'->>'fee_status', 'pending')
+                    NOT IN ('confirmed', 'unavailable')
+              AND (metadata->'broker_cash_pnl'->>'next_check_at' IS NULL
+                   OR (metadata->'broker_cash_pnl'->>'next_check_at')::timestamptz <= $4)
+            ORDER BY trade_date, id
+            """,
+            self.underlying, now.astimezone(EASTERN).date(), self.role, now,
+        )
+        days = {}
+        for row in rows:
+            day = row["trade_date"]
+            if day not in days:
+                try:
+                    async with asyncio.timeout(FEE_READ_TIMEOUT_SECONDS):
+                        days[day] = await self.broker.get_transactions_for_day(day)
+                except Exception as error:
+                    log.warning("exit_fee_read_failed", error_type=type(error).__name__)
+                    days[day] = None
+            metadata = row["metadata"] or {}
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            if days[day] is None:
+                failures = (metadata.get("broker_cash_pnl") or {}).get("read_failures", 0) + 1
+                delay = min(FEE_READ_BACKOFF_MAX_SECONDS,
+                            FEE_RECHECK_SECONDS * 2 ** min(failures - 1, 2))
+                cash = {"fee_status": "read_error", "read_failures": failures}
+            else:
+                cash = posted_trade_accounting(days[day], dict(row))
+                delay = FEE_RECHECK_SECONDS
+            if cash["fee_status"] in {"pending", "read_error"}:
+                cash["next_check_at"] = (now + dt.timedelta(seconds=delay)).isoformat()
+            cash.update(checked_at=now.isoformat(), source="schwab_transactions")
+            result = await self.db.pool.execute(
+                """
+                UPDATE butterfly_trades SET metadata = metadata || $2::jsonb ||
+                  CASE WHEN $3 AND metadata->>'exit_notification_status' = 'sent'
+                       THEN jsonb_build_object('exit_notification_status', 'pending',
+                                               'exit_notification_kind', 'fee_update')
+                       ELSE '{}'::jsonb END
+                WHERE id = $1
+                  AND COALESCE(metadata->'broker_cash_pnl'->>'fee_status', 'pending')
+                        NOT IN ('confirmed', 'unavailable')
+                  AND (metadata->'broker_cash_pnl'->>'next_check_at' IS NULL
+                       OR (metadata->'broker_cash_pnl'->>'next_check_at')::timestamptz <= $4)
+                """,
+                row["id"], json.dumps({"broker_cash_pnl": cash}),
+                cash["fee_status"] == "confirmed",
+                now,
+            )
+            if cash["fee_status"] == "unavailable" and result == "UPDATE 1":
+                # Terminal: automatic reads stop, so surface it once for manual review.
+                log.warning("exit_fee_manual_review_required", trade_id=row["id"],
+                            fee_status="unavailable", role=self.role)

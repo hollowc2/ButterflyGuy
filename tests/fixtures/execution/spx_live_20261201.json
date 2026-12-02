@@ -1,0 +1,884 @@
+{
+  "session": "2026-12-01",
+  "retrieved_at": "2026-12-01T16:11:02.277980+00:00",
+  "provider": "Schwab orders/transactions; ButterflyGuy TimescaleDB",
+  "orders": [
+    {
+      "quantity": 1.0,
+      "filledQuantity": 1.0,
+      "remainingQuantity": 0.0,
+      "status": "FILLED",
+      "enteredTime": "2026-12-01T15:09:26+0000",
+      "closeTime": "2026-12-01T15:09:38+0000"
+    },
+    {
+      "quantity": 1.0,
+      "filledQuantity": 1.0,
+      "remainingQuantity": 0.0,
+      "status": "FILLED",
+      "enteredTime": "2026-12-01T15:00:13+0000",
+      "closeTime": "2026-12-01T15:00:14+0000"
+    }
+  ],
+  "transactions": [
+    {
+      "time": "2026-12-01T15:09:38+0000",
+      "type": "TRADE",
+      "status": "VALID",
+      "tradeDate": "2026-12-01T05:00:00+0000",
+      "netAmount": 250.78,
+      "transferItems": [
+        {
+          "amount": 0.65,
+          "cost": -0.65,
+          "feeType": "COMMISSION",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.01,
+          "cost": -0.01,
+          "feeType": "OPT_REG_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.56,
+          "cost": -0.56,
+          "feeType": "INDEX_OPTION_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": -1.0,
+          "cost": 252.0,
+          "price": 2.52,
+          "positionEffect": "CLOSING",
+          "instrument": {
+            "assetType": "OPTION",
+            "symbol": "SPXW  261201C07425000"
+          }
+        }
+      ]
+    },
+    {
+      "time": "2026-12-01T15:09:38+0000",
+      "type": "TRADE",
+      "status": "VALID",
+      "tradeDate": "2026-12-01T05:00:00+0000",
+      "netAmount": -86.26,
+      "transferItems": [
+        {
+          "amount": 1.3,
+          "cost": -1.3,
+          "feeType": "COMMISSION",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.02,
+          "cost": -0.02,
+          "feeType": "OPT_REG_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.94,
+          "cost": -0.94,
+          "feeType": "INDEX_OPTION_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 2.0,
+          "cost": -84.0,
+          "price": 0.42,
+          "positionEffect": "CLOSING",
+          "instrument": {
+            "assetType": "OPTION",
+            "symbol": "SPXW  261201C07465000"
+          }
+        }
+      ]
+    },
+    {
+      "time": "2026-12-01T15:09:38+0000",
+      "type": "TRADE",
+      "status": "VALID",
+      "tradeDate": "2026-12-01T05:00:00+0000",
+      "netAmount": 10.87,
+      "transferItems": [
+        {
+          "amount": 0.65,
+          "cost": -0.65,
+          "feeType": "COMMISSION",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.01,
+          "cost": -0.01,
+          "feeType": "OPT_REG_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.47,
+          "cost": -0.47,
+          "feeType": "INDEX_OPTION_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": -1.0,
+          "cost": 12.0,
+          "price": 0.12,
+          "positionEffect": "CLOSING",
+          "instrument": {
+            "assetType": "OPTION",
+            "symbol": "SPXW  261201C07505000"
+          }
+        }
+      ]
+    },
+    {
+      "time": "2026-12-01T15:00:14+0000",
+      "type": "TRADE",
+      "status": "VALID",
+      "tradeDate": "2026-12-01T05:00:00+0000",
+      "netAmount": -535.22,
+      "transferItems": [
+        {
+          "amount": 0.65,
+          "cost": -0.65,
+          "feeType": "COMMISSION",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.01,
+          "cost": -0.01,
+          "feeType": "OPT_REG_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.56,
+          "cost": -0.56,
+          "feeType": "INDEX_OPTION_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 1.0,
+          "cost": -534.0,
+          "price": 5.34,
+          "positionEffect": "OPENING",
+          "instrument": {
+            "assetType": "OPTION",
+            "symbol": "SPXW  261201C07425000"
+          }
+        }
+      ]
+    },
+    {
+      "time": "2026-12-01T15:00:14+0000",
+      "type": "TRADE",
+      "status": "VALID",
+      "tradeDate": "2026-12-01T05:00:00+0000",
+      "netAmount": -26.13,
+      "transferItems": [
+        {
+          "amount": 0.65,
+          "cost": -0.65,
+          "feeType": "COMMISSION",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.01,
+          "cost": -0.01,
+          "feeType": "OPT_REG_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.47,
+          "cost": -0.47,
+          "feeType": "INDEX_OPTION_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 1.0,
+          "cost": -25.0,
+          "price": 0.25,
+          "positionEffect": "OPENING",
+          "instrument": {
+            "assetType": "OPTION",
+            "symbol": "SPXW  261201C07505000"
+          }
+        }
+      ]
+    },
+    {
+      "time": "2026-12-01T15:00:14+0000",
+      "type": "TRADE",
+      "status": "VALID",
+      "tradeDate": "2026-12-01T05:00:00+0000",
+      "netAmount": 171.74,
+      "transferItems": [
+        {
+          "amount": 1.3,
+          "cost": -1.3,
+          "feeType": "COMMISSION",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.02,
+          "cost": -0.02,
+          "feeType": "OPT_REG_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": 0.94,
+          "cost": -0.94,
+          "feeType": "INDEX_OPTION_FEE",
+          "instrument": {
+            "assetType": "CURRENCY",
+            "symbol": "CURRENCY_USD"
+          }
+        },
+        {
+          "amount": -2.0,
+          "cost": 174.0,
+          "price": 0.87,
+          "positionEffect": "OPENING",
+          "instrument": {
+            "assetType": "OPTION",
+            "symbol": "SPXW  261201C07465000"
+          }
+        }
+      ]
+    }
+  ],
+  "trades": [
+    {
+      "id": 100001,
+      "trade_date": "2026-12-01",
+      "direction": "CALL",
+      "wing_width": 40,
+      "center_strike": "7465.00",
+      "lower_strike": "7425.00",
+      "upper_strike": "7505.00",
+      "entry_price": "3.8500",
+      "entry_time": "2026-12-01 15:00:14+00:00",
+      "exit_price": "1.8000",
+      "exit_time": "2026-12-01 15:09:38+00:00",
+      "exit_reason": "drawdown_morning",
+      "pnl": "-2.0500",
+      "peak_value": "4.1000",
+      "lower_symbol": "SPXW  261201C07425000",
+      "center_symbol": "SPXW  261201C07465000",
+      "upper_symbol": "SPXW  261201C07505000",
+      "quantity": 1,
+      "status": "CLOSED",
+      "metadata": {
+        "vix": 20.15,
+        "entry_spot": 7392.18,
+        "prev_close": 7344.73,
+        "pending_exit": {
+          "reason": "drawdown_morning",
+          "signal_time": "2026-12-01T10:09:24.763940-05:00",
+          "mark_at_signal": 1.6
+        },
+        "active_sigmas": [
+          0.25,
+          0.5,
+          0.75
+        ],
+        "active_widths": [
+          20,
+          30,
+          40
+        ],
+        "vix_timestamp": "2026-12-01T15:00:00.005387+00:00",
+        "per_width_bests": [
+          {
+            "cost": 2.98,
+            "width": 30,
+            "center": 7455.0,
+            "reward_risk": 9.0671
+          },
+          {
+            "cost": 3.83,
+            "width": 40,
+            "center": 7465.0,
+            "reward_risk": 9.4439
+          }
+        ],
+        "exit_mark_parity": {
+          "db_legs": [
+            {
+              "ask": 2.75,
+              "bid": 2.7,
+              "mark": 2.73,
+              "strike": 7425.0
+            },
+            {
+              "ask": 0.5,
+              "bid": 0.45,
+              "mark": 0.48,
+              "strike": 7465.0
+            },
+            {
+              "ask": 0.15,
+              "bid": 0.1,
+              "mark": 0.13,
+              "strike": 7505.0
+            }
+          ],
+          "trade_id": 100001,
+          "available": true,
+          "live_legs": [
+            {
+              "ask": 2.25,
+              "bid": 2.2,
+              "mark": 2.23,
+              "strike": 7425.0
+            },
+            {
+              "ask": 0.4,
+              "bid": 0.35,
+              "mark": 0.38,
+              "strike": 7465.0
+            },
+            {
+              "ask": 0.15,
+              "bid": 0.1,
+              "mark": 0.13,
+              "strike": 7505.0
+            }
+          ],
+          "live_peak": 4.1,
+          "wing_width": 40,
+          "db_fly_mark": 1.9,
+          "exit_reason": "drawdown_morning",
+          "center_strike": 7465.0,
+          "live_fly_mark": 1.6,
+          "fly_mark_delta": -0.3,
+          "live_spread_bid": 1.5,
+          "db_snapshot_time": "2026-12-01T15:09:00.001483+00:00",
+          "live_drawdown_pct": 61.0,
+          "snapshot_lag_seconds": 24.761927,
+          "replay_would_miss_drawdown": true
+        },
+        "selection_method": "VIX",
+        "selection_parity": {
+          "db_spot": 7396.41,
+          "available": true,
+          "live_spot": 7392.18,
+          "db_selected": {
+            "cost": 3.72,
+            "mark": 3.72,
+            "width": 40,
+            "center": 7470.0,
+            "reward_risk": 9.7527,
+            "rr_distance": 0.2473
+          },
+          "width_match": true,
+          "center_match": false,
+          "db_per_width": [
+            {
+              "cost": 2.92,
+              "mark": 2.92,
+              "width": 30,
+              "center": 7460.0,
+              "reward_risk": 9.274,
+              "rr_distance": 0.726
+            },
+            {
+              "cost": 3.72,
+              "mark": 3.72,
+              "width": 40,
+              "center": 7470.0,
+              "reward_risk": 9.7527,
+              "rr_distance": 0.2473
+            }
+          ],
+          "ranking_flip": false,
+          "live_selected": {
+            "cost": 3.83,
+            "mark": 3.83,
+            "width": 40,
+            "center": 7465.0,
+            "reward_risk": 9.4439,
+            "rr_distance": 0.5561
+          },
+          "live_per_width": [
+            {
+              "cost": 2.98,
+              "mark": 2.98,
+              "width": 30,
+              "center": 7455.0,
+              "reward_risk": 9.0671,
+              "rr_distance": 0.9329
+            },
+            {
+              "cost": 3.83,
+              "mark": 3.83,
+              "width": 40,
+              "center": 7465.0,
+              "reward_risk": 9.4439,
+              "rr_distance": 0.5561
+            }
+          ],
+          "db_snapshot_time": "2026-12-01T15:00:00.005387+00:00",
+          "per_width_deltas": [
+            {
+              "db_rr": 9.274,
+              "width": 30,
+              "db_cost": 2.92,
+              "db_mark": 2.92,
+              "live_rr": 9.0671,
+              "rr_delta": -0.2069,
+              "db_center": 7460.0,
+              "live_cost": 2.98,
+              "live_mark": 2.98,
+              "cost_delta": 0.06,
+              "mark_delta": 0.06,
+              "live_center": 7455.0,
+              "center_match": false
+            },
+            {
+              "db_rr": 9.7527,
+              "width": 40,
+              "db_cost": 3.72,
+              "db_mark": 3.72,
+              "live_rr": 9.4439,
+              "rr_delta": -0.3088,
+              "db_center": 7470.0,
+              "live_cost": 3.83,
+              "live_mark": 3.83,
+              "cost_delta": 0.11,
+              "mark_delta": 0.11,
+              "live_center": 7465.0,
+              "center_match": false
+            }
+          ],
+          "db_pick_rr_distance": 0.2472999999999992,
+          "snapshot_lag_seconds": 10.268613,
+          "live_pick_rr_distance": 0.5561000000000007
+        },
+        "exit_ladder_steps": [
+          {
+            "ask": 1.7,
+            "bid": 1.5000000000000002,
+            "mark": 1.5999999999999999,
+            "step": 0,
+            "limit": 1.8,
+            "filled": true
+          }
+        ],
+        "exit_signal_reason": "drawdown_morning",
+        "exit_mark_at_signal": 1.6,
+        "entry_spot_timestamp": "2026-12-01T10:00:10.670486-05:00",
+        "exit_notification_role": "live",
+        "exit_notification_error": null,
+        "exit_notification_status": "sent",
+        "exit_notification_attempts": 1,
+        "exit_notification_retry_at": "2026-12-01T15:10:51.710995+00:00",
+        "exit_secondary_work_pending": false,
+        "selected_chain_snapshot_time": "2026-12-01T10:00:10.274000-05:00",
+        "exit_notification_accepted_at": "2026-12-01T15:09:51.710995+00:00"
+      },
+      "underlying": "SPX"
+    }
+  ],
+  "intents": [
+    {
+      "id": 100002,
+      "underlying": "SPX",
+      "trade_date": "2026-12-01",
+      "trade_id": 100001,
+      "side": "ENTRY",
+      "status": "FILLED",
+      "limit_price": "4.0000",
+      "quantity": 1,
+      "candidate_snapshot": {
+        "execution_observations": [
+          {
+            "phase": "before_submit",
+            "quote": {
+              "legs": [
+                {
+                  "ask": 5.5,
+                  "bid": 5.3,
+                  "mark": 5.4,
+                  "strike": 7425.0,
+                  "symbol": "SPXW  261201C07425000",
+                  "midpoint": 5.4,
+                  "quote_time_ms": 1796137212602
+                },
+                {
+                  "ask": 0.95,
+                  "bid": 0.9,
+                  "mark": 0.93,
+                  "strike": 7465.0,
+                  "symbol": "SPXW  261201C07465000",
+                  "midpoint": 0.925,
+                  "quote_time_ms": 1796137212606
+                },
+                {
+                  "ask": 0.3,
+                  "bid": 0.2,
+                  "mark": 0.25,
+                  "strike": 7505.0,
+                  "symbol": "SPXW  261201C07505000",
+                  "midpoint": 0.25,
+                  "quote_time_ms": 1796137212561
+                }
+              ],
+              "source": "DirectSchwabMarketDataProvider",
+              "spread": {
+                "ask": 4.0,
+                "bid": 3.6,
+                "mark": 3.79
+              },
+              "received_at": "2026-12-01T15:00:13.220925+00:00",
+              "requested_at": "2026-12-01T15:00:12.537522+00:00"
+            },
+            "limit_price": 4.0,
+            "observed_at": "2026-12-01T15:00:13.223950+00:00",
+            "timing_note": "local observation; fill-detected quotes follow broker execution",
+            "quote_available": true,
+            "paper_slippage_per_spread": 0.05,
+            "paper_commission_per_contract": 1.15
+          },
+          {
+            "phase": "broker_acknowledged",
+            "quote": {
+              "legs": [
+                {
+                  "ask": 5.5,
+                  "bid": 5.3,
+                  "mark": 5.4,
+                  "strike": 7425.0,
+                  "symbol": "SPXW  261201C07425000",
+                  "midpoint": 5.4,
+                  "quote_time_ms": 1796137212602
+                },
+                {
+                  "ask": 0.95,
+                  "bid": 0.9,
+                  "mark": 0.93,
+                  "strike": 7465.0,
+                  "symbol": "SPXW  261201C07465000",
+                  "midpoint": 0.925,
+                  "quote_time_ms": 1796137212606
+                },
+                {
+                  "ask": 0.3,
+                  "bid": 0.2,
+                  "mark": 0.25,
+                  "strike": 7505.0,
+                  "symbol": "SPXW  261201C07505000",
+                  "midpoint": 0.25,
+                  "quote_time_ms": 1796137212561
+                }
+              ],
+              "source": "DirectSchwabMarketDataProvider",
+              "spread": {
+                "ask": 4.0,
+                "bid": 3.6,
+                "mark": 3.79
+              },
+              "received_at": "2026-12-01T15:00:13.220925+00:00",
+              "requested_at": "2026-12-01T15:00:12.537522+00:00"
+            },
+            "limit_price": null,
+            "observed_at": "2026-12-01T15:00:13.857065+00:00",
+            "timing_note": "local observation; fill-detected quotes follow broker execution",
+            "quote_available": true,
+            "paper_slippage_per_spread": 0.05,
+            "paper_commission_per_contract": 1.15
+          },
+          {
+            "phase": "fill_detected",
+            "quote": {
+              "legs": [
+                {
+                  "ask": 5.3,
+                  "bid": 5.2,
+                  "mark": 5.25,
+                  "strike": 7425.0,
+                  "symbol": "SPXW  261201C07425000",
+                  "midpoint": 5.25,
+                  "quote_time_ms": 1796137216966
+                },
+                {
+                  "ask": 0.9,
+                  "bid": 0.85,
+                  "mark": 0.88,
+                  "strike": 7465.0,
+                  "symbol": "SPXW  261201C07465000",
+                  "midpoint": 0.875,
+                  "quote_time_ms": 1796137216971
+                },
+                {
+                  "ask": 0.3,
+                  "bid": 0.2,
+                  "mark": 0.25,
+                  "strike": 7505.0,
+                  "symbol": "SPXW  261201C07505000",
+                  "midpoint": 0.25,
+                  "quote_time_ms": 1796137216447
+                }
+              ],
+              "source": "DirectSchwabMarketDataProvider",
+              "spread": {
+                "ask": 3.8999999999999995,
+                "bid": 3.6000000000000005,
+                "mark": 3.74
+              },
+              "received_at": "2026-12-01T15:00:17.627670+00:00",
+              "requested_at": "2026-12-01T15:00:16.890007+00:00"
+            },
+            "limit_price": null,
+            "observed_at": "2026-12-01T15:00:17.628691+00:00",
+            "timing_note": "local observation; fill-detected quotes follow broker execution",
+            "quote_available": true,
+            "paper_slippage_per_spread": 0.05,
+            "paper_commission_per_contract": 1.15
+          }
+        ]
+      },
+      "last_broker_status": "FILLED",
+      "raw_broker_payload": {
+        "status": "FILLED",
+        "quantity": 1.0,
+        "closeTime": "2026-12-01T15:00:14+0000",
+        "enteredTime": "2026-12-01T15:00:13+0000",
+        "filledQuantity": 1.0,
+        "remainingQuantity": 0.0
+      },
+      "created_at": "2026-12-01 15:00:13.224294+00:00",
+      "updated_at": "2026-12-01 16:10:56.052799+00:00"
+    },
+    {
+      "id": 100003,
+      "underlying": "SPX",
+      "trade_date": "2026-12-01",
+      "trade_id": 100001,
+      "side": "EXIT",
+      "status": "FILLED",
+      "limit_price": "1.8000",
+      "quantity": 1,
+      "candidate_snapshot": {
+        "execution_observations": [
+          {
+            "phase": "before_submit",
+            "quote": {
+              "legs": [
+                {
+                  "ask": 2.25,
+                  "bid": 2.2,
+                  "mark": 2.23,
+                  "strike": 7425.0,
+                  "symbol": "SPXW  261201C07425000",
+                  "midpoint": 2.225,
+                  "quote_time_ms": 1796137764879
+                },
+                {
+                  "ask": 0.4,
+                  "bid": 0.35,
+                  "mark": 0.38,
+                  "strike": 7465.0,
+                  "symbol": "SPXW  261201C07465000",
+                  "midpoint": 0.375,
+                  "quote_time_ms": 1796137764868
+                },
+                {
+                  "ask": 0.15,
+                  "bid": 0.1,
+                  "mark": 0.13,
+                  "strike": 7505.0,
+                  "symbol": "SPXW  261201C07505000",
+                  "midpoint": 0.125,
+                  "quote_time_ms": 1796137764866
+                }
+              ],
+              "source": "DirectSchwabMarketDataProvider",
+              "spread": {
+                "ask": 1.7,
+                "bid": 1.5000000000000002,
+                "mark": 1.5999999999999999
+              },
+              "received_at": "2026-12-01T15:09:25.444769+00:00",
+              "requested_at": "2026-12-01T15:09:24.764038+00:00"
+            },
+            "limit_price": 1.8,
+            "observed_at": "2026-12-01T15:09:26.161408+00:00",
+            "timing_note": "local observation; fill-detected quotes follow broker execution",
+            "quote_available": true,
+            "paper_slippage_per_spread": 0.05,
+            "paper_commission_per_contract": 1.15
+          },
+          {
+            "phase": "broker_acknowledged",
+            "quote": {
+              "legs": [
+                {
+                  "ask": 2.25,
+                  "bid": 2.2,
+                  "mark": 2.23,
+                  "strike": 7425.0,
+                  "symbol": "SPXW  261201C07425000",
+                  "midpoint": 2.225,
+                  "quote_time_ms": 1796137764879
+                },
+                {
+                  "ask": 0.4,
+                  "bid": 0.35,
+                  "mark": 0.38,
+                  "strike": 7465.0,
+                  "symbol": "SPXW  261201C07465000",
+                  "midpoint": 0.375,
+                  "quote_time_ms": 1796137764868
+                },
+                {
+                  "ask": 0.15,
+                  "bid": 0.1,
+                  "mark": 0.13,
+                  "strike": 7505.0,
+                  "symbol": "SPXW  261201C07505000",
+                  "midpoint": 0.125,
+                  "quote_time_ms": 1796137764866
+                }
+              ],
+              "source": "DirectSchwabMarketDataProvider",
+              "spread": {
+                "ask": 1.7,
+                "bid": 1.5000000000000002,
+                "mark": 1.5999999999999999
+              },
+              "received_at": "2026-12-01T15:09:25.444769+00:00",
+              "requested_at": "2026-12-01T15:09:24.764038+00:00"
+            },
+            "limit_price": null,
+            "observed_at": "2026-12-01T15:09:26.533875+00:00",
+            "timing_note": "local observation; fill-detected quotes follow broker execution",
+            "quote_available": true,
+            "paper_slippage_per_spread": 0.05,
+            "paper_commission_per_contract": 1.15
+          },
+          {
+            "phase": "fill_detected",
+            "quote": {
+              "legs": [
+                {
+                  "ask": 2.55,
+                  "bid": 2.5,
+                  "mark": 2.53,
+                  "strike": 7425.0,
+                  "symbol": "SPXW  261201C07425000",
+                  "midpoint": 2.525,
+                  "quote_time_ms": 1796137778646
+                },
+                {
+                  "ask": 0.45,
+                  "bid": 0.4,
+                  "mark": 0.43,
+                  "strike": 7465.0,
+                  "symbol": "SPXW  261201C07465000",
+                  "midpoint": 0.42500000000000004,
+                  "quote_time_ms": 1796137778645
+                },
+                {
+                  "ask": 0.15,
+                  "bid": 0.1,
+                  "mark": 0.13,
+                  "strike": 7505.0,
+                  "symbol": "SPXW  261201C07505000",
+                  "midpoint": 0.125,
+                  "quote_time_ms": 1796137778508
+                }
+              ],
+              "source": "DirectSchwabMarketDataProvider",
+              "spread": {
+                "ask": 1.8999999999999997,
+                "bid": 1.7000000000000002,
+                "mark": 1.7999999999999998
+              },
+              "received_at": "2026-12-01T15:09:39.194623+00:00",
+              "requested_at": "2026-12-01T15:09:38.574309+00:00"
+            },
+            "limit_price": null,
+            "observed_at": "2026-12-01T15:09:39.196646+00:00",
+            "timing_note": "local observation; fill-detected quotes follow broker execution",
+            "quote_available": true,
+            "paper_slippage_per_spread": 0.05,
+            "paper_commission_per_contract": 1.15
+          }
+        ]
+      },
+      "last_broker_status": "FILLED",
+      "raw_broker_payload": {
+        "status": "FILLED",
+        "quantity": 1.0,
+        "closeTime": "2026-12-01T15:09:38+0000",
+        "enteredTime": "2026-12-01T15:09:26+0000",
+        "filledQuantity": 1.0,
+        "remainingQuantity": 0.0
+      },
+      "created_at": "2026-12-01 15:09:26.162252+00:00",
+      "updated_at": "2026-12-01 16:10:56.050726+00:00"
+    }
+  ],
+  "limitations": [
+    "Quotes at fill detection are after execution, not exchange execution-time NBBO.",
+    "Expiration cash flows may post next day; export again after settlement.",
+    "Account-wide manual trades are included when they share the pilot session and SPX root."
+  ],
+  "provenance": {
+    "source": "reports/execution_audits/spx-live-2026-12-01/entry-review-20261201T1611/evidence.redacted.json",
+    "sha256": "c961973cca24659a7a27b5ee23d5071de7b64d62d5552c004561cb39328ccaee",
+    "scope": "Reduced offline fixture; identifiers and unrelated broker fields omitted."
+  }
+}

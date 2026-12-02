@@ -80,6 +80,7 @@ def test_build_exit_mark_parity_flags_replay_miss_on_lower_live_mark():
         live_peak=1.92,
         live_drawdown_pct=60.4,
         exit_reason="drawdown_morning",
+        drawdown_threshold=0.60,
         snapshot=snapshot,
         underlying="SPX",
         expiration=dt.date(2026, 5, 20),
@@ -107,3 +108,20 @@ def test_build_exit_mark_parity_unavailable_without_snapshot():
 
     assert report["available"] is False
     assert report["live_fly_mark"] == 0.76
+
+
+def test_lower_live_mark_is_not_a_missed_signal_when_both_marks_cross_threshold():
+    report = build_exit_mark_parity(
+        candidate=_candidate(), live_quotes={}, live_fly_mark=0.50, live_peak=3.0,
+        live_drawdown_pct=83.33, exit_reason="drawdown_morning",
+        drawdown_threshold=0.60,
+        snapshot={"snapshot_time": dt.datetime(2026, 5, 20, 14, 13, tzinfo=dt.timezone.utc),
+                  "lag_seconds": 24.0,
+                  "rows": [{"strike": s, "option_type": "CALL", "bid": m - .05,
+                            "ask": m + .05, "mark": m}
+                           for s, m in ((7410., 1.98), (7430., .73), (7450., .32))]},
+        underlying="SPX", expiration=dt.date(2026, 5, 20),
+    )
+    assert report["db_fly_mark"] == 0.84
+    assert report["db_drawdown_pct"] == 72.0
+    assert report["replay_would_miss_drawdown"] is False

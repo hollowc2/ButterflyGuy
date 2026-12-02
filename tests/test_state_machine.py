@@ -1,5 +1,8 @@
 """Tests for the profit management state machine."""
 
+from pathlib import Path
+
+import yaml
 from structlog.testing import capture_logs
 
 from butterfly_guy.core.config import ProfitManagementSettings, QuoteQualitySettings, TimeRegime
@@ -28,6 +31,22 @@ def make_settings() -> ProfitManagementSettings:
         },
         exit_before_close_minutes=0,
     )
+
+
+def test_december_1_peak_value_trailer_allows_a_loss_after_a_small_gain():
+    """Use the recorded config without changing or optimizing its thresholds."""
+    settings = ProfitManagementSettings.model_validate(
+        yaml.safe_load(Path("configs/config.yaml").read_text())["profit_management"]
+    )
+    machine = ProfitStateMachine(settings)
+    assert machine.evaluate(make_pos(entry=3.85, current=4.10, peak=4.10, pnl=.25)) is None
+    # Holding the live peak/state fixed isolates the captured quote difference.
+    assert machine.evaluate(make_pos(entry=3.85, current=1.90, peak=4.10, pnl=-1.95,
+                                     drawdown=(4.10 - 1.90) / 4.10)) is None
+    signal = machine.evaluate(make_pos(entry=3.85, current=1.60, peak=4.10, pnl=-2.25,
+                                       drawdown=(4.10 - 1.60) / 4.10))
+    assert signal.reason == "drawdown_morning"
+    assert signal.target_credit == 1.60
 
 
 def make_pos(

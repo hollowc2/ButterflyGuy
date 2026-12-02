@@ -9,8 +9,9 @@ P&L are shown separately and never counted as fill cost. A paper fill books the 
 price, so the report backs it out of paper's fills and P&L.
 
 The two bots often pick different flies from near-tied candidates, so live minus paper P&L
-mixes selection, path and fills. The live fill check prices live's own fly at its order-time
-marks (paper's mark model, before fees) and isolates the fill cost on every live trade.
+mixes selection, path and fills. The live fill check compares live's own fly with its
+before-submit marks. This benchmark includes movement while the order works; it is
+not isolated slippage. Posted fees/net cash are additional reporting-only fields.
 
 Order-time marks are the fly quote seen just before each order: the FILLED intent's
 before_submit observation for live, the execution diagnostics for paper. On a wide fly they
@@ -30,6 +31,7 @@ import json
 from typing import Any
 
 from butterfly_guy.core.time_utils import EASTERN, PACIFIC
+from butterfly_guy.reports.trade_accounting import trade_accounting
 
 # Entry decisions worth showing when a bot did not trade.
 NO_TRADE_EVENTS = (
@@ -59,7 +61,7 @@ FROM (
 ) g
 """
 INTENT_MARKS_SQL = """
-SELECT side, candidate_snapshot->'execution_observations' AS observations
+SELECT side, candidate_snapshot->'execution_observations' AS observations, raw_broker_payload
 FROM broker_order_intents
 WHERE trade_id = $1 AND status = 'FILLED'
 ORDER BY id
@@ -99,7 +101,43 @@ def intent_order_marks(rows: list[dict[str, Any]]) -> dict[str, float | None]:
 
 
 def _iso(value: Any) -> dt.datetime | None:
-    return dt.datetime.fromisoformat(value) if isinstance(value, str) else None
+    return dt.datetime.fromisoformat(value) if isinstance(value, str) else value
+
+
+def intent_execution_details(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Submission, broker fill and later detection are distinct observations."""
+    details = {}
+    for row in rows:
+        observations = row.get("observations") or []
+        if isinstance(observations, str):
+            observations = json.loads(observations)
+        payload = row.get("raw_broker_payload") or {}
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        before = next((o for o in observations if o.get("phase") == "before_submit"), {})
+        detected = next((o for o in observations if o.get("phase") == "fill_detected"), {})
+        quote = before.get("quote") or {}
+        received = _iso(quote.get("received_at"))
+        quote_times = [dt.datetime.fromtimestamp(leg["quote_time_ms"] / 1000, dt.timezone.utc)
+                       for leg in quote.get("legs", []) if leg.get("quote_time_ms")]
+        entered, filled = _iso(payload.get("enteredTime")), _iso(payload.get("closeTime"))
+        details[row["side"]] = {
+            "before_submit_at": before.get("observed_at"),
+            "quote_requested_at": quote.get("requested_at"),
+            "quote_received_at": quote.get("received_at"),
+            "oldest_leg_quote_age_at_receive_s": round(
+                (received - min(quote_times)).total_seconds(), 4
+            ) if received and quote_times else None,
+            "broker_entered_at": payload.get("enteredTime"),
+            "broker_filled_at": payload.get("closeTime"),
+            "broker_working_s": round((filled - entered).total_seconds(), 4)
+            if filled and entered else None,
+            "broker_timestamp_resolution_s": 1.0,
+            "broker_working_time_uncertainty_s": 1.0,
+            "fill_detected_at": detected.get("observed_at"),
+            "fill_detected_quote_is_execution_nbbo": False,
+        }
+    return details
 
 
 def _pt_tenths(ts: dt.datetime | None) -> str | None:
@@ -119,7 +157,7 @@ def summarize_trade(
     quantity = int(row.get("quantity") or 1)
     # Mirrors OrderManager._commission: the per-side fee booked into a paper fill price.
     side_fee = (
-        4 * quantity * paper_commission_per_contract / 100
+        4 * paper_commission_per_contract / 100
         if meta.get("paper_fill_model") and paper_commission_per_contract is not None
         else 0.0
     )
@@ -139,6 +177,9 @@ def summarize_trade(
             live_fees = round((gross - float(pnl)) * 100 * quantity, 2)
             pnl = gross
     intent_marks = row.get("intent_order_marks") or {}
+    signal = meta.get("pending_exit") or meta.get("suppressed_exit_signal") or {}
+    signal_time = _iso(signal.get("signal_time"))
+    exit_time = _iso(row.get("exit_time"))
     entry_order_mark = _num(
         (meta.get("entry_execution_diagnostics") or {}).get("observed_mark")
     )
@@ -152,6 +193,9 @@ def summarize_trade(
         )
         if exit_order_mark is None:
             exit_order_mark = intent_marks.get("EXIT")
+    accounting = trade_accounting(row)
+    if meta.get("paper_fill_model") and paper_commission_per_contract is not None:
+        accounting["gross_pnl_usd"] = None if pnl is None else round(pnl * 100 * quantity, 2)
     return {
         "trade_id": row["id"],
         "status": row["status"],
@@ -174,6 +218,13 @@ def summarize_trade(
         "entry_drift": _diff(entry_order_mark, entry_mark),
         "entry_vs_order_mark": _diff(entry_fill, entry_order_mark),
         "exit_time_pt": _pt(row.get("exit_time")),
+        "exit_signal_time_pt": _pt_tenths(signal_time),
+        "exit_signal_at": signal.get("signal_time"),
+        "exit_signal_to_fill_s": round((exit_time - signal_time).total_seconds(), 4)
+        if signal_time and exit_time else None,
+        "exit_fill_time_basis": "modeled paper fill" if meta.get("paper_fill_model")
+        else "broker timestamp (~±1 s)",
+        "exit_signal_to_fill_uncertainty_s": None if meta.get("paper_fill_model") else 1.0,
         "exit_reason": row.get("exit_reason"),
         "exit_mark": exit_mark,
         "exit_fill": exit_fill,
@@ -184,6 +235,10 @@ def summarize_trade(
         "pnl_usd": None if pnl is None else round(pnl * 100 * quantity, 2),
         "paper_fees_backed_out_usd": round((side_fee + exit_fee) * 100 * quantity, 2),
         "live_fees_in_db_pnl_usd": live_fees,
+        **accounting,
+        "entry_snapshot_comparison": meta.get("selection_parity"),
+        "exit_snapshot_comparison": meta.get("exit_mark_parity"),
+        "execution_timing": row.get("intent_execution_details") or {},
         "paper_fill_model": meta.get("paper_fill_model"),
         "per_width_bests": meta.get("per_width_bests") or [],
         "monitor_polls": row.get("monitor_polls"),
@@ -233,10 +288,43 @@ def pair_report(
         "paper": paper,
         "live": live,
         "flags": [],
+        "limitations": [
+            "Before-submit marks are benchmarks, not execution-time NBBO; their fill gaps "
+            "include market movement while orders work, not only execution quality.",
+            "Quotes captured after fill detection follow execution "
+            "and are not execution-time NBBO.",
+            "Snapshot lag measures observation timing, not the age of every constituent quote.",
+            "Paper fills include modeled commissions; posted live fees "
+            "are separate from gross P&L.",
+        ],
     }
     if rate_limited is not None:
         report["rate_limited"] = rate_limited
     flags = report["flags"]
+    for trade in live:
+        if trade["fee_status"] in {"unavailable", "stale"}:
+            flags.append(
+                f"live trade {trade['trade_id']} broker fees {trade['fee_status']}: "
+                "automatic fee reconciliation stopped; manual review required"
+            )
+        selection = trade["entry_snapshot_comparison"] or {}
+        if selection.get("available") and selection.get("center_match") is False:
+            flags.append(
+                f"entry snapshot differs: live center "
+                f"{(selection.get('live_selected') or {}).get('center')} vs snapshot "
+                f"{(selection.get('db_selected') or {}).get('center')}; snapshot lag "
+                f"{selection.get('snapshot_lag_seconds')} s, spot "
+                f"{selection.get('live_spot')} vs {selection.get('db_spot')}"
+            )
+        parity = trade["exit_snapshot_comparison"] or {}
+        if parity.get("available") and abs(parity.get("fly_mark_delta") or 0) > 0.01:
+            flags.append(
+                f"exit snapshot differs: live signal {parity.get('live_fly_mark')} vs "
+                f"snapshot {parity.get('db_fly_mark')}; snapshot lag "
+                f"{float(parity['snapshot_lag_seconds']):.2f} s. "
+                f"Comparison uses the same live peak {parity.get('live_peak')}; "
+                "it does not reproduce replay peak/state or signal timing."
+            )
     if live and any(t["paper_fill_model"] for t in live):
         flags.append("live DB holds a paper trade (rehearsal or misconfiguration)")
     if live:
@@ -269,14 +357,23 @@ def pair_report(
                 "differences may be timing, not fills"
             )
     same_fly = (p["direction"], p["strikes"]) == (q["direction"], q["strikes"])
+    symbol_keys = ("lower_symbol", "center_symbol", "upper_symbol")
+    if all(paper_trades[0].get(k) and live_trades[0].get(k) for k in symbol_keys):
+        same_fly = same_fly and all(paper_trades[0][k] == live_trades[0][k] for k in symbol_keys)
     if not same_fly:
         flags.append(
             f"different fly: paper {p['direction']} {p['strikes']} vs "
             f"live {q['direction']} {q['strikes']}"
         )
+        flags.append("different instruments: live-minus-paper P&L is not slippage attribution")
     if p["exit_reason"] != q["exit_reason"]:
         flags.append(f"different exit: paper {p['exit_reason']} vs live {q['exit_reason']}")
     p_exit, q_exit = paper_trades[0].get("exit_time"), live_trades[0].get("exit_time")
+    p_signal, q_signal = _iso(p["exit_signal_at"]), _iso(q["exit_signal_at"])
+    if p_signal and q_signal:
+        report["exit_signal_gap_s"] = round((q_signal - p_signal).total_seconds(), 4)
+        if abs(report["exit_signal_gap_s"]) >= ENTRY_INPUT_GAP_FLAG_SECONDS:
+            flags.append(f"exit signal gap {report['exit_signal_gap_s']:+} s (live minus paper)")
     if p_exit and q_exit:
         gap = round((q_exit - p_exit).total_seconds() / 60, 1)
         report["exit_gap_minutes"] = gap
@@ -285,12 +382,15 @@ def pair_report(
     if p["pnl_usd"] is not None and q["pnl_usd"] is not None:
         diff = round(q["pnl_usd"] - p["pnl_usd"], 2)
         attribution: dict[str, Any] = {"live_minus_paper_usd": diff}
-        if same_fly:
-            # Against the order-time mark where recorded, else the selection/signal mark.
+        quantity = int(live_trades[0].get("quantity") or 1)
+        if (same_fly and quantity == int(paper_trades[0].get("quantity") or 1)
+                and q["entry_vs_order_mark"] is not None
+                and q["exit_vs_order_mark"] is not None):
+            # Unknown order-time marks never become zero execution cost.
             entry_gap = q["entry_vs_order_mark"]
             exit_gap = q["exit_vs_order_mark"]
-            entry = -((q["entry_vs_mark"] if entry_gap is None else entry_gap) or 0) * 100
-            exit_ = ((q["exit_vs_mark"] if exit_gap is None else exit_gap) or 0) * 100
+            entry = -entry_gap * 100 * quantity
+            exit_ = exit_gap * 100 * quantity
             attribution.update(
                 entry_fill_usd=round(entry, 2),
                 exit_fill_usd=round(exit_, 2),
@@ -313,6 +413,7 @@ async def fetch_side(conn: Any, session: dt.date) -> tuple[list[dict], list[dict
         trade["monitor_median_gap_s"] = polls["median_gap_s"] if polls else None
         intents = [dict(r) for r in await conn.fetch(INTENT_MARKS_SQL, trade["id"])]
         trade["intent_order_marks"] = intent_order_marks(intents)
+        trade["intent_execution_details"] = intent_execution_details(intents)
     blocks = [
         dict(r)
         for r in await conn.fetch(BLOCKS_SQL, list(NO_TRADE_EVENTS), *session_window(session))
@@ -321,7 +422,8 @@ async def fetch_side(conn: Any, session: dt.date) -> tuple[list[dict], list[dict
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    lines = [f"# SPX paper vs live, {report['date']} (times PT; fills and P&L before fees)", ""]
+    lines = [f"# SPX paper vs live, {report['date']} "
+             "(times PT; fills/gross comparison before fees; net labeled separately)", ""]
     rows = [
         ("trade id", "trade_id"), ("entry", "entry_time_pt"), ("direction", "direction"),
         ("strikes", "strikes"), ("width", "width"), ("VIX", "vix"), ("VIX as of", "vix_as_of_pt"),
@@ -331,10 +433,15 @@ def render_markdown(report: dict[str, Any]) -> str:
         ("entry drift (order − selection)", "entry_drift"), ("entry fill", "entry_fill"),
         ("entry fill − order mark", "entry_vs_order_mark"), ("exit", "exit_time_pt"),
         ("exit reason", "exit_reason"), ("exit mark (signal)", "exit_mark"),
+        ("exit signal time", "exit_signal_time_pt"),
+        ("signal to fill s (live ~±1 s; paper modeled)", "exit_signal_to_fill_s"),
+        ("fill time basis", "exit_fill_time_basis"),
         ("exit mark (order)", "exit_order_mark"), ("exit fill", "exit_fill"),
         ("exit fill − order mark", "exit_vs_order_mark"), ("P&L $", "pnl_usd"),
         ("paper fees backed out $", "paper_fees_backed_out_usd"),
         ("live fees in DB P&L $", "live_fees_in_db_pnl_usd"),
+        ("broker fee status", "fee_status"), ("posted broker fees $", "actual_fees_usd"),
+        ("net P&L $ (paper modeled; live posted)", "net_pnl_usd"),
         ("monitor polls", "monitor_polls"), ("median poll gap s", "monitor_median_gap_s"),
     ]
     paper = report["paper"][0] if report["paper"] else {}
@@ -360,14 +467,18 @@ def render_markdown(report: dict[str, Any]) -> str:
     if "live_fill_check" in report:
         c = report["live_fill_check"]
         lines.append(
-            f"- **Live fill check** (live's own fly at its order-time marks, before fees; "
-            f"holds whether or not the bots picked the same fly): marks "
+            f"- **Live fill check** (live's own fly at its before-submit marks, before fees; "
+            f"benchmark includes time working, not isolated slippage): marks "
             f"${c['order_mark_pnl_usd']}, actual "
-            f"${c['actual_pnl_usd']}, fill cost ${c['fill_cost_usd']} "
+            f"${c['actual_pnl_usd']}, benchmark gap ${c['fill_cost_usd']} "
             f"(entry ${c['entry_fill_usd']}, exit ${c['exit_fill_usd']})"
         )
     if "pnl_attribution" in report:
         lines.append(f"- **P&L attribution:** {report['pnl_attribution']}")
+    for trade in report["live"]:
+        if trade["execution_timing"]:
+            lines.append(f"- **Live submission/fill timing:** {trade['execution_timing']}")
+    lines += ["", "## Interpretation", *[f"- {item}" for item in report["limitations"]]]
     if report.get("flags"):
         lines += ["", "## Flags", *[f"- {flag}" for flag in report["flags"]]]
     else:

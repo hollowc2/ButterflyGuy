@@ -12,6 +12,13 @@ import asyncpg
 
 from butterfly_guy.core.config import load_config
 from butterfly_guy.data.schwab_client import SchwabClientWrapper
+from butterfly_guy.reports.trade_accounting import posted_trade_accounting
+
+
+def cash_reconciliation(trades, transactions):
+    """Derived reporting fields; preserve the raw exported trade rows unchanged."""
+    return [{"trade_id": trade["id"], **posted_trade_accounting(transactions, trade)}
+            for trade in trades]
 
 
 def redact(value):
@@ -67,11 +74,13 @@ async def export(day: dt.date, output: Path, config_path: str) -> None:
             if isinstance(row.get(key), str):
                 row[key] = json.loads(row[key])
         return row
+    decoded_trades = [decode(r) for r in trades]
     evidence = redact({
         "session": day.isoformat(), "retrieved_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "provider": "Schwab orders/transactions; ButterflyGuy TimescaleDB",
         "orders": orders, "transactions": transactions,
-        "trades": [decode(r) for r in trades], "intents": [decode(r) for r in intents],
+        "trades": decoded_trades, "intents": [decode(r) for r in intents],
+        "cash_reconciliation": cash_reconciliation(decoded_trades, transactions),
         "limitations": [
             "Quotes at fill detection are after execution, not exchange execution-time NBBO.",
             "Expiration cash flows may post next day; export again after settlement.",

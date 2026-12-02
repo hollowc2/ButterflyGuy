@@ -333,6 +333,12 @@ the chain.
 
 ## 7. Backtest implications
 
+**December 1 clarification:** the numerical cadence-cost claim below is superseded
+by the [pilot results](monitor-cadence-exit-design-results.md#why-the-development-set-cannot-score-these-arms).
+The apparent cost and its opposite-signed subsampling result depend on truncated
+post-exit paths. Neither is a measured cost of slower polling. Do not apply a
+-$15/trade adjustment in new research.
+
 - **Simulating the rules on 1-minute history:** T > 0 confirms at the next bar if the value
   is still beyond the threshold, a 60 s delay instead of T. The quality peak uses the bar
   value, so W ≤ 60 s is a no-op.
@@ -352,3 +358,200 @@ the chain.
 | Phase 3 PR 1 | Now (Amendment 1) | Config plumbing (poll interval into config, defaults unchanged) |
 | Development run | After 30 qualifying post-exit trades (~end Dec) | Select one arm, or stop |
 | Confirmation run | After trades 31–60 (~mid-Feb 2027) | Run once on the selected arm |
+
+## December 1 implementation readiness and continuation plan
+
+This dated addendum records the owner's request to continue research and formulate
+a plan while deferring deployment until after the market settles. It does not
+change the approved arm grid, selection criteria, confirmation split, trading
+configuration or order routing. Research outcomes do not authorize activation.
+Following the independent review, the proposed changes to inclusion and settlement
+requirements below are **blocked pending owner approval of draft Amendment 2**.
+Calling them implementation repairs does not exempt them from amendment review.
+The approved plan before this addendum is preserved with the
+[readiness manifest](../../reports/research/spx-monitor-cadence-exit/readiness-20261201T1659Z/manifest.json).
+
+### Findings established before further evaluation
+
+The read-only **16:59:05 UTC / 08:59:05 Pacific** coverage audit covers completed
+paper sessions with trade dates in **[2026-11-17, 2026-12-01)**. It found eight
+closed paper SPX trades. Six intraday exits have complete three-leg post-exit
+observations through the calendar close, with maximum internal gaps of
+4.58–9.24 seconds. The two cash-settled trades have monitor observations ending
+about 1.2 seconds before their calendar close; they do not require post-exit polls.
+November 27 is an early-close session. These are coverage candidates, not eight
+certified qualifying trades: direct-mode provenance and as-live matching have
+not yet been established for each trade. Access mode is absent from the queried
+per-trade metadata; cadence or date alone does not attest it.
+
+Today's paper trade 440 and live trade 100001 are recorded separately and still
+have incomplete sessions. Their ongoing post-exit recordings cannot establish
+full-session eligibility yet. Live pilots remain outside the paper development
+and confirmation cohorts. Thus the completed-paper **upper bound is eight of 30**;
+do not run an economic selection on this partial cohort. No C1–C6 outcomes or
+rankings were computed during this audit.
+
+Offline reproductions identified the following prerequisites:
+
+1. **Calendar close is wrong on early-close days.** `session_bounds()` currently
+   uses 16:00 ET for every date. For November 27 it returns 21:00 UTC instead of
+   the calendar's 18:00 UTC, a three-hour discrepancy. This is a research-helper
+   implementation defect, not evidence of a live strategy defect.
+2. **Truncated cash-settled paths can falsely qualify.** A synthetic offline
+   cash-settled fixture with ten morning observations passes the cash-settlement
+   coverage/reason gates. `replay()` values settlement at the last morning spot
+   without an official close. This is a reproducible research-helper defect;
+   its output is not an observed trade or usable P&L evidence.
+3. **The ladder model is a capped proxy, not the submitted live limit.** With mark
+   1.60 and bid 1.50, `exit_prices()` returns 1.60 for its ladder benchmark. The
+   shared runtime `exit_limit('bid_ladder', ...)` returns 1.80, matching today's
+   recorded first limit and eventual fill. Keep the frozen capped benchmark
+   clearly labeled; do not replace it silently with assumed fills at a limit.
+4. **Signal matching and execution latency must remain separate.** Today's live
+   signal preceded the recorded fill by 13.236 seconds. A correct signal would
+   fail the study's ten-second signal-to-recorded-exit comparison for this live
+   trade. This does not justify loosening the registered paper match gate.
+   Live diagnostic matching should use the persisted signal timestamp, with
+   submission/fill latency reported separately.
+
+The existing study tests passed **11/11**. They do not cover the early-close and
+truncated-settlement defects above; those failing reproductions are preserved in
+the readiness evidence. No research or runtime implementation was changed here.
+
+The [September exit-policy study](spx-exits-2026-09-12/REPORT.md) rejected the
+existing `profitprotector` defaults after they damaged cost-adjusted expectancy
+and removed a major winner. Today's peak gain was 0.25 points; its existing
+breakeven activation is 1.00 point, so it would not have armed. Do not reopen
+that rejected default or tune a lower activation from this one inspected trade.
+The [exit-ladder study](exit-ladder-pricing-results.md) separately selected R3
+from exploratory stand-in signals. That historical candidate does not authorize
+changing today's routing or assuming an R3 fill on this trade.
+
+### Ordered work and acceptance gates
+
+**Phase 1 — repair and validate research mechanics locally.** Own changes in
+`tools/research_studies/monitor_replay_study.py` and its focused tests. Begin with
+failing tests for November 27's actual close, missing final/official settlement,
+truncated cash-settled monitoring, an arm that holds to expiry after A0's
+intraday exit (valued at the official close, not the last post-exit spot), and a
+live signal separated from its later execution. Reuse `core.time_utils.market_close_time`. Require complete lifecycle
+coverage, same-session authoritative settlement evidence and no future quotes.
+An unresolved held position stays unresolved; do not invent an end-of-data exit.
+For paper fills, retain embedded entry commissions and charge each modeled exit
+once. Keep actual live fees and hypothetical counterfactual exit fees separate.
+Pass the existing study tests plus these regressions before any economic run.
+Implement the inclusion/settlement changes only after Amendment 2 is approved.
+
+Retain the registered midpoint-capped ladder model as a versioned benchmark.
+Use the existing shared pricing/fill-model research for separately labeled
+execution diagnostics, with the actual step timing, bid medians and tick rounding.
+Any change to the primary economic model or inclusion rules needs a recorded
+protocol amendment before selection; do not overwrite earlier results.
+
+**Phase 2 — freeze the eligible paper dataset.** After each session finishes,
+preserve raw held-leg and post-exit observations, session close data, trade inputs,
+source/config hashes and direct-mode deployment attestation. Reject missing or
+duplicate legs; disclose crossed/nonfinite quotes and timestamp gaps. Validate
+calendar-aware coverage and A0 baseline matching first. Produce an inclusion and
+exclusion ledger with explicit reasons, including pending provenance. Use stable
+trade-date/ID order. The first 30 qualifying paper trades are development; the
+next 30 remain the single confirmation cohort. Readiness checks publish counts
+only while the development cohort is incomplete.
+
+**Phase 3 — perform the registered selection once eligible.** Freeze unchanged
+entry instruments and inputs, thresholds 0.60/0.90/0.75, one-lot accounting and
+the original C1–C6 grid: 5/10/20-second confirmation, a ten-second causal peak
+median, their registered combination and the leg filter. Use full-cadence data
+through every simulated exit; refuse minute continuation. Preserve every arm,
+including losses, and report paired net differences under all three declared
+models, blocked uncertainty, tail losses, hold changes and any unavailable
+outcomes. Apply section 4's fixed selection rule; if none qualifies, stop.
+Evaluate only the selected arm once on qualifying trades 31–60 using the fixed
+confirmation criteria. Do not expand the grid or retune after viewing results.
+
+**Phase 4 — post-market reporting-release review, separately from strategy.** The
+local fee/reporting fixes may be prepared for review independently of waiting
+for 30 research trades. First complete the disposable-database integration tests.
+After the market session and scheduled 13:45 Pacific close-out, verify the actual
+close-out record, broker/database flatness, terminal intents, posted fees and
+preserved final-session captures. Record current and intended images, exact
+service ownership, health checks and rollback. Follow the Helios deployment
+runbook and obtain explicit approval of the named reporting release before any
+restart or deployment. Do not combine unvalidated strategy or routing changes
+with that release. Nothing is scheduled or authorized to deploy automatically.
+
+**Current research decision: insufficient evidence.** Eight completed paper trades
+is an upper bound below the registered minimum, provenance/matching gates remain,
+and two replay-mechanics defects need correction. The next executable research
+step is Phase 1's offline regressions and repairs; the next post-market evidence
+step is a fresh, non-overwriting capture after session close and verified close-out.
+
+## Draft Amendment 2 — pending owner approval, December 1
+
+**Status: proposed, not in force. No owner approval has been recorded.** This
+draft was prepared before any C1–C6 development outcomes were computed in the
+readiness audit. No research helper or inclusion rule has been changed to apply it.
+Approval must name this amendment and be recorded with its date/time before those
+changes or any economic selection run. The six arms, thresholds and economic
+acceptance criteria remain as registered unless explicitly amended below.
+
+1. **Calendar close.** Replace literal 16:00 ET inclusion/coverage bounds with the
+   calendar close returned by `core.time_utils.market_close_time(trade_date)`.
+   This includes 13:00 ET on November 27 and December 24, 2026. An intraday exit
+   needs complete three-leg post-exit observations through that close, including
+   the exit-to-first and last-to-close boundaries, with no gap over 30 seconds.
+   Do not require observations after the actual close or use future observations.
+2. **Settlement evidence and cash-settled lifecycle.** Every settlement in this
+   study, baseline or counterfactual, is valued from same-session authoritative
+   closing evidence for the trade date: the official index close (the
+   `daily_bars` close that `reconcile_paper_settlements.py` already uses), with
+   source and timestamp lineage. An arbitrary final intraday or post-exit spot is
+   not settlement. This is a **trade-date eligibility requirement applied to every
+   candidate trade, whatever A0's exit, and decided before any arm is scored**: an
+   arm that holds past A0's intraday exit to expiry needs the same official close
+   as a trade A0 held to settlement. Missing, stale, contradictory or unverified
+   closing evidence means **exclude and count the whole trade** for the baseline
+   and every arm; never exclude per arm, which would make inclusion depend on arm
+   outcomes. Cash-settled trades additionally need complete three-leg
+   held-position monitoring through the actual close, with no gap over 30 seconds
+   including entry/close boundaries. Preserve unresolved rows; do not synthesize
+   a terminal exit. The reporting/risk ledgers remain untouched.
+3. **Direct-access attestation.** Qualify only paper trades whose monitor and
+   post-exit recording path is attested as direct throughout the required window.
+   Accept recorded provider observations or immutable deployment evidence tying
+   effective nonsecret provider settings, source/image hashes, service/database
+   ownership and restart/configuration history to that interval. Checked-in YAML,
+   trade date, polling cadence or an entry-only quote does not establish this.
+   Missing/conflicting attestation means exclude and count as provenance
+   unavailable. Do not infer direct mode from November 17 onward by date alone.
+   Expected consequence, for the approval decision: the December 1 audit found
+   access mode absent from all eight candidates' per-trade metadata. Unless
+   deployment evidence attests their recording windows, all eight would
+   currently be excluded, and the development cohort would start from zero.
+4. **Cohort boundary.** Recompute the ordered eligibility ledger under the approved
+   amendment before scoring outcomes. Freeze each included/excluded trade ID,
+   reason and input hash. The first 30 eligible paper trades develop, the next 30
+   confirm, ordered by trade date and ID. Calendar/provenance changes can move this
+   boundary; freeze it once, not after viewing arm results. Keep live pilots
+   separate and publish only readiness counts while the cohort is incomplete.
+5. **Ten-bot-exit refit trigger.** The read-only December 1 18:15:41 UTC inventory
+   finds **two attested unique FILLED SPX bot EXIT intents** across the paper/live
+   databases: trade 415 on November 16 and trade 100001 on December 1. Order IDs
+   were deduplicated internally and are not exported. October's manual tests are
+   not bot exits. This is an inventory of preserved evidence, not a claim about
+   undocumented broker history. It does not meet the existing ten-exit trigger.
+   Recheck this inventory immediately before any development outcome is viewed.
+   At ten or more attested exits, complete and freeze the required execution-model
+   refit **before** development results are viewed. Record calibration inputs,
+   spread buckets, unavailable observations, assumptions and model hashes; quotes
+   after fill detection are not execution-time NBBO. If the refit cannot be
+   supported, selection stays blocked pending evidence or a further owner-approved
+   amendment. Do not waive the trigger or refit after selecting an arm. A changed
+   primary pricing model must be explicitly versioned and approved; retain the
+   original midpoint-capped benchmark and its earlier results unchanged.
+
+The inventory and release-config hash verification are preserved in
+[`lifecycle-review-20261201T1810`](../../reports/execution_audits/spx-live-2026-12-01/lifecycle-review-20261201T1810/).
+After approval, first add offline failing regressions for these amended rules and
+repair only the research helper. No economic run, strategy/routing activation,
+deployment or service restart is authorized by this draft.
