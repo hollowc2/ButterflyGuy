@@ -37,7 +37,7 @@ LIVE_LIMITS = [
 ]
 
 FAKE_DOCKER = r'''
-import io, json, os, sys, tarfile, hashlib
+import io, json, os, sys, tarfile, hashlib, pathlib, tempfile
 state_path = os.environ["FAKE_DOCKER_STATE"]
 state = json.load(open(state_path))
 args = sys.argv[1:]
@@ -86,11 +86,34 @@ elif cmd == "exec":
         sys.exit(state["broker_rc"])
     elif rest[1] == "python":
         sys.stdin.read()
+        if "--out-dir" in rest:
+            if state.get("export_rc", 0):
+                sys.exit(state["export_rc"])
+            output = rest[rest.index("--out-dir") + 1]
+            path = pathlib.Path(os.environ["FAKE_CONTAINER_FS"]) / name / output.lstrip("/")
+            path.mkdir(parents=True, exist_ok=False)
+            exports = state.setdefault("export_directories", [])
+            exports.append(output)
+            (path / "evidence.redacted.json").write_text(json.dumps({"export": len(exports)}))
+            (path / "manifest.json").write_text("{}")
+            save()
+    elif rest[1] == "mktemp":
+        root = pathlib.Path(os.environ["FAKE_CONTAINER_FS"]) / name / "tmp"
+        root.mkdir(parents=True, exist_ok=True)
+        path = tempfile.mkdtemp(prefix="spx-live-evidence.", dir=root)
+        print("/tmp/" + pathlib.Path(path).name)
     elif rest[1] == "tar":
+        if state.get("archive_rc", 0):
+            sys.exit(state["archive_rc"])
+        directory = rest[rest.index("-C") + 1]
+        path = pathlib.Path(os.environ["FAKE_CONTAINER_FS"]) / name / directory.lstrip("/")
         buf = io.BytesIO()
-        tarfile.open(fileobj=buf, mode="w").close()
+        with tarfile.open(fileobj=buf, mode="w") as archive:
+            archive.add(path, arcname=".")
         sys.stdout.buffer.write(buf.getvalue())
 elif cmd == "logs":
+    if state.get("logs_rc", 0):
+        sys.exit(state["logs_rc"])
     print(state["logs"])
 elif cmd == "compose":
     if "up" in args:
@@ -100,11 +123,15 @@ elif cmd == "compose":
             state["fingerprint"]["butterfly_spx_app"] = "changed"
         save()
     elif "stop" in args:
+        if state.get("stop_rc", 0):
+            sys.exit(state["stop_rc"])
         state["running"]["butterfly_spx_live_app"] = False
         save()
     elif "run" in args:
         sub = args[args.index("butterfly_guy.scripts.spx_live_db") + 1]
         if sub == "compare":
+            if state.get("compare_rc", 0):
+                sys.exit(state["compare_rc"])
             print("# paired report")
         if sub == "halt-entries":
             if "--help" in args:  # activation's capability preflight
@@ -206,6 +233,7 @@ else:
                 "FAKE_DOCKER_STATE": str(self.state_path),
                 "FAKE_CURL_CALLS": str(self.curl_calls_path),
                 "FAKE_DOCKER_CALLS": str(self.calls_path),
+                "FAKE_CONTAINER_FS": str(tmp_path / "container-fs"),
                 "FAKE_TOKEN": str(tokens / "tokens.json"),
                 "ROOT": str(tmp_path),
                 "INFRA": str(infra),
@@ -626,6 +654,77 @@ def test_closeout_when_flat_exports_reports_and_stops_live(session):
     assert session.state["running"]["butterfly_spx_live_app"] is False
     assert "live container stopped, paper untouched" in session.notifications()
     assert (session.dir / "STOPPED").exists()
+    assert_paper_never_changed(session)
+
+
+def test_repeated_captures_then_closeout_preserve_each_export(session):
+    session.run("activate.sh")
+    (session.dir / "capture-twice.sh").write_text('''\
+set -euo pipefail
+source "$(dirname "$0")/common.sh"
+mkdir "$D/capture-one" "$D/capture-two"
+export_evidence "$D/capture-one"
+export_evidence "$D/capture-two"
+''')
+
+    result, out = session.run("capture-twice.sh")
+    assert result.returncode == 0, out
+    first = (session.dir / "capture-one/evidence.redacted.json").read_bytes()
+    second = (session.dir / "capture-two/evidence.redacted.json").read_bytes()
+
+    result, out = session.run("closeout.sh")
+    assert result.returncode == 0, out
+    third = next(session.dir.glob("evidence-*/evidence.redacted.json")).read_bytes()
+    assert len({first, second, third}) == 3
+    assert (session.dir / "capture-one/evidence.redacted.json").read_bytes() == first
+    assert (session.dir / "capture-two/evidence.redacted.json").read_bytes() == second
+    assert len(set(session.state["export_directories"])) == 3
+    assert (session.dir / "STOPPED").exists()
+    assert_paper_never_changed(session)
+
+
+@pytest.mark.parametrize("failure, description", [
+    ("export_rc", "evidence export"),
+    ("archive_rc", "evidence export"),
+    ("logs_rc", "container logs"),
+    ("compare_rc", "paired report"),
+])
+def test_closeout_reports_artifact_failure_after_stopping_safely(session, failure, description):
+    session.run("activate.sh")
+    session.state[failure] = 1
+
+    result, out = session.run("closeout.sh")
+
+    assert result.returncode == 1, out
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+    assert (session.dir / "STOPPED").exists()
+    assert description in session.notifications().splitlines()[-1]
+    assert "incomplete" in session.notifications().splitlines()[-1]
+    assert_paper_never_changed(session)
+
+
+def test_closeout_notification_failure_is_not_reported_as_success(session):
+    session.run("activate.sh")
+
+    result, out = session.run("closeout.sh", FAKE_NOTIFY_FAIL="1")
+
+    assert result.returncode == 1, out
+    assert "notify failed" in out
+    assert (session.dir / "STOPPED").exists()
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+    assert_paper_never_changed(session)
+
+
+def test_closeout_failed_stop_returns_failure_and_leaves_monitoring_active(session):
+    session.run("activate.sh")
+    session.state["stop_rc"] = 1
+
+    result, out = session.run("closeout.sh")
+
+    assert result.returncode == 1, out
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    assert not (session.dir / "STOPPED").exists()
+    assert "did not stop" in session.notifications().splitlines()[-1]
     assert_paper_never_changed(session)
 
 
