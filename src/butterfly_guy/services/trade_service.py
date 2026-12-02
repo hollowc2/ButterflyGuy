@@ -582,7 +582,10 @@ class TradeService:
             try:
                 fill = await self.order_manager.execute_single_attempt(best, limit_price)
                 if fill:
-                    fill_price = float(fill["fill_price"])
+                    # Paper fill prices include modeled fees; the cap is on the debit.
+                    fill_price = float(
+                        fill.get("fill_price_before_fees", fill["fill_price"])
+                    )
                     if not entry_fill_within_limit(
                         fill_price,
                         max_entry_price,

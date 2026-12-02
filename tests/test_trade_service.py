@@ -472,6 +472,24 @@ async def test_filled_entry_persistence_failure_stops_for_reconciliation(
 
 
 @pytest.mark.asyncio
+async def test_paper_fill_at_width_cap_is_not_rejected_for_embedded_fees():
+    """An ask_entry_v1 fill at the 1.00 cap books 1.05 with fees; the cap is on 1.00."""
+    f = _filled_live_entry()
+    f.order_manager.execute_single_attempt.return_value = {
+        **f.order_manager.execute_single_attempt.return_value,
+        "fill_price": 1.05,
+        "fill_price_before_fees": 1.0,
+        "paper_fill_model": "ask_entry_v1",
+    }
+
+    with _patch_filled_entry(f.selection):
+        await f.service.attempt_entry()
+
+    inserted = f.trade_queries.insert_trade.await_args.args[0]
+    assert inserted["entry_price"] == 1.05
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure_point", ["trade", "intent", "risk"])
 async def test_unlock_failure_never_masks_the_persistence_halt(failure_point):
     """Codex review of #103: a failing unlock must not turn the halt into a retry."""

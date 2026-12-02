@@ -480,24 +480,28 @@ class OrderManager:
     def _mark_paper_fill(
         self,
         side: str,
-        mark: float,
+        price: float,
         spread: LiveSpread | None,
     ) -> dict[str, object]:
-        """Return canonical strategy P&L at mark, with execution drag as metadata."""
+        """Return a paper fill at ``price`` plus fees, with execution drag as metadata.
+
+        Entries pass the observed ask (what the live entry limit pays); exits pass
+        the signal mark.
+        """
         commission = self._commission()
         if side == "entry":
-            fill_price = round(mark + commission, 2)
+            fill_price = round(price + commission, 2)
             marketable = round(
-                (spread.ask if spread is not None else mark)
+                (spread.ask if spread is not None else price)
                 + self.settings.paper_slippage_per_spread
                 + commission,
                 2,
             )
             drag = marketable - fill_price
         else:
-            fill_price = round(mark - commission, 2)
+            fill_price = round(price - commission, 2)
             marketable = round(
-                (spread.bid if spread is not None else mark)
+                (spread.bid if spread is not None else price)
                 - self.settings.paper_slippage_per_spread
                 - commission,
                 2,
@@ -506,7 +510,7 @@ class OrderManager:
 
         diagnostics: dict[str, object] = {
             "observed_bid": spread.bid if spread is not None else None,
-            "observed_mark": spread.mark if spread is not None else mark,
+            "observed_mark": spread.mark if spread is not None else price,
             "observed_ask": spread.ask if spread is not None else None,
             f"marketable_{side}_estimate": marketable,
             "estimated_execution_drag": round(max(0.0, drag), 2),
@@ -518,8 +522,9 @@ class OrderManager:
         return {
             "order_id": "PAPER",
             "fill_price": fill_price,
+            "fill_price_before_fees": price,
             "fill_time": now_utc(),
-            "paper_fill_model": "mark_v1",
+            "paper_fill_model": "ask_entry_v1",
             "execution_diagnostics": diagnostics,
         }
 
@@ -718,7 +723,8 @@ class OrderManager:
         Returns fill dict on success, None otherwise.
         The retry loop and re-scanning live in TradeService — this is a single shot.
 
-        Paper trading: fills immediately at the observed mark plus commission.
+        Paper trading: fills immediately at the observed ask plus commission when that
+        ask is within limit_price, as a marketable live limit would; otherwise unfilled.
         Live trading: places order, waits retry_interval_seconds, cancels if unfilled.
         """
         log.info("entry_attempt", price=limit_price, center=candidate.center_strike,
@@ -729,21 +735,20 @@ class OrderManager:
             if spread is None:
                 log.warning("paper_entry_no_spread", center=candidate.center_strike)
                 return None
-            result = self._mark_paper_fill("entry", spread.mark, spread)
-            if not entry_fill_within_limit(
-                float(result["fill_price"]),
-                limit_price,
-            ):
+            ask = round(spread.ask, 2)
+            if not entry_fill_within_limit(ask, limit_price):
                 log.warning(
                     "paper_entry_above_limit_blocked",
-                    fill_price=result["fill_price"],
+                    ask=ask,
                     limit_price=limit_price,
                     mark=spread.mark,
                 )
                 return None
+            result = self._mark_paper_fill("entry", ask, spread)
             log.info(
-                "paper_entry_filled_at_mark",
+                "paper_entry_filled_at_ask",
                 fill_price=result["fill_price"],
+                ask=ask,
                 mark=spread.mark,
             )
             return result

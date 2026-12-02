@@ -1701,7 +1701,7 @@
               },
               "format": "time_series",
               "rawQuery": true,
-              "rawSql": "SELECT q.ts AS time, (MAX(q.fly_mark) * 100 * t.quantity)::float AS \"Mark\", (MAX(q.peak_value) * 100 * t.quantity)::float AS \"Peak\", MAX(q.drawdown_pct)::float AS \"Drawdown %\" FROM monitoring_leg_quotes q JOIN butterfly_trades t ON t.underlying = q.underlying AND t.id = q.trade_id WHERE q.underlying = '$underlying' AND q.trade_id = $trade_id AND t.metadata->>'paper_fill_model' = 'mark_v1' GROUP BY q.ts, t.quantity ORDER BY q.ts",
+              "rawSql": "SELECT q.ts AS time, (MAX(q.fly_mark) * 100 * t.quantity)::float AS \"Mark\", (MAX(q.peak_value) * 100 * t.quantity)::float AS \"Peak\", MAX(q.drawdown_pct)::float AS \"Drawdown %\" FROM monitoring_leg_quotes q JOIN butterfly_trades t ON t.underlying = q.underlying AND t.id = q.trade_id WHERE q.underlying = '$underlying' AND q.trade_id = $trade_id AND t.metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1') GROUP BY q.ts, t.quantity ORDER BY q.ts",
               "refId": "A"
             }
           ],
@@ -1798,7 +1798,7 @@
           "id": 94,
           "type": "table",
           "title": "Selected Trade Fill Accounting",
-          "description": "The stored mark_v1 entry and exit values should match their recorded execution evidence.",
+          "description": "Paper fills: mark_v1 entries match the observed mark; ask_entry_v1 entries match the observed ask. Exits match the observed mark. Both include modeled fees.",
           "datasource": {
             "type": "grafana-postgresql-datasource",
             "uid": "${strategy_datasource}"
@@ -1817,7 +1817,7 @@
               },
               "format": "table",
               "rawQuery": true,
-              "rawSql": "SELECT id AS trade_id, metadata->>'paper_fill_model' AS fill_model, entry_price, NULLIF(metadata #>> '{entry_execution_diagnostics,observed_mark}', '')::double precision AS entry_observed_mark, entry_price - NULLIF(metadata #>> '{entry_execution_diagnostics,observed_mark}', '')::double precision AS entry_variance, exit_price, COALESCE(NULLIF(metadata #>> '{exit_execution_diagnostics,observed_mark}', '')::double precision, NULLIF(metadata #>> '{exit_execution_diagnostics,observed_value}', '')::double precision) AS exit_observed_value, exit_price - COALESCE(NULLIF(metadata #>> '{exit_execution_diagnostics,observed_mark}', '')::double precision, NULLIF(metadata #>> '{exit_execution_diagnostics,observed_value}', '')::double precision) AS exit_variance FROM butterfly_trades WHERE underlying = '$underlying' AND id = $trade_id AND metadata->>'paper_fill_model' = 'mark_v1'",
+              "rawSql": "SELECT id AS trade_id, metadata->>'paper_fill_model' AS fill_model, entry_price, NULLIF(metadata #>> '{entry_execution_diagnostics,observed_mark}', '')::double precision AS entry_observed_mark, entry_price - NULLIF(metadata #>> '{entry_execution_diagnostics,observed_mark}', '')::double precision AS entry_variance, exit_price, COALESCE(NULLIF(metadata #>> '{exit_execution_diagnostics,observed_mark}', '')::double precision, NULLIF(metadata #>> '{exit_execution_diagnostics,observed_value}', '')::double precision) AS exit_observed_value, exit_price - COALESCE(NULLIF(metadata #>> '{exit_execution_diagnostics,observed_mark}', '')::double precision, NULLIF(metadata #>> '{exit_execution_diagnostics,observed_value}', '')::double precision) AS exit_variance FROM butterfly_trades WHERE underlying = '$underlying' AND id = $trade_id AND metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')",
               "refId": "A"
             }
           ]
@@ -1872,8 +1872,8 @@
           "type": "grafana-postgresql-datasource",
           "uid": "${strategy_datasource}"
         },
-        "query": "SELECT to_char(entry_time AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD HH24:MI') || '  #' || id || '  ' || direction || ' ' || center_strike::int::text || 'w' || wing_width::text || '  ' || CASE WHEN status = 'OPEN' OR pnl IS NULL THEN 'OPEN' WHEN pnl >= 0 THEN '+$' || ROUND((pnl * 100 * quantity)::numeric, 0)::text ELSE '-$' || ROUND((-pnl * 100 * quantity)::numeric, 0)::text END || COALESCE('  ' || exit_reason, '') AS __text, id::text AS __value FROM butterfly_trades WHERE underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR metadata->>'paper_fill_model' = 'mark_v1') ORDER BY entry_time DESC LIMIT 250",
-        "definition": "SELECT to_char(entry_time AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD HH24:MI') || '  #' || id || '  ' || direction || ' ' || center_strike::int::text || 'w' || wing_width::text || '  ' || CASE WHEN status = 'OPEN' OR pnl IS NULL THEN 'OPEN' WHEN pnl >= 0 THEN '+$' || ROUND((pnl * 100 * quantity)::numeric, 0)::text ELSE '-$' || ROUND((-pnl * 100 * quantity)::numeric, 0)::text END || COALESCE('  ' || exit_reason, '') AS __text, id::text AS __value FROM butterfly_trades WHERE underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR metadata->>'paper_fill_model' = 'mark_v1') ORDER BY entry_time DESC LIMIT 250",
+        "query": "SELECT to_char(entry_time AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD HH24:MI') || '  #' || id || '  ' || direction || ' ' || center_strike::int::text || 'w' || wing_width::text || '  ' || CASE WHEN status = 'OPEN' OR pnl IS NULL THEN 'OPEN' WHEN pnl >= 0 THEN '+$' || ROUND((pnl * 100 * quantity)::numeric, 0)::text ELSE '-$' || ROUND((-pnl * 100 * quantity)::numeric, 0)::text END || COALESCE('  ' || exit_reason, '') AS __text, id::text AS __value FROM butterfly_trades WHERE underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')) ORDER BY entry_time DESC LIMIT 250",
+        "definition": "SELECT to_char(entry_time AT TIME ZONE 'America/Los_Angeles', 'YYYY-MM-DD HH24:MI') || '  #' || id || '  ' || direction || ' ' || center_strike::int::text || 'w' || wing_width::text || '  ' || CASE WHEN status = 'OPEN' OR pnl IS NULL THEN 'OPEN' WHEN pnl >= 0 THEN '+$' || ROUND((pnl * 100 * quantity)::numeric, 0)::text ELSE '-$' || ROUND((-pnl * 100 * quantity)::numeric, 0)::text END || COALESCE('  ' || exit_reason, '') AS __text, id::text AS __value FROM butterfly_trades WHERE underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')) ORDER BY entry_time DESC LIMIT 250",
         "current": {},
         "refresh": 1,
         "sort": 0,
@@ -1922,8 +1922,8 @@
           "type": "grafana-postgresql-datasource",
           "uid": "${strategy_datasource}"
         },
-        "query": "SELECT COALESCE((SELECT p.id FROM butterfly_trades p WHERE p.underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR p.metadata->>'paper_fill_model' = 'mark_v1') AND p.entry_time < (SELECT entry_time FROM butterfly_trades WHERE id = $trade_id) ORDER BY p.entry_time DESC LIMIT 1), $trade_id)::text",
-        "definition": "SELECT COALESCE((SELECT p.id FROM butterfly_trades p WHERE p.underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR p.metadata->>'paper_fill_model' = 'mark_v1') AND p.entry_time < (SELECT entry_time FROM butterfly_trades WHERE id = $trade_id) ORDER BY p.entry_time DESC LIMIT 1), $trade_id)::text",
+        "query": "SELECT COALESCE((SELECT p.id FROM butterfly_trades p WHERE p.underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR p.metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')) AND p.entry_time < (SELECT entry_time FROM butterfly_trades WHERE id = $trade_id) ORDER BY p.entry_time DESC LIMIT 1), $trade_id)::text",
+        "definition": "SELECT COALESCE((SELECT p.id FROM butterfly_trades p WHERE p.underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR p.metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')) AND p.entry_time < (SELECT entry_time FROM butterfly_trades WHERE id = $trade_id) ORDER BY p.entry_time DESC LIMIT 1), $trade_id)::text",
         "current": {},
         "options": [],
         "refresh": 2,
@@ -1939,8 +1939,8 @@
           "type": "grafana-postgresql-datasource",
           "uid": "${strategy_datasource}"
         },
-        "query": "SELECT COALESCE((SELECT p.id FROM butterfly_trades p WHERE p.underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR p.metadata->>'paper_fill_model' = 'mark_v1') AND p.entry_time > (SELECT entry_time FROM butterfly_trades WHERE id = $trade_id) ORDER BY p.entry_time ASC LIMIT 1), $trade_id)::text",
-        "definition": "SELECT COALESCE((SELECT p.id FROM butterfly_trades p WHERE p.underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR p.metadata->>'paper_fill_model' = 'mark_v1') AND p.entry_time > (SELECT entry_time FROM butterfly_trades WHERE id = $trade_id) ORDER BY p.entry_time ASC LIMIT 1), $trade_id)::text",
+        "query": "SELECT COALESCE((SELECT p.id FROM butterfly_trades p WHERE p.underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR p.metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')) AND p.entry_time > (SELECT entry_time FROM butterfly_trades WHERE id = $trade_id) ORDER BY p.entry_time ASC LIMIT 1), $trade_id)::text",
+        "definition": "SELECT COALESCE((SELECT p.id FROM butterfly_trades p WHERE p.underlying = '$underlying' AND ('${strategy_datasource:raw}' = 'timescaledb' OR p.metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')) AND p.entry_time > (SELECT entry_time FROM butterfly_trades WHERE id = $trade_id) ORDER BY p.entry_time ASC LIMIT 1), $trade_id)::text",
         "current": {},
         "options": [],
         "refresh": 2,

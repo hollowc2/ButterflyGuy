@@ -225,7 +225,8 @@ def test_trade_detail_defaults_to_primary_spx_and_selects_strategy_datasource() 
     assert variables["underlying"]["datasource"]["uid"] == "${strategy_datasource}"
     assert variables["trade_id"]["datasource"]["uid"] == "${strategy_datasource}"
     assert "${strategy_datasource:raw}" in variables["trade_id"]["query"]
-    assert "metadata->>'paper_fill_model' = 'mark_v1'" in variables["trade_id"]["query"]
+    fill_models = "metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')"
+    assert fill_models in variables["trade_id"]["query"]
 
     sql_panels = [
         panel
