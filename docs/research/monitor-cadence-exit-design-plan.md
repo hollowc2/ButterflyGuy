@@ -587,3 +587,31 @@ The inventory and release-config hash verification are preserved in
 After approval, first add offline failing regressions for these amended rules and
 repair only the research helper. No economic run, strategy/routing activation,
 deployment or service restart is authorized by this amendment.
+
+## Note: paper entry fill model changed mid-study (logged 2026-12-02, not an amendment)
+
+Owner asked on 2026-12-02 to log the following. It changes no registered rule.
+Whether it becomes Amendment 3 is still the owner's decision.
+
+- **What changed.** From the `ask_entry_v1` deployment onward, paper SPX entries
+  fill at the observed ask plus fees, not at mid. Trades before it are tagged
+  `mark_v1`. The deployment time is in the release record. Paper exits still fill
+  at the signal mark. Modeled fees also rose from $1.15 to $1.22 per contract,
+  but `tools/research_studies/monitor_replay_study.py` keeps its own `COMMISSION`
+  constant at 1.15.
+- **Why it matters here.** Each trade's `entry_price` is now about $0.17 higher
+  (the 87-trade mean of ask − mark). Drawdown exits arm only once the fly has
+  been at or above its entry price, and `min_peak_profit_ratio` scales with
+  entry. So the baseline exits of `ask_entry_v1` paper trades can fire later or
+  not at all compared with a `mark_v1` trade on the same path. The replay
+  (`decide(..., entry=tr.entry_price)`) carries the same shift into every arm.
+- **Scope.** Arms are compared on the same trade, so each paired difference is
+  internally consistent. The levels and arming behavior differ across the
+  boundary, though. The development and confirmation cohorts may therefore
+  straddle two entry fill models.
+- **Options left open.**
+  1. Record `paper_fill_model` per trade in the frozen eligibility ledger and
+     report results by model.
+  2. Replay `ask_entry_v1` trades from their recorded `observed_mark`, so every
+     trade uses the mid-entry rule the study registered.
+  3. Restrict the cohorts to one model.

@@ -867,7 +867,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "format": "table",
-          "rawSql": "SELECT to_char(trade_date, 'MM-DD') AS \"Date\", id AS \"Trade\", left(direction, 1) || ' ' || center_strike::int || 'w' || wing_width AS \"Fly\", COALESCE(exit_reason, status) AS \"Exit\", (pnl * 100 * quantity)::float AS \"P&L\" FROM butterfly_trades WHERE underlying = '$underlying' AND status != 'CANCELLED' AND trade_date <= '$session_date'::date AND ('${strategy_datasource:raw}' = 'timescaledb' OR metadata->>'paper_fill_model' = 'mark_v1') ORDER BY entry_time DESC LIMIT 10",
+          "rawSql": "SELECT to_char(trade_date, 'MM-DD') AS \"Date\", id AS \"Trade\", left(direction, 1) || ' ' || center_strike::int || 'w' || wing_width AS \"Fly\", COALESCE(exit_reason, status) AS \"Exit\", (pnl * 100 * quantity)::float AS \"P&L\" FROM butterfly_trades WHERE underlying = '$underlying' AND status != 'CANCELLED' AND trade_date <= '$session_date'::date AND ('${strategy_datasource:raw}' = 'timescaledb' OR metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')) ORDER BY entry_time DESC LIMIT 10",
           "refId": "A"
         }
       ],

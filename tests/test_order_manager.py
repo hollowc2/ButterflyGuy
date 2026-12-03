@@ -1288,7 +1288,7 @@ async def test_paper_spread_oi_gate_skipped_in_live_mode():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("underlying", ["SPX", "NDX", "XSP"])
-async def test_paper_single_attempt_fills_at_mark_plus_commission(underlying: str):
+async def test_paper_single_attempt_fills_at_ask_plus_commission(underlying: str):
     settings = make_settings(
         paper_trading=True,
         paper_slippage_per_spread=0.05,
@@ -1297,19 +1297,21 @@ async def test_paper_single_attempt_fills_at_mark_plus_commission(underlying: st
     om, _schwab = make_order_manager(settings, underlying=underlying)
     candidate = make_candidate(5900, 5950, 6000, 3.30)
 
-    wide_spread = LiveSpread(bid=2.50, mark=3.30, ask=9.80)
-    with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=wide_spread)):
-        result = await om.execute_single_attempt(candidate, limit_price=5.00)
+    # 2026-12-02 live entry: limit 3.00 = natural ask, filled at 3.00 vs mid 2.82.
+    spread = LiveSpread(bid=2.65, mark=2.82, ask=2.999999999999999)
+    with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=spread)):
+        result = await om.execute_single_attempt(candidate, limit_price=3.00)
 
     assert result is not None
-    assert result["fill_price"] == pytest.approx(3.33)
-    assert result["paper_fill_model"] == "mark_v1"
+    assert result["fill_price"] == pytest.approx(3.03)
+    assert result["fill_price_before_fees"] == 3.00
+    assert result["paper_fill_model"] == "ask_entry_v1"
     assert result["execution_diagnostics"] == {
-        "observed_bid": 2.50,
-        "observed_mark": 3.30,
-        "observed_ask": 9.80,
-        "marketable_entry_estimate": 9.88,
-        "estimated_execution_drag": 6.55,
+        "observed_bid": 2.65,
+        "observed_mark": 2.82,
+        "observed_ask": 2.999999999999999,
+        "marketable_entry_estimate": 3.08,
+        "estimated_execution_drag": 0.05,
         "configured_slippage": 0.05,
         "configured_fill_buffer": 0.0,
     }
@@ -1335,7 +1337,8 @@ async def test_paper_single_attempt_blocks_fill_above_submitted_limit():
     )
     om, schwab = make_order_manager(settings, underlying="XSP")
     candidate = make_candidate(5900, 5950, 6000, 0.34)
-    spread = LiveSpread(bid=0.20, mark=0.73, ask=0.81)
+    # Mid is inside the limit but the ask is not: a live limit would not be marketable.
+    spread = LiveSpread(bid=0.20, mark=0.33, ask=0.45)
 
     with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=spread)):
         result = await om.execute_single_attempt(candidate, limit_price=0.40)
@@ -1363,7 +1366,7 @@ async def test_paper_exit_uses_signal_mark_and_slippage_only_in_diagnostics(
 
     assert result is not None
     assert result["fill_price"] == pytest.approx(3.27)
-    assert result["paper_fill_model"] == "mark_v1"
+    assert result["paper_fill_model"] == "ask_entry_v1"
     assert result["execution_diagnostics"]["marketable_exit_estimate"] == 1.87
     assert result["execution_diagnostics"]["estimated_execution_drag"] == 1.40
     schwab.place_order.assert_not_awaited()

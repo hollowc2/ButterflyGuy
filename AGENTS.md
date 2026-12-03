@@ -98,7 +98,7 @@ Useful container names:
 - `configs/config_ndx.yaml`: NDX-specific config.
 - `configs/config_xsp.yaml`: XSP-specific config.
 - `.env` and `tokens.json` are local/runtime secrets. Do not print, commit, rewrite, or summarize their secret values.
-- Paper fills are intended to use mark price `(bid + ask) / 2`, matching the project convention.
+- Paper entries fill at the observed ask (the natural), matching the live entry limit; paper exits fill at the signal mark `(bid + ask) / 2`. Both include modeled fees.
 - Treat the checked-in runtime configuration and source code as the authority for active strategy parameters, schedules, limits, and infrastructure details. Do not duplicate volatile values in agent instructions.
 
 ## Working Rules

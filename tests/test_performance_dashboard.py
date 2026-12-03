@@ -17,7 +17,7 @@ def test_closed_trade_queries_filter_paper_fill_model() -> None:
         and "status='CLOSED'" in target["rawSql"]
     ]
 
-    assert variables["fill_model"]["current"]["value"] == "mark_v1"
+    assert variables["fill_model"]["current"]["value"] == "ask_entry_v1"
     assert queries
     assert all("metadata->>'paper_fill_model'" in query for query in queries)
 

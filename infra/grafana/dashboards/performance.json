@@ -73,8 +73,8 @@
         "allValue": "all",
         "current": {
           "selected": true,
-          "text": "mark_v1",
-          "value": "mark_v1"
+          "text": "ask_entry_v1",
+          "value": "ask_entry_v1"
         },
         "hide": 0,
         "includeAll": true,
@@ -88,12 +88,17 @@
             "value": "legacy"
           },
           {
-            "selected": true,
+            "selected": false,
             "text": "mark_v1",
             "value": "mark_v1"
+          },
+          {
+            "selected": true,
+            "text": "ask_entry_v1",
+            "value": "ask_entry_v1"
           }
         ],
-        "query": "legacy,mark_v1",
+        "query": "legacy,mark_v1,ask_entry_v1",
         "type": "custom"
       }
     ]
