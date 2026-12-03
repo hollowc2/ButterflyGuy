@@ -47,7 +47,9 @@ from butterfly_guy.research.exits import Observation, PeakTrailer
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = ROOT / "reports/research/spx-monitor-cadence-exit"
 ET = ZoneInfo("America/New_York")
-COMMISSION = 4 * 1.15 / 100  # per fly side, points (paper_commission_per_contract)
+# Per fly side, points: the paper_commission_per_contract each fill model ran with.
+EXIT_FEE = {"mark_v1": 4 * 1.15 / 100, "ask_entry_v1": 4 * 1.22 / 100}
+COMMISSION = EXIT_FEE["mark_v1"]  # trades without a recorded fill model
 LADDER_OFFSET = 0.30  # live execute_exit first step: natural + (steps - 1) x 0.10
 LEG_SPREAD_FLOOR, LEG_SPREAD_MULT, LEG_HISTORY = 0.50, 4.0, 30
 MATCH_SECONDS = 10.0
@@ -208,9 +210,32 @@ def session_bounds(tr) -> tuple[int, int, int]:
     return pd.Timestamp(tr.entry_time).value // 1000, us(9, 30), us(16, 0)
 
 
+def fill_model(tr) -> str | None:
+    model = getattr(tr, "paper_fill_model", None)
+    return model if isinstance(model, str) and model else None
+
+
+def study_entry(tr) -> float | None:
+    """Amendment 3: the registered mid entry, with the trade's embedded entry fee kept.
+
+    `ask_entry_v1` paper trades filled at the ask; re-base them to the mark recorded at
+    the same observation. None when that observation is missing (the trade is excluded).
+    """
+    if fill_model(tr) != "ask_entry_v1":
+        return float(tr.entry_price)
+    mark = getattr(tr, "entry_observed_mark", None)
+    ask = getattr(tr, "entry_observed_ask", None)
+    if mark is None or ask is None or pd.isna(mark) or pd.isna(ask):
+        return None
+    return round(float(mark) + float(tr.entry_price) - float(ask), 2)
+
+
 def replay(tr, polls: pd.DataFrame, cont: pd.DataFrame, cont_src: str, rule: PeakTrailer,
-           arm: Arm) -> dict:
-    """Replay one arm over the recorded polls, then the continuation after them."""
+           arm: Arm, *, entry: float | None = None, exit_fee: float = COMMISSION) -> dict:
+    """Replay one arm over the recorded polls, then the continuation after them.
+
+    `entry` defaults to the recorded entry price (the as-live replay used for matching).
+    """
     entry_us, open_us, close_us = session_bounds(tr)
     last_poll = polls.ts.iloc[-1].value // 1000
     cont = cont[to_us(cont.ts) > last_poll] if len(cont) else cont
@@ -222,7 +247,7 @@ def replay(tr, polls: pd.DataFrame, cont: pd.DataFrame, cont_src: str, rule: Pea
     if arm.cadence_seconds:
         keep &= subsample(ts, arm.cadence_seconds)
     seq, ts = seq[keep].reset_index(drop=True), ts[keep]
-    entry = float(tr.entry_price)
+    entry = float(tr.entry_price) if entry is None else entry
     hit = decide(ts, seq.mark.to_numpy(float), seq.credit.to_numpy(float), entry=entry,
                  entry_us=entry_us, open_us=open_us, close_us=close_us, rule=rule, arm=arm)
     if hit is not None:
@@ -230,7 +255,7 @@ def replay(tr, polls: pd.DataFrame, cont: pd.DataFrame, cont_src: str, rule: Pea
         px = exit_prices(hit["value"], hit["credit"])
         return {"reason": hit["reason"], "ts_us": hit["ts_us"], "src": src,
                 "peak": hit["peak"], "exit_mark": hit["value"],
-                **{f"pnl_{k}": v - entry - COMMISSION for k, v in px.items()}}
+                **{f"pnl_{k}": v - entry - exit_fee for k, v in px.items()}}
     s = settlement(tr, float(seq.spot_price.iloc[-1]))
     return {"reason": "cash_settled", "ts_us": None, "src": "settle", "peak": None,
             "exit_mark": s, **{f"pnl_{k}": s - entry for k in PRICING}}
@@ -290,7 +315,9 @@ def arm_summary(m: pd.DataFrame, name: str) -> dict:
         out["ladder_without_minute_continuation"] = paired(
             (clean[f"{name}_pnl_ladder"] - clean["A0_pnl_ladder"]).to_numpy(float) * 100, cidx)
     for col, groups in (("era", ("Aug-Sep", "Oct-Nov")),
-                        ("a0_regime", ("morning", "late_morning", "afternoon", "settled"))):
+                        ("a0_regime", ("morning", "late_morning", "afternoon", "settled")),
+                        # Amendment 3: reported by entry fill model, never used to select.
+                        ("fill_model", ("mark_v1", "ask_entry_v1"))):
         out[f"by_{col}"] = {}
         for g in groups:
             s = m[m[col] == g]
@@ -363,7 +390,8 @@ def main() -> None:
     rule = PeakTrailer.from_config(load_spx_config())
     arms = {"A0": ARMS["A0"], a.arm: ARMS[a.arm]} if conf else ARMS
 
-    rows, excluded = [], {"few_polls": 0, "no_match": 0, "post_exit_gap": 0}
+    rows, excluded = [], {"few_polls": 0, "no_match": 0, "post_exit_gap": 0,
+                          "entry_mark_missing": 0}
     for tr in trades.itertuples(index=False):
         p = polls[polls.trade_id == tr.id].reset_index(drop=True)
         if len(p) < 10:
@@ -377,20 +405,31 @@ def main() -> None:
             cont, src = pe, "post_exit"
         else:
             cont, src = minute[minute.trade_id == tr.id].reset_index(drop=True), "minute"
+        entry = study_entry(tr)
+        if entry is None:
+            excluded["entry_mark_missing"] += 1
+            continue
+        fee = EXIT_FEE.get(fill_model(tr), COMMISSION)
         entry_us, open_us, close_us = session_bounds(tr)
-        row = {"trade_id": tr.id, "date": str(tr.trade_date), "entry": tr.entry_price,
+        row = {"trade_id": tr.id, "date": str(tr.trade_date), "entry": entry,
+               "entry_as_run": tr.entry_price, "fill_model": fill_model(tr) or "unrecorded",
                "db_reason": tr.exit_reason, "db_exit": str(tr.exit_time), "polls": len(p),
                "close_us": close_us, "peak_spike": spike_peak(p),
                "era": "Aug-Sep" if tr.trade_date < dt.date(2026, 10, 1) else "Oct-Nov",
                "a0_regime": ("settled" if tr.exit_reason == "cash_settled"
                              else tr.exit_reason.removeprefix("drawdown_"))}
         for name, arm in arms.items():
-            r = replay(tr, p, cont, src, rule, arm)
+            r = replay(tr, p, cont, src, rule, arm, entry=entry, exit_fee=fee)
             row.update({f"{name}_{k}": v for k, v in r.items()})
+        # Matching checks the replay against what the bot ran, so it keeps the recorded
+        # entry; arms are scored from the study entry (Amendment 3).
+        as_live = ({"reason": row["A0_reason"], "ts_us": row["A0_ts_us"]}
+                   if entry == float(tr.entry_price)
+                   else replay(tr, p, cont, src, rule, ARMS["A0"]))
         db_us = pd.Timestamp(tr.exit_time).value // 1000 if pd.notna(tr.exit_time) else None
-        matched = row["A0_reason"] == tr.exit_reason and (
-            row["A0_ts_us"] is None if tr.exit_reason == "cash_settled"
-            else abs(row["A0_ts_us"] - db_us) <= MATCH_SECONDS * 1e6)
+        matched = as_live["reason"] == tr.exit_reason and (
+            as_live["ts_us"] is None if tr.exit_reason == "cash_settled"
+            else abs(as_live["ts_us"] - db_us) <= MATCH_SECONDS * 1e6)
         if not matched:
             excluded["no_match"] += 1
             continue

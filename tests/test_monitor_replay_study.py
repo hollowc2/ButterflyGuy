@@ -5,6 +5,7 @@ import pandas as pd
 
 from butterfly_guy.research.exits import PeakTrailer
 from tools.research_studies.monitor_replay_study import (
+    EXIT_FEE,
     PRIMARY,
     Arm,
     causal_median,
@@ -12,7 +13,9 @@ from tools.research_studies.monitor_replay_study import (
     decide,
     exit_prices,
     post_exit_covered,
+    replay,
     select_arm,
+    study_entry,
     subsample,
 )
 
@@ -106,3 +109,34 @@ def test_post_exit_coverage_rejects_gaps_and_early_stops():
     assert not post_exit_covered(tr, full.drop(index=range(100, 120)))
     assert not post_exit_covered(tr, full.iloc[:-100])
     assert post_exit_covered(SimpleNamespace(exit_reason="cash_settled"), full.iloc[0:0])
+
+
+def _trade(**kw):
+    base = dict(entry_price=3.05, paper_fill_model="ask_entry_v1", entry_observed_mark=2.82,
+                entry_observed_ask=3.00, direction="CALL", lower_strike=7300,
+                center_strike=7330, upper_strike=7360,
+                entry_time=pd.Timestamp("2026-12-03 15:00:00", tz="UTC"))
+    return SimpleNamespace(**{**base, **kw})
+
+
+def test_study_entry_rebases_ask_fills_to_the_mark_and_keeps_the_fee():
+    assert study_entry(_trade()) == 2.87  # 2.82 mark + 0.05 embedded fee
+    assert study_entry(_trade(paper_fill_model="mark_v1", entry_price=2.87)) == 2.87
+    assert study_entry(SimpleNamespace(entry_price=2.5)) == 2.5  # older extraction
+    assert study_entry(_trade(entry_observed_mark=float("nan"))) is None
+
+
+def test_mid_entry_can_arm_a_drawdown_the_ask_entry_never_arms():
+    # Peak 3.00 is above the 2.87 mid entry but never above the 3.05 ask entry.
+    tr = _trade()
+    ts = pd.date_range("2026-12-03 15:01:00", periods=8, freq="3s", tz="UTC")
+    marks = [2.90, 3.00, 2.95, 1.00, 1.00, 1.00, 1.00, 1.00]
+    polls = pd.DataFrame({"ts": ts, "mark": marks, "credit": [m - 0.2 for m in marks],
+                          "spot_price": 7330.0})
+    as_run = replay(tr, polls, polls.iloc[0:0], "post_exit", RULE, Arm())
+    assert as_run["reason"] == "cash_settled"
+    fee = EXIT_FEE["ask_entry_v1"]
+    study = replay(tr, polls, polls.iloc[0:0], "post_exit", RULE, Arm(),
+                   entry=study_entry(tr), exit_fee=fee)
+    assert study["reason"] == "drawdown_morning" and study["exit_mark"] == 1.00
+    assert study["pnl_mid"] == 1.00 - 2.87 - fee
