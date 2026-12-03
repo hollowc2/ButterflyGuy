@@ -13,6 +13,7 @@ from tools.research_studies.monitor_replay_study import (
     decide,
     exit_prices,
     post_exit_covered,
+    recorded_entry_report,
     replay,
     select_arm,
     study_entry,
@@ -140,3 +141,12 @@ def test_mid_entry_can_arm_a_drawdown_the_ask_entry_never_arms():
                    entry=study_entry(tr), exit_fee=fee)
     assert study["reason"] == "drawdown_morning" and study["exit_mark"] == 1.00
     assert study["pnl_mid"] == 1.00 - 2.87 - fee
+
+
+def test_recorded_entry_report_covers_only_ask_filled_trades():
+    m = pd.DataFrame({"fill_model": ["mark_v1", "ask_entry_v1", "ask_entry_v1"],
+                      "A0_pnl_ladder": [0.0, -1.0, -1.0], "C1_pnl_ladder": [5.0, -0.5, -0.5],
+                      "A0_recorded_pnl_ladder": [0.0, -1.2, -1.2],
+                      "C1_recorded_pnl_ladder": [5.0, -1.2, -1.0]})
+    assert recorded_entry_report(m, "C1") == {
+        "n": 2, "mean_at_study_entry": 50.0, "mean_at_recorded_entry": 10.0}

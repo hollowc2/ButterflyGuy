@@ -324,7 +324,19 @@ def arm_summary(m: pd.DataFrame, name: str) -> dict:
             d = (s[f"{name}_pnl_ladder"] - s["A0_pnl_ladder"]).to_numpy(float) * 100
             out[f"by_{col}"][g] = {"n": len(s), "mean": round(float(d.mean()), 1) if len(s)
                                    else None, "total": round(float(d.sum()))}
+    out["ask_entry_at_recorded_entry"] = recorded_entry_report(m, name)
     return out
+
+
+def recorded_entry_report(m: pd.DataFrame, name: str) -> dict:
+    """Amendment 3 side report, never used to select: ask-filled trades' ladder paired
+    difference scored from the mid entry and from the ask they actually paid."""
+    ask = m[m.fill_model == "ask_entry_v1"]
+    mean = lambda d: round(float(d.mean()) * 100, 1) if len(d) else None  # noqa: E731
+    return {"n": len(ask),
+            "mean_at_study_entry": mean(ask[f"{name}_pnl_ladder"] - ask["A0_pnl_ladder"]),
+            "mean_at_recorded_entry": mean(ask[f"{name}_recorded_pnl_ladder"]
+                                           - ask["A0_recorded_pnl_ladder"])}
 
 
 def select_arm(summary: dict) -> str | None:
@@ -421,11 +433,18 @@ def main() -> None:
         for name, arm in arms.items():
             r = replay(tr, p, cont, src, rule, arm, entry=entry, exit_fee=fee)
             row.update({f"{name}_{k}": v for k, v in r.items()})
-        # Matching checks the replay against what the bot ran, so it keeps the recorded
-        # entry; arms are scored from the study entry (Amendment 3).
-        as_live = ({"reason": row["A0_reason"], "ts_us": row["A0_ts_us"]}
-                   if entry == float(tr.entry_price)
-                   else replay(tr, p, cont, src, rule, ARMS["A0"]))
+        # Arms are scored from the study entry (Amendment 3). Each arm is also replayed
+        # from the recorded entry: A0's run is the as-live match check, and the ladder
+        # P&L feeds the recorded-entry side report.
+        if entry == float(tr.entry_price):
+            as_live = {"reason": row["A0_reason"], "ts_us": row["A0_ts_us"]}
+            row.update({f"{n}_recorded_pnl_ladder": row[f"{n}_pnl_ladder"] for n in arms})
+        else:
+            for name, arm in arms.items():
+                r = replay(tr, p, cont, src, rule, arm, exit_fee=fee)
+                row[f"{name}_recorded_pnl_ladder"] = r["pnl_ladder"]
+                if name == "A0":
+                    as_live = r
         db_us = pd.Timestamp(tr.exit_time).value // 1000 if pd.notna(tr.exit_time) else None
         matched = as_live["reason"] == tr.exit_reason and (
             as_live["ts_us"] is None if tr.exit_reason == "cash_settled"

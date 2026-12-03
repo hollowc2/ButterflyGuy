@@ -647,13 +647,20 @@ Everything not named here stays as registered and as amended by Amendments 1 and
    model ran with: $1.15 per contract for `mark_v1` (and unrecorded models) and
    $1.22 for `ask_entry_v1`. Settlements carry no exit fee. Embedded entry fees
    are kept, as before.
-5. **Reporting by fill model.** Each arm's summary also reports the ladder paired
-   difference split by `mark_v1` and `ask_entry_v1`. It is descriptive only and
-   never selects or confirms an arm.
+5. **Side reports, never used to select or confirm an arm.**
+   - *By fill model:* each arm's ladder paired difference split into `mark_v1` and
+     `ask_entry_v1` trades. Both groups are scored from the study entry, so this
+     shows whether the two periods behave differently, not the effect of the entry.
+   - *At the recorded entry:* for `ask_entry_v1` trades only, the arm's ladder
+     paired difference scored from the mid entry and again from the ask the bot
+     actually paid (`ask_entry_at_recorded_entry`).
 6. **Extraction.** `trades.csv.gz` adds `paper_fill_model`, `entry_observed_mark`
    and `entry_observed_ask` (section 1's SQL). The frozen eligibility ledger
    records each trade's fill model and study entry.
 
 **What it does not answer.** Live entries pay the ask, so live drawdown arming
-starts from a higher entry than this study models. That question is outside this
-study. The by-model split is the only view of it here.
+starts from a higher entry than this study models. A fly that peaks between the
+mid and the ask arms in the study but not live. Selection stays on the mid entry
+as registered. The recorded-entry side report shows whether an arm's advantage
+holds when scored from the price actually paid; it informs, but does not change,
+the decision.
