@@ -55,3 +55,36 @@ def capped_entry_limit(
 def entry_fill_within_limit(fill_price: float, limit_price: float) -> bool:
     """Return whether an entry fill respects its hard debit ceiling."""
     return Decimal(str(fill_price)) <= Decimal(str(limit_price))
+
+
+ENTRY_PRICING_RULES = ("ask", "mid_walk")
+
+
+def entry_limit(
+    rule: str,
+    step: int,
+    mid: float,
+    ask: float,
+    *,
+    ladder_step: float,
+    walk_steps: int,
+) -> float:
+    """Unconstrained debit limit for entry attempt `step` (0-based), before the width cap.
+
+    - `ask` (default, the original ladder): ask + step x ladder_step.
+    - `mid_walk`: the fly mid at step 0, walking linearly to the ask at step
+      `walk_steps - 1`, then holding at the ask. Never above the ask.
+
+    The caller rounds down to a valid increment and caps with `capped_entry_limit`.
+    See docs/research/entry-mid-walk-plan.md.
+    """
+    if walk_steps < 1 or step < 0:
+        raise ValueError("walk_steps must be >= 1 and step >= 0")
+    if rule == "ask":
+        return round(ask + step * ladder_step, 2)
+    if rule == "mid_walk":
+        # A crossed composite (mid above ask) never bids above the ask.
+        mid = min(mid, ask)
+        frac = 1.0 if walk_steps == 1 else min(step, walk_steps - 1) / (walk_steps - 1)
+        return round(mid + frac * (ask - mid), 4)
+    raise ValueError(f"unknown entry pricing rule {rule!r}")

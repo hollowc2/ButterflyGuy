@@ -44,14 +44,13 @@ if [ "$REHEARSAL" = 1 ]; then
     ALLOW_LIVE_TRADING=false
     EXECUTION__ALLOW_LIVE_TRADING=false
   )
-  FORBID_ENV=(EXECUTION__LIVE_TEST_DATE LIVE_ACCOUNT_ALLOCATION LIVE_MAX_ACCOUNT_DAILY_LOSS
-              EXECUTION__EXIT_PRICING)
+  FORBID_ENV=(EXECUTION__LIVE_TEST_DATE LIVE_ACCOUNT_ALLOCATION LIVE_MAX_ACCOUNT_DAILY_LOSS)
 else
   LABEL="SPX live"
   LIVE_DB=butterfly_guy_spx_live
   CHAINS=chains-live
   CHECK_ARGS=()
-  # Exactly the replace-paper pilot's limits; exits on the default bid ladder.
+  # Exactly the replace-paper pilot's limits; order pricing is set below.
   EXPECT_ENV=(
     BUTTERFLY_INSTANCE_ROLE=live
     "DATABASE__NAME=$LIVE_DB"
@@ -66,28 +65,55 @@ else
     LIVE_MAX_ACCOUNT_DAILY_LOSS=500
     SCHWAB_ACCESS_MODE=direct
   )
-  FORBID_ENV=(EXECUTION__EXIT_PRICING)
+  FORBID_ENV=()
 fi
 
-# Live exit rule for this session: empty is the image default (bid ladder); mid_walk is the
-# exit-ladder study's R3 pilot (infra/docker-compose.spx-live-mid-walk.yml). Anything else,
-# or mid_walk on a rehearsal, sets EXIT_PRICING_ERROR and activation aborts.
-EXIT_PRICING=${EXIT_PRICING:-}
-EXIT_PRICING_ERROR=""
-EXITS="bid-ladder exits"
+# Live order pricing for this session. Live sessions default to the mid walk on both sides
+# (owner, 2026-12-05: docs/research/entry-mid-walk-plan.md): EXIT_PRICING=mid_walk adds
+# infra/docker-compose.spx-live-mid-walk.yml, ENTRY_PRICING=mid_walk adds
+# infra/docker-compose.spx-live-entry-mid-walk.yml, and verification requires each rule.
+# EXIT_PRICING=bid_ladder / ENTRY_PRICING=ask revert to the image defaults, which
+# verification then requires unset. A rehearsal runs the image defaults only. Anything else
+# sets PRICING_ERROR and activation aborts.
+PRICING_ERROR=""
+if [ "$REHEARSAL" = 1 ]; then
+  EXIT_PRICING=${EXIT_PRICING:-bid_ladder}
+  ENTRY_PRICING=${ENTRY_PRICING:-ask}
+else
+  EXIT_PRICING=${EXIT_PRICING:-mid_walk}
+  ENTRY_PRICING=${ENTRY_PRICING:-mid_walk}
+fi
 case "$EXIT_PRICING" in
-  "") ;;
+  bid_ladder)
+    FORBID_ENV+=(EXECUTION__EXIT_PRICING)
+    EXITS="bid-ladder exits"
+    ;;
   mid_walk)
     if [ "$REHEARSAL" = 1 ]; then
-      EXIT_PRICING_ERROR="EXIT_PRICING=mid_walk is for live sessions, not a rehearsal"
+      PRICING_ERROR="EXIT_PRICING=mid_walk is for live sessions, not a rehearsal"
     else
       COMPOSE_FILES+=(-f "$REL/infra/docker-compose.spx-live-mid-walk.yml")
       EXPECT_ENV+=(EXECUTION__EXIT_PRICING=mid_walk)
-      FORBID_ENV=()
-      EXITS="mid_walk exits (pilot)"
+      EXITS="mid_walk exits"
     fi
     ;;
-  *) EXIT_PRICING_ERROR="unknown EXIT_PRICING '$EXIT_PRICING' (empty or mid_walk)" ;;
+  *) PRICING_ERROR="unknown EXIT_PRICING '$EXIT_PRICING' (mid_walk or bid_ladder)" ;;
+esac
+case "$ENTRY_PRICING" in
+  ask)
+    FORBID_ENV+=(EXECUTION__ENTRY_PRICING)
+    ENTRIES="ask entries"
+    ;;
+  mid_walk)
+    if [ "$REHEARSAL" = 1 ]; then
+      PRICING_ERROR="ENTRY_PRICING=mid_walk is for live sessions, not a rehearsal"
+    else
+      COMPOSE_FILES+=(-f "$REL/infra/docker-compose.spx-live-entry-mid-walk.yml")
+      EXPECT_ENV+=(EXECUTION__ENTRY_PRICING=mid_walk)
+      ENTRIES="mid_walk entries"
+    fi
+    ;;
+  *) PRICING_ERROR="unknown ENTRY_PRICING '$ENTRY_PRICING' (mid_walk or ask)" ;;
 esac
 
 # OBSERVE=1: the real live bot with every entry blocked (infra/docker-compose.spx-live-observe.yml

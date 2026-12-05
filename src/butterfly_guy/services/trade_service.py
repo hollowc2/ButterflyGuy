@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
+from time import monotonic
 from typing import Any, Literal
 
 import asyncpg
@@ -12,6 +14,7 @@ from butterfly_guy.core.config import AppConfig
 from butterfly_guy.core.entry_pricing import (
     capped_entry_limit,
     entry_fill_within_limit,
+    entry_limit,
 )
 from butterfly_guy.core.logging import get_logger
 from butterfly_guy.core.metrics import (
@@ -40,7 +43,12 @@ from butterfly_guy.core.time_utils import (
 from butterfly_guy.data.chain_utils import iter_chain_options
 from butterfly_guy.data.db_chain_quotes import rows_to_option_quotes
 from butterfly_guy.data.providers import CollectorMarketDataProvider
-from butterfly_guy.data.schemas import ButterflyCandidate, OptionQuote, TradeRecord
+from butterfly_guy.data.schemas import (
+    ButterflyCandidate,
+    OptionQuote,
+    TradeRecord,
+    fly_mark_value,
+)
 from butterfly_guy.data.schwab_client import (
     SCHWAB_CHAIN_SYMBOLS,
     SCHWAB_SPOT_SYMBOLS,
@@ -80,6 +88,55 @@ from butterfly_guy.strategy.regime_classifier import Regime
 log = get_logger(__name__)
 
 DB_SELECTION_PARITY_MAX_LAG_SECONDS = 60
+
+
+def _reprice_locked_fly(
+    locked: ButterflyCandidate, quotes: list[OptionQuote], spot: float
+) -> ButterflyCandidate | None:
+    """The locked entry fly priced from fresh quotes, or None if a leg is missing or crossed.
+
+    Same cost (mark) and composite ask as ButterflyBuilder, so a mid-walk step prices the
+    fly step 0 picked instead of re-picking it.
+    """
+    by_strike = {
+        q.strike: q for q in quotes
+        if q.option_type == locked.direction
+        and q.strike in (locked.lower_strike, locked.center_strike, locked.upper_strike)
+    }
+    try:
+        lower_q = by_strike[locked.lower_strike]
+        center_q = by_strike[locked.center_strike]
+        upper_q = by_strike[locked.upper_strike]
+    except KeyError:
+        return None
+    if any(q.bid < 0 or q.bid > q.ask for q in (lower_q, center_q, upper_q)):
+        return None
+    cost = fly_mark_value(lower_q, center_q, upper_q)
+    if cost <= 0:
+        return None
+    fly_ask = lower_q.ask + upper_q.ask - 2 * center_q.bid
+    max_profit = locked.wing_width - cost
+    return dataclasses.replace(
+        locked,
+        cost=round(cost, 4),
+        ask=round(fly_ask, 4),
+        max_profit=round(max_profit, 4),
+        reward_risk=round(max_profit / cost, 4),
+        lower_be=round(locked.lower_strike + cost, 2),
+        upper_be=round(locked.upper_strike - cost, 2),
+        distance_from_spot=round(abs(locked.center_strike - spot), 2),
+        spot_price=spot,
+        lower_quote=lower_q,
+        center_quote=center_q,
+        upper_quote=upper_q,
+    )
+
+
+def _fly_bid(fly: ButterflyCandidate) -> float | None:
+    """Composite fly bid (lower.bid + upper.bid - 2*center.ask), when the legs are known."""
+    if fly.lower_quote is None or fly.center_quote is None or fly.upper_quote is None:
+        return None
+    return round(fly.lower_quote.bid + fly.upper_quote.bid - 2 * fly.center_quote.ask, 4)
 
 
 def _age_seconds(ts: dt.datetime, now: dt.datetime) -> float:
@@ -389,14 +446,31 @@ class TradeService:
                 )
                 return None
 
-        # Entry retry loop: re-scan chain each attempt so strikes flex with price movement.
-        # Start at fly's composite ask, add price_step each retry to sweeten the offer.
-        max_steps = self.config.execution.price_ladder_steps
-        price_step = self.config.execution.price_ladder_step
+        # Entry retry loop. The `ask` rule re-scans the chain each attempt so strikes flex
+        # with price movement, starting at the fly's composite ask and adding price_step
+        # each retry. `mid_walk` locks the fly step 0 picked and walks its limit from mid
+        # to ask, then holds at the ask until entry_walk_timeout_seconds.
+        execution = self.config.execution
+        max_steps = execution.price_ladder_steps
+        price_step = execution.price_ladder_step
+        entry_rule = execution.entry_pricing
+        walk = entry_rule == "mid_walk"
+        max_attempts = (
+            max(max_steps, execution.entry_walk_timeout_seconds
+                // execution.entry_walk_interval_seconds)
+            if walk else max_steps
+        )
+        walk_started = monotonic()
+        locked: ButterflyCandidate | None = None
         candidates_logged = False
         entry_attempts: list[dict[str, object]] = []
 
-        for step in range(max_steps):
+        for step in range(max_attempts):
+            if walk and step > 0 and (
+                monotonic() - walk_started >= execution.entry_walk_timeout_seconds
+            ):
+                log.info("entry_walk_timeout", step=step)
+                break
             # Re-fetch chain + spot each attempt — market may have moved
             try:
                 chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
@@ -501,6 +575,21 @@ class TradeService:
                 if candidate_rows:
                     await self.candidate_queries.bulk_insert(candidate_rows)
 
+            if locked is not None:
+                # Mid walk: price the step-0 fly from this chain; never re-pick mid-walk.
+                best = _reprice_locked_fly(locked, quotes, spot_price)
+                if best is None:
+                    await self.decision_queries.log_event(
+                        "entry_walk_fly_unpriceable",
+                        {"step": step, "center": locked.center_strike,
+                         "width": locked.wing_width},
+                        underlying=underlying,
+                    )
+                    log.warning("entry_walk_fly_unpriceable", step=step)
+                    break
+            elif walk and best:
+                locked = best
+
             if not best:
                 await self.decision_queries.log_event(
                     "no_candidates",
@@ -512,7 +601,10 @@ class TradeService:
 
             # Never submit above the configured maximum debit for this width.
             max_entry_price = self.config.strategy.max_cost_per_width[best.wing_width]
-            unconstrained_limit = round(best.ask + step * price_step, 2)
+            unconstrained_limit = entry_limit(
+                entry_rule, step, best.cost, best.ask,
+                ladder_step=price_step, walk_steps=max_steps,
+            )
             limit_price = capped_entry_limit(
                 unconstrained_limit,
                 max_entry_price,
@@ -524,7 +616,9 @@ class TradeService:
                 "unconstrained_limit": unconstrained_limit,
                 "max_entry_price": max_entry_price,
                 "limit_was_capped": limit_price < unconstrained_limit,
-                "bid": getattr(best, "bid", None),
+                "entry_pricing": entry_rule,
+                "locked": locked is not None and step > 0,
+                "bid": _fly_bid(best),
                 "mark": best.cost,
                 "ask": best.ask,
                 "center": best.center_strike,
@@ -580,7 +674,12 @@ class TradeService:
                     return None
 
             try:
-                fill = await self.order_manager.execute_single_attempt(best, limit_price)
+                if walk:
+                    fill = await self.order_manager.execute_single_attempt(
+                        best, limit_price, wait_seconds=execution.entry_walk_interval_seconds
+                    )
+                else:
+                    fill = await self.order_manager.execute_single_attempt(best, limit_price)
                 if fill:
                     # Paper fill prices include modeled fees; the cap is on the debit.
                     fill_price = float(

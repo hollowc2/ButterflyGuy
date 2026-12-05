@@ -8,6 +8,15 @@ Order pricing is order routing. No live or paper order behavior changes until th
 approves the Phase 2 design. Every new rule ships opt-in, with a default that reproduces
 today's ladder exactly.
 
+## Amendment 2 (owner, 2026-12-05, after pilot exit 1)
+
+**R3 (`mid_walk`) is the standing rule for live sessions**, ahead of the 10-exit point the
+**Default** bullet below set. Live session.env now defaults to `EXIT_PRICING=mid_walk`, and
+`EXIT_PRICING=bid_ladder` reverts. The stop rules and the refit after 10 exits are
+unchanged. Exit 1 is trade 100003 (2026-12-03): it filled at step 0 at 2.05 against a 1.85
+bid, 2.8 s after the signal. Details, with the new mid-walk entry rule, are in
+`entry-mid-walk-plan.md`.
+
 ## Amendment 1 (owner, 2026-11-16, after Step 1, before any Set B trade existed)
 
 **Why:** Set B re-checks quote paths under the same assumed fill model. It cannot test whether

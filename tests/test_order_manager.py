@@ -2157,3 +2157,17 @@ async def test_entry_post_cancel_read_budget_exhaustion_preserves_original_unkno
     assert caught.value.__cause__ is original
     schwab.place_order.assert_awaited_once()
     schwab.cancel_order.assert_awaited_once_with("ORD1")
+
+
+@pytest.mark.asyncio
+async def test_single_attempt_waits_the_callers_walk_interval():
+    settings = make_settings(paper_trading=False, retry_interval_seconds=20)
+    om, schwab = make_order_manager(settings)
+    schwab.get_order_status = AsyncMock(return_value=filled_order())
+    om._wait_for_fill = AsyncMock(wraps=om._wait_for_fill)
+
+    await om.execute_single_attempt(
+        make_candidate(5900, 5950, 6000, 2.50), limit_price=2.50, wait_seconds=15,
+    )
+
+    assert om._wait_for_fill.await_args.args[1] == 15

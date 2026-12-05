@@ -13,7 +13,7 @@ abort() {
 }
 
 [ "$(date -u +%F)" = "$DATE" ] || abort "wrong date $(date -u +%F)"
-[ -z "$EXIT_PRICING_ERROR" ] || abort "$EXIT_PRICING_ERROR"
+[ -z "$PRICING_ERROR" ] || abort "$PRICING_ERROR"
 [ -z "$OBSERVE_ERROR" ] || abort "$OBSERVE_ERROR"
 [ -e "$D/ACTIVATED" ] && abort "activation already attempted"
 [ "$(running "$PAPER_C")" = 1 ] || abort "expected exactly one running paper SPX container"
@@ -80,6 +80,6 @@ act touch "$D/VERIFIED"
 if [ "$OBSERVE" = 1 ]; then
   notify "✅ $LABEL $DATE RUNNING beside paper: entries BLOCKED (live-test date $OBSERVE_DATE), no orders; startup reconcile, broker checks and health only. DB $LIVE_DB. Close-out $CLOSEOUT_PT PT."
 else
-  notify "✅ $LABEL $DATE RUNNING beside paper: 1 fly max, ≤4.00 debit, $EXITS, entries 07:00–07:45 PT, DB $LIVE_DB. Close-out $CLOSEOUT_PT PT."
+  notify "✅ $LABEL $DATE RUNNING beside paper: 1 fly max, ≤4.00 debit, $ENTRIES, $EXITS, entries 07:00–07:45 PT, DB $LIVE_DB. Close-out $CLOSEOUT_PT PT."
 fi
 echo "=== $(ts) activation done"

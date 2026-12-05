@@ -21,7 +21,10 @@ SCRIPTS = Path("deploy/spx-live")
 TODAY = dt.datetime.now(dt.timezone.utc).date().isoformat()
 CAND = "sha256:" + "c" * 64
 PAPER_FINGERPRINT = "paperid sha256:paper 2026-11-17T00:36:51Z 0 true"
+# A live session's default order pricing (owner, 2026-12-05), then the pilot's limits.
+LIVE_PRICING = ["EXECUTION__ENTRY_PRICING=mid_walk", "EXECUTION__EXIT_PRICING=mid_walk"]
 LIVE_LIMITS = [
+    *LIVE_PRICING,
     "BUTTERFLY_INSTANCE_ROLE=live",
     "DATABASE__NAME=butterfly_guy_spx_live",
     "EXECUTION__PAPER_TRADING=false",
@@ -298,7 +301,10 @@ def test_dry_run_prints_the_exact_compose_command_and_starts_nothing(session):
     assert (
         f"DRY_RUN: env SPX_LIVE_IMAGE={CAND} SPX_LIVE_TEST_DATE={TODAY} docker compose "
         f"--project-directory {session.dir.parent / 'infra'} "
-        f"-f {rel}/infra/docker-compose.spx-live.yml up -d --no-build --pull never app_spx_live"
+        f"-f {rel}/infra/docker-compose.spx-live.yml "
+        f"-f {rel}/infra/docker-compose.spx-live-mid-walk.yml "
+        f"-f {rel}/infra/docker-compose.spx-live-entry-mid-walk.yml "
+        "up -d --no-build --pull never app_spx_live"
     ) in out
     assert "spx_live_db seed-daily-bars --db butterfly_guy_spx_live" in out
     assert not any("up" in call for call in session.calls() if call[0] == "compose")
@@ -375,8 +381,8 @@ def test_chain_journal_owner_gate(session):
                   "butterfly_spx_live_app": LIVE_LIMITS[:-2]}},
          "live env lacks LIVE_MAX_ACCOUNT_DAILY_LOSS=500"),
         ({"env": {"butterfly_spx_app": ["DATABASE__NAME=butterfly_guy"],
-                  "butterfly_spx_live_app": [*LIVE_LIMITS, "EXECUTION__EXIT_PRICING=mid_walk"]}},
-         "live env must not set EXECUTION__EXIT_PRICING"),
+                  "butterfly_spx_live_app": LIVE_LIMITS[1:]}},
+         "live env lacks EXECUTION__ENTRY_PRICING=mid_walk"),
         ({"mount": "/opt/butterflyguy/data/chains"}, "chain journal mount"),
         ({"logs": 'Traceback (most recent call last)\n"live_trading_starting"'},
          "errors at startup"),
@@ -1018,19 +1024,54 @@ def _up_files(session):
     return [Path(up[i + 1]).name for i, a in enumerate(up) if a == "-f"]
 
 
-def test_default_session_runs_bid_ladder_exits(session):
+MID_WALK_FILES = ["docker-compose.spx-live.yml", "docker-compose.spx-live-mid-walk.yml",
+                  "docker-compose.spx-live-entry-mid-walk.yml"]
+
+
+def test_default_live_session_runs_mid_walk_entries_and_exits(session):
+    result, out = session.run("activate.sh")
+    assert result.returncode == 0, out
+    assert _up_files(session) == MID_WALK_FILES
+    assert "mid_walk entries, mid_walk exits" in session.notifications().splitlines()[-1]
+
+
+@pytest.mark.parametrize("missing", LIVE_PRICING)
+def test_default_session_stops_live_if_a_pricing_rule_did_not_reach_it(session, missing):
+    session.state["env"]["butterfly_spx_live_app"] = [
+        kv for kv in LIVE_LIMITS if kv != missing
+    ]
+    result, out = session.run("activate.sh")
+    assert result.returncode == 1
+    assert f"live env lacks {missing}" in out
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+    assert_paper_never_changed(session)
+
+
+def test_session_can_revert_both_sides_to_the_image_defaults(session):
+    session.env_file(REHEARSAL=0, EXIT_PRICING="bid_ladder", ENTRY_PRICING="ask")
+    session.state["env"]["butterfly_spx_live_app"] = LIVE_LIMITS[2:]
     result, out = session.run("activate.sh")
     assert result.returncode == 0, out
     assert _up_files(session) == ["docker-compose.spx-live.yml"]
-    assert "bid-ladder exits" in session.notifications()
+    assert "ask entries, bid-ladder exits" in session.notifications().splitlines()[-1]
 
 
-def test_default_session_fails_verification_if_live_runs_mid_walk(session):
-    session.state["env"]["butterfly_spx_live_app"] = [*LIVE_LIMITS,
-                                                      "EXECUTION__EXIT_PRICING=mid_walk"]
+@pytest.mark.parametrize(
+    ("values", "kept", "reason"),
+    [
+        ({"EXIT_PRICING": "bid_ladder"}, ["EXECUTION__ENTRY_PRICING=mid_walk"],
+         "live env must not set EXECUTION__EXIT_PRICING"),
+        ({"ENTRY_PRICING": "ask"}, ["EXECUTION__EXIT_PRICING=mid_walk"],
+         "live env must not set EXECUTION__ENTRY_PRICING"),
+    ],
+)
+def test_reverted_side_fails_verification_if_live_still_runs_mid_walk(
+    session, values, kept, reason,
+):
+    session.env_file(REHEARSAL=0, **values)
     result, out = session.run("activate.sh")
     assert result.returncode == 1
-    assert "live env must not set EXECUTION__EXIT_PRICING" in out
+    assert reason in out
     assert session.state["running"]["butterfly_spx_live_app"] is False
     assert_paper_never_changed(session)
 
@@ -1051,8 +1092,7 @@ def test_observe_session_runs_the_live_bot_with_every_entry_blocked(session):
 
     assert result.returncode == 0, out
     assert "verify fail=none" in out
-    assert _up_files(session) == ["docker-compose.spx-live.yml",
-                                  "docker-compose.spx-live-observe.yml"]
+    assert _up_files(session) == [*MID_WALK_FILES, "docker-compose.spx-live-observe.yml"]
     last = session.notifications().splitlines()[-1]
     assert "OBSERVE" in last and "no orders" in last and "1 fly max" not in last
     assert (session.dir / "VERIFIED").exists()
@@ -1083,32 +1123,13 @@ def test_observe_is_refused_on_a_rehearsal(session):
     assert_paper_never_changed(session)
 
 
-def test_mid_walk_session_adds_the_overlay_and_requires_the_rule(session):
-    session.env_file(REHEARSAL=0, EXIT_PRICING="mid_walk")
-    session.state["env"]["butterfly_spx_live_app"] = [*LIVE_LIMITS,
-                                                      "EXECUTION__EXIT_PRICING=mid_walk"]
-    result, out = session.run("activate.sh")
-    assert result.returncode == 0, out
-    assert "verify fail=none" in out
-    assert _up_files(session) == ["docker-compose.spx-live.yml",
-                                  "docker-compose.spx-live-mid-walk.yml"]
-    assert "mid_walk exits (pilot)" in session.notifications().splitlines()[-1]
-    assert_paper_never_changed(session)
-
-
-def test_mid_walk_session_stops_live_if_the_rule_did_not_reach_it(session):
-    session.env_file(REHEARSAL=0, EXIT_PRICING="mid_walk")
-    result, out = session.run("activate.sh")
-    assert result.returncode == 1
-    assert "live env lacks EXECUTION__EXIT_PRICING=mid_walk" in out
-    assert session.state["running"]["butterfly_spx_live_app"] is False
-
-
 @pytest.mark.parametrize(
     "values, reason",
     [
         ({"REHEARSAL": 0, "EXIT_PRICING": "mid_capped_ladder"}, "unknown EXIT_PRICING"),
+        ({"REHEARSAL": 0, "ENTRY_PRICING": "bid"}, "unknown ENTRY_PRICING"),
         ({"REHEARSAL": 1, "EXIT_PRICING": "mid_walk"}, "not a rehearsal"),
+        ({"REHEARSAL": 1, "ENTRY_PRICING": "mid_walk"}, "not a rehearsal"),
     ],
 )
 def test_bad_exit_pricing_aborts_before_anything_starts(session, values, reason):
