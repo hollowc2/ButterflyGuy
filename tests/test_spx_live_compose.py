@@ -77,7 +77,9 @@ def test_continuous_paper_service_owns_account_alerts_independently_of_shared_en
 def test_live_limits_are_unchanged_from_the_pilot():
     env = SERVICE["environment"]
     assert {key: env[key] for key in PILOT_LIMITS} == PILOT_LIMITS
-    assert "EXECUTION__EXIT_PRICING" not in env  # mid_walk stays on hold
+    # Order pricing comes only from the session's overlays.
+    assert "EXECUTION__EXIT_PRICING" not in env
+    assert "EXECUTION__ENTRY_PRICING" not in env
 
 
 def test_live_discord_posts_never_use_papers_webhook():
@@ -128,5 +130,15 @@ def test_mid_walk_overlay_sets_only_the_exit_rule():
     assert overlay == {
         "services": {"app_spx_live": {"environment": {"EXECUTION__EXIT_PRICING": "mid_walk"}}}
     }
-    # The base live service never sets an exit rule: an unset EXIT_PRICING runs the default.
+    # The base live service never sets an exit rule: EXIT_PRICING=bid_ladder runs the default.
     assert "EXECUTION__EXIT_PRICING" not in SERVICE["environment"]
+
+
+def test_entry_mid_walk_overlay_sets_only_the_entry_rule():
+    overlay = yaml.safe_load(
+        Path("infra/docker-compose.spx-live-entry-mid-walk.yml").read_text()
+    )
+    assert overlay == {
+        "services": {"app_spx_live": {"environment": {"EXECUTION__ENTRY_PRICING": "mid_walk"}}}
+    }
+    assert "EXECUTION__ENTRY_PRICING" not in SERVICE["environment"]

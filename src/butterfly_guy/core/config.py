@@ -68,6 +68,12 @@ class ExecutionSettings(ConfigModel):
     order_timeout_seconds: int = 300
     # Live exit limit rule (core/exit_pricing.py); bid_ladder is the original ladder.
     exit_pricing: Literal["bid_ladder", "mid_capped_ladder", "mid_walk"] = "bid_ladder"
+    # Live entry limit rule (core/entry_pricing.py); ask is the original ladder. mid_walk
+    # locks the step-0 fly and walks mid -> ask over price_ladder_steps attempts,
+    # entry_walk_interval_seconds apart, then holds at the ask until the timeout.
+    entry_pricing: Literal["ask", "mid_walk"] = "ask"
+    entry_walk_interval_seconds: int = Field(default=15, gt=0)
+    entry_walk_timeout_seconds: int = Field(default=120, gt=0)
     paper_trading: bool = True  # default safe — set False to go live
     paper_fill_buffer: float = 0.05          # extra width beyond synthetic ask/bid required to fill
     paper_slippage_per_spread: float = 0.05  # additional cost/credit lost on fill_price

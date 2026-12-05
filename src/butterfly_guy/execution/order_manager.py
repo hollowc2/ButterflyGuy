@@ -717,6 +717,7 @@ class OrderManager:
         limit_price: float,
         quantity: int = 1,
         intent_id: int | None = None,
+        wait_seconds: float | None = None,
     ) -> dict | None:
         """
         Place one butterfly order at limit_price. Wait for fill; cancel if unfilled.
@@ -725,7 +726,8 @@ class OrderManager:
 
         Paper trading: fills immediately at the observed ask plus commission when that
         ask is within limit_price, as a marketable live limit would; otherwise unfilled.
-        Live trading: places order, waits retry_interval_seconds, cancels if unfilled.
+        Live trading: places order, waits `wait_seconds` (default retry_interval_seconds),
+        cancels if unfilled.
         """
         log.info("entry_attempt", price=limit_price, center=candidate.center_strike,
                  width=candidate.wing_width, paper=self.settings.paper_trading)
@@ -812,7 +814,10 @@ class OrderManager:
             await self._record_execution_quote(candidate, intent_id, "broker_acknowledged")
             fill = await self._wait_for_fill(
                 order_id,
-                self.settings.retry_interval_seconds,
+                (
+                    self.settings.retry_interval_seconds
+                    if wait_seconds is None else wait_seconds
+                ),
                 intent_id=intent_id,
                 requested_quantity=quantity,
             )
@@ -899,7 +904,7 @@ class OrderManager:
         recent_bids: deque[float] = deque(maxlen=EXIT_BID_ANCHOR_WINDOW)
         recent_mids: deque[float] = deque(maxlen=EXIT_BID_ANCHOR_WINDOW)
         submissions = 0  # counts across ladder cycles; the pricing rule decides restarts
-        step_trace: list[dict[str, float | int | bool | None]] = []
+        step_trace: list[dict[str, float | int | bool | str | None]] = []
         own_order_ids: set[str] = set()
 
         while True:
@@ -938,6 +943,7 @@ class OrderManager:
                 )
                 step_trace.append({
                     "step": i,
+                    "rule": self.settings.exit_pricing,
                     "limit": limit_price,
                     "bid": spread.bid if spread is not None else None,
                     "mark": spread.mark if spread is not None else None,

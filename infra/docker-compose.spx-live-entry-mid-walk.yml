@@ -1,0 +1,8 @@
+# Apply LAST over docker-compose.spx-live.yml when session.env's ENTRY_PRICING is mid_walk
+# (the live default since the owner's 2026-12-05 approval): live entries lock the step-0
+# fly and walk the limit from mid to ask (core/entry_pricing.py,
+# docs/research/entry-mid-walk-plan.md). The image default stays ask.
+services:
+  app_spx_live:
+    environment:
+      EXECUTION__ENTRY_PRICING: "mid_walk"

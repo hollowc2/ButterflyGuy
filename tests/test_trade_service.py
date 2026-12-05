@@ -13,7 +13,7 @@ from butterfly_guy.core.config import (
     StrategySettings,
     VixWidthBucket,
 )
-from butterfly_guy.data.schemas import OptionQuote
+from butterfly_guy.data.schemas import ButterflyCandidate, OptionQuote
 from butterfly_guy.execution.order_manager import (
     AmbiguousOrderError,
     EntryOrderReplacedError,
@@ -779,3 +779,143 @@ def test_zero_bid_legs_are_dropped_only_live_with_the_flag_on(
 
 def test_live_require_leg_bids_defaults_off():
     assert EntrySettings().live_require_leg_bids is False
+
+
+def _put(strike: float, bid: float, ask: float) -> OptionQuote:
+    return OptionQuote(
+        symbol=f"SPXW P{strike:.0f}", underlying="SPX", expiration=dt.date(2026, 12, 7),
+        strike=strike, option_type="PUT", bid=bid, ask=ask, mark=round((bid + ask) / 2, 4),
+    )
+
+
+def _walk_service(quotes_by_call, selections, *, timeout=120):
+    config = AppConfig(
+        execution=ExecutionSettings(
+            paper_trading=True, price_ladder_steps=4, entry_pricing="mid_walk",
+            entry_walk_interval_seconds=15, entry_walk_timeout_seconds=timeout,
+        ),
+        strategy=StrategySettings(max_cost_per_width={10: 1.0, 20: 2.0, 30: 3.0, 40: 4.0}),
+        entry=EntrySettings(strike_selection_method="TARGET_COST"),
+    )
+    schwab = AsyncMock()
+    schwab.get_spot_price.return_value = 7373.0
+    schwab.get_option_chain.return_value = {}
+    order_manager = AsyncMock()
+    order_manager.execute_single_attempt.return_value = None
+    chain_queries = MagicMock()
+    chain_queries.db.pool.fetchrow = AsyncMock(return_value=None)
+    decision_queries = MagicMock(log_event=AsyncMock())
+    service = TradeService(
+        config=config, schwab=schwab,
+        risk_engine=AsyncMock(can_trade=AsyncMock(return_value=(True, "ok"))),
+        order_manager=order_manager,
+        builder=MagicMock(), selector=MagicMock(),
+        direction_filter=MagicMock(get_direction=MagicMock(return_value="PUT")),
+        chain_queries=chain_queries, trade_queries=MagicMock(),
+        candidate_queries=MagicMock(bulk_insert=AsyncMock()),
+        decision_queries=decision_queries,
+    )
+    service._previous_close = AsyncMock(return_value=7400.0)
+    service._session_open_price = AsyncMock(return_value=7373.0)
+    service._parse_chain_to_quotes = MagicMock(side_effect=quotes_by_call)
+    service._entry_selection_parity_report = AsyncMock(return_value={})
+    results = [
+        EntrySelectionResult(
+            candidate=c, candidates=(c,), active_widths=(30, 40), active_sigmas=(None,),
+            per_width_bests=(c,), selection_method="TARGET_COST",
+        )
+        for c in selections
+    ]
+    return service, order_manager, decision_queries, results
+
+
+def _fly(center: float, width: int, quotes: list[OptionQuote]) -> ButterflyCandidate:
+    from butterfly_guy.services.trade_service import _reprice_locked_fly
+
+    stub = ButterflyCandidate(
+        direction="PUT", wing_width=width, center_strike=center,
+        lower_strike=center - width, upper_strike=center + width, cost=0.0,
+        max_profit=0.0, reward_risk=0.0, lower_be=0.0, upper_be=0.0,
+        distance_from_spot=0.0, spot_price=7373.0,
+    )
+    fly = _reprice_locked_fly(stub, quotes, 7373.0)
+    assert fly is not None
+    return fly
+
+
+# Fly 7260/7300/7340: mark 3.65, ask 3.90, bid 3.40.
+WALK_QUOTES = [_put(7260, 1.0, 1.1), _put(7300, 4.0, 4.1), _put(7340, 10.6, 10.8),
+               _put(7285, 2.0, 2.1), _put(7315, 5.0, 5.1), _put(7345, 11.0, 11.2)]
+
+
+@pytest.mark.asyncio
+async def test_mid_walk_entry_locks_the_step0_fly_and_walks_mid_to_ask():
+    locked = _fly(7300, 40, WALK_QUOTES)
+    other = _fly(7315, 30, WALK_QUOTES)  # later re-scans pick a different fly
+    assert (locked.cost, locked.ask) == (3.65, 3.9)
+    service, om, decisions, results = _walk_service(
+        [WALK_QUOTES] * 8, [locked] + [other] * 7,
+    )
+    with patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
+         patch("butterfly_guy.services.trade_service.select_entry_candidate",
+               side_effect=results):
+        assert await service.attempt_entry() is None
+
+    calls = om.execute_single_attempt.await_args_list
+    assert [c.args[1] for c in calls] == [3.65, 3.70, 3.80, 3.90, 3.90, 3.90, 3.90, 3.90]
+    assert {(c.args[0].center_strike, c.args[0].wing_width) for c in calls} == {(7300, 40)}
+    assert all(c.kwargs == {"wait_seconds": 15} for c in calls)
+    exhausted = next(c.args[1] for c in decisions.log_event.await_args_list
+                     if c.args[0] == "entry_exhausted")
+    attempts = exhausted["entry_attempts"]
+    assert attempts[0]["bid"] == 3.4 and attempts[0]["locked"] is False
+    assert all(a["locked"] and a["entry_pricing"] == "mid_walk" for a in attempts[1:])
+
+
+@pytest.mark.asyncio
+async def test_mid_walk_entry_reprices_the_locked_fly_from_each_chain():
+    moved = [_put(7260, 1.0, 1.1), _put(7300, 3.9, 4.0), _put(7340, 10.6, 10.8)]  # ask 4.10
+    locked = _fly(7300, 40, WALK_QUOTES)
+    service, om, _, results = _walk_service(
+        [WALK_QUOTES, moved, moved, moved], [locked] * 4, timeout=60,
+    )
+    with patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
+         patch("butterfly_guy.services.trade_service.select_entry_candidate",
+               side_effect=results):
+        await service.attempt_entry()
+
+    # Mark 3.85 / ask 4.10 after step 0: 3.93 -> 3.90, then 4.02 and 4.10 cap at 4.00.
+    limits = [c.args[1] for c in om.execute_single_attempt.await_args_list]
+    assert limits == [3.65, 3.90, 4.00, 4.00]
+
+
+@pytest.mark.asyncio
+async def test_mid_walk_entry_stops_at_the_walk_timeout():
+    locked = _fly(7300, 40, WALK_QUOTES)
+    service, om, decisions, results = _walk_service([WALK_QUOTES] * 8, [locked] * 8)
+    clock = iter(range(0, 1000, 50))
+    with patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
+         patch("butterfly_guy.services.trade_service.select_entry_candidate",
+               side_effect=results), \
+         patch("butterfly_guy.services.trade_service.monotonic", lambda: next(clock)):
+        await service.attempt_entry()
+
+    # Started at 0; steps start at 50 and 100; at 150 the 120 s walk is over.
+    assert om.execute_single_attempt.await_count == 3
+    assert any(c.args[0] == "entry_exhausted" for c in decisions.log_event.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_mid_walk_entry_stops_when_the_locked_fly_loses_a_leg():
+    locked = _fly(7300, 40, WALK_QUOTES)
+    service, om, decisions, results = _walk_service(
+        [WALK_QUOTES, WALK_QUOTES[:2]], [locked] * 2,
+    )
+    with patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
+         patch("butterfly_guy.services.trade_service.select_entry_candidate",
+               side_effect=results):
+        assert await service.attempt_entry() is None
+
+    assert om.execute_single_attempt.await_count == 1
+    assert any(c.args[0] == "entry_walk_fly_unpriceable"
+               for c in decisions.log_event.await_args_list)
