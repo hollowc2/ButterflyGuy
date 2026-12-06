@@ -33,7 +33,7 @@ DEFAULT_REFERENCE_SPOT = 7650.0
 
 _ASSET_DIR = Path(__file__).with_name("strategy_page")
 # Names the VIX buckets carry in configs/config.yaml comments, lowest bucket first.
-_REGIME_NAMES = ("Zombieland", "Goldilocks 1", "Goldilocks 2", "Chaos")
+REGIME_NAMES = ("Zombieland", "Goldilocks 1", "Goldilocks 2", "Chaos")
 _VIX_SCALE_MIN = 10.0
 _VIX_SCALE_MAX = 45.0
 _MARKET_OPEN_ET = dt.time(9, 30)
@@ -98,7 +98,7 @@ def strategy_params(config: AppConfig, *, spot: float) -> dict:
     for index, bucket in enumerate(buckets):
         widths, sigmas = resolve_wing_widths_for_vix(lower, buckets)
         bucket_payload.append({
-            "name": _REGIME_NAMES[index] if index < len(_REGIME_NAMES) else f"Regime {index + 1}",
+            "name": REGIME_NAMES[index] if index < len(REGIME_NAMES) else f"Regime {index + 1}",
             "vixMin": lower,
             "vixMax": bucket.vix_max,
             "widths": list(widths),
