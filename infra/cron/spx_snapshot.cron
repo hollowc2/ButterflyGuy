@@ -1,0 +1,6 @@
+# SPX butterfly snapshot — weekdays 14:00 and 15:00 UTC; the job posts only in the
+# 10:00 ET slot, so exactly one of the two runs in daylight or standard time.
+# Vixie cron ignores CRON_TZ in user crontabs; use UTC slots.
+# Replaces equity-scanner's `run_production_scan_cron.sh --spx-snapshot` line; remove that one.
+# cron_guard posts a Discord alert (DISCORD_WEBHOOK_URL) if the job exits non-zero.
+0 14,15 * * 1-5 cd /opt/butterflyguy && /opt/butterflyguy/.venv/bin/python tools/cron_guard.py --job spx_snapshot -- /opt/butterflyguy/.venv/bin/python tools/send_spx_snapshot.py >> /opt/butterflyguy/spx_snapshot.log 2>&1
