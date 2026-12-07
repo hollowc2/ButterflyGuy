@@ -2378,3 +2378,25 @@ and the unchanged fallback. 3862 completed records plus
 67 tests, Ruff and desktop/mobile checks pass. The8,944-row journal and all
 input/source receipts remain private, fresh and hashed. Original evidence and
 unrelated changes are preserved. No runtime changes, orders or activation.
+
+## 2026-12-07 — SPXW Time Warp (two-fly 1DTE) registered replay: does not merit observation
+
+Ernie's Time Warp: a call fly above and a put fly below, entered 15:46 ET for the next
+SPXW session. Each fly's debit is 5% of its own max profit (width − debit). It is managed
+from +75% profit with a 75/50/30% peak-profit trail. The rules were taken from the
+2026-12-07 livestream (`JwHuKLhThK4`, transcribed locally) and frozen in
+[SPEC.md](spx-time-warp-2026-12-07/SPEC.md) at `60b5dd2` before any return was computed.
+One run on 1,381 entered sessions, 2020-01 → 2026-09, all post hoc. See
+[RESULTS.md](spx-time-warp-2026-12-07/RESULTS.md).
+
+- Trail, conservative: −$108,017, −$0.38 per $ of debit, negative in every third and year.
+  The decision rule fails D2–D4.
+- Hold to settlement is less bad (−$0.24 per $). At midpoint it is about breakeven (−$0.02 per $).
+  The flies are priced about fairly, so spread, stress and fees are the loss.
+- The second fly hurts. Against a same-budget single 10% fly on matched dates it gives
+  −$0.08 per $ (trail) and −$0.14 per $ (hold), with 90% intervals below zero.
+- The trail hurts: −$29.5 per session against hold, interval below zero, and negative at
+  midpoint too. This is the same mechanism as T2/T3 and H-TR1.
+- VIX < 17, his stated regime, is the worst hold regime.
+
+No paper observation, shadow or runtime change follows.

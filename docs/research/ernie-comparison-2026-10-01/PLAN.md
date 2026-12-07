@@ -151,6 +151,11 @@ Bars: owner `spx_1min.csv` (Chicago bar-end; see conventions).
 
 ### TW — Time Warp (1DTE Batman), from the full transcript read
 
+**Status 2026-12-07:** a registered two-fly replay (5% of each fly's max profit, 15:46 entry,
++75% arm and 75/50/30% trail) failed on 2020–2026 SPXW quotes. See
+[spx-time-warp-2026-12-07/RESULTS.md](../spx-time-warp-2026-12-07/RESULTS.md). The draft design
+below is superseded.
+
 Ernie's rules, as he stated them across 2024–2026 videos and the 2026-09-11 → 10-01 livestreams:
 
 - **When:** low-VIX "edge case". His playbook starts it in Zombieland (< 17) but allows it up
