@@ -127,6 +127,7 @@ def test_cash_settled_paper_trade_backs_out_only_the_entry_fee():
     p = pair_report(DAY, [paper], [], [], [], paper_commission_per_contract=1.15)["paper"][0]
 
     assert p["exit_fill"] == 0.0
+    assert p["exit_fill_cost_usd"] == 0.0
     assert p["paper_fees_backed_out_usd"] == 4.6
     assert p["pnl_usd"] == -185.4
 
@@ -143,6 +144,31 @@ def test_multi_lot_paper_report_backs_out_per_spread_commission_once():
     assert p["exit_signal_to_fill_uncertainty_s"] is None
 
 
+def test_paired_net_return_and_costs_use_each_trades_own_evidence():
+    paper = _trade(418, entry=1.90, exit_price=1.60, paper=True)
+    live = _trade(100_000, order_mark=1.95)
+    live["quantity"] = 2
+    live["intent_order_marks"].pop("EXIT")
+    report = pair_report(DAY, [paper], [live], [], [], paper_commission_per_contract=1.15)
+    p, q = report["paper"][0], report["live"][0]
+    assert p["initial_debit_usd"] == 190.0
+    assert p["net_pnl_per_debit"] == pytest.approx(-30 / 190)
+    assert q["initial_debit_usd"] == 400.0
+    assert q["net_pnl_per_debit"] is None  # gross intraday P&L with fees pending
+    assert q["entry_fill_cost_usd"] == 10.0
+    assert q["exit_fill_cost_usd"] is None
+
+    meta = json.loads(live["metadata"])
+    meta["broker_cash_pnl"] = {
+        "fee_status": "confirmed", "gross_pnl_usd": -140.0,
+        "actual_fees_usd": 19.52, "net_pnl_usd": -159.52,
+    }
+    live["metadata"] = json.dumps(meta)
+    report = pair_report(DAY, [], [live], [], [])
+    assert report["live"][0]["net_pnl_per_debit"] == pytest.approx(-159.52 / 400)
+    assert "Net P&L / initial debit" in render_markdown(report)
+
+
 def test_fill_check_uses_order_time_marks_and_reports_drift_apart():
     # Selection mark 1.85 but 1.95 at the order: 0.10 is drift, only 0.05 is fill cost.
     # Exit signal mark 1.65, 1.60 at the order, filled 1.30.
@@ -153,6 +179,7 @@ def test_fill_check_uses_order_time_marks_and_reports_drift_apart():
 
     assert q["entry_drift"] == 0.1 and q["entry_vs_order_mark"] == 0.05
     assert q["exit_drift"] == -0.05 and q["exit_vs_order_mark"] == -0.3
+    assert q["entry_fill_cost_usd"] == 5.0 and q["exit_fill_cost_usd"] == 30.0
     assert report["live_fill_check"] == {
         "order_mark_pnl_usd": -35.0,
         "actual_pnl_usd": -70.0,

@@ -28,6 +28,33 @@ def _metadata(row: Any) -> dict[str, Any]:
     return json.loads(raw) if isinstance(raw, str) else dict(raw)
 
 
+def paper_execution_mark(metadata: dict[str, Any], side: str) -> float | None:
+    observation = metadata.get(f"{side}_execution_diagnostics") or {}
+    # Without a quote, observed_mark can be the price supplied by the fill model.
+    if observation.get("observed_bid") is None and observation.get("observed_ask") is None:
+        return None
+    mark = observation.get("observed_mark")
+    return None if mark is None else float(mark)
+
+
+def fill_costs_usd(
+    row: dict[str, Any], *, entry_mark: float | None, exit_mark: float | None,
+) -> tuple[float | None, float | None]:
+    """Signed costs against order-time quotes, using booked fills and trade quantity."""
+    scale = 100 * int(row.get("quantity") or 1)
+    entry_cost = None if entry_mark is None else round(
+        (float(row["entry_price"]) - entry_mark) * scale, 2
+    )
+    exit_price = row.get("exit_price")
+    if row.get("exit_reason") == "cash_settled":
+        exit_cost = 0.0
+    elif exit_mark is None or exit_price is None:
+        exit_cost = None
+    else:
+        exit_cost = round((exit_mark - float(exit_price)) * scale, 2)
+    return entry_cost, exit_cost
+
+
 def trade_accounting(row: Any) -> dict[str, Any]:
     """Dollar reporting fields; missing actual fees/net remain None."""
     meta = _metadata(row)

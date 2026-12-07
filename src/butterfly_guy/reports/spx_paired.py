@@ -31,7 +31,11 @@ import json
 from typing import Any
 
 from butterfly_guy.core.time_utils import EASTERN, PACIFIC
-from butterfly_guy.reports.trade_accounting import trade_accounting
+from butterfly_guy.reports.trade_accounting import (
+    fill_costs_usd,
+    paper_execution_mark,
+    trade_accounting,
+)
 
 # Entry decisions worth showing when a bot did not trade.
 NO_TRADE_EVENTS = (
@@ -196,6 +200,15 @@ def summarize_trade(
     accounting = trade_accounting(row)
     if meta.get("paper_fill_model") and paper_commission_per_contract is not None:
         accounting["gross_pnl_usd"] = None if pnl is None else round(pnl * 100 * quantity, 2)
+    initial_debit = round(float(row["entry_price"]) * 100 * quantity, 2)
+    net_pnl = accounting["net_pnl_usd"]
+    entry_cost, exit_cost = fill_costs_usd(
+        row,
+        entry_mark=paper_execution_mark(meta, "entry")
+        if meta.get("paper_fill_model") else entry_order_mark,
+        exit_mark=paper_execution_mark(meta, "exit")
+        if meta.get("paper_fill_model") else exit_order_mark,
+    )
     return {
         "trade_id": row["id"],
         "status": row["status"],
@@ -215,6 +228,8 @@ def summarize_trade(
         "entry_fill": entry_fill,
         "entry_vs_mark": _diff(entry_fill, entry_mark),
         "entry_order_mark": entry_order_mark,
+        "initial_debit_usd": initial_debit,
+        "entry_fill_cost_usd": entry_cost,
         "entry_drift": _diff(entry_order_mark, entry_mark),
         "entry_vs_order_mark": _diff(entry_fill, entry_order_mark),
         "exit_time_pt": _pt(row.get("exit_time")),
@@ -230,11 +245,14 @@ def summarize_trade(
         "exit_fill": exit_fill,
         "exit_vs_mark": _diff(exit_fill, exit_mark),
         "exit_order_mark": exit_order_mark,
+        "exit_fill_cost_usd": exit_cost,
         "exit_drift": _diff(exit_order_mark, exit_mark),
         "exit_vs_order_mark": _diff(exit_fill, exit_order_mark),
         "pnl_usd": None if pnl is None else round(pnl * 100 * quantity, 2),
         "paper_fees_backed_out_usd": round((side_fee + exit_fee) * 100 * quantity, 2),
         "live_fees_in_db_pnl_usd": live_fees,
+        "net_pnl_per_debit": net_pnl / initial_debit
+        if net_pnl is not None and initial_debit > 0 else None,
         **accounting,
         "entry_snapshot_comparison": meta.get("selection_parity"),
         "exit_snapshot_comparison": meta.get("exit_mark_parity"),
@@ -442,13 +460,26 @@ def render_markdown(report: dict[str, Any]) -> str:
         ("live fees in DB P&L $", "live_fees_in_db_pnl_usd"),
         ("broker fee status", "fee_status"), ("posted broker fees $", "actual_fees_usd"),
         ("net P&L $ (paper modeled; live posted)", "net_pnl_usd"),
+        ("Initial debit $", "initial_debit_usd"),
+        ("Net P&L / initial debit", "net_pnl_per_debit"),
+        ("Entry fill cost $", "entry_fill_cost_usd"), ("Exit fill cost $", "exit_fill_cost_usd"),
         ("monitor polls", "monitor_polls"), ("median poll gap s", "monitor_median_gap_s"),
     ]
     paper = report["paper"][0] if report["paper"] else {}
     live = report["live"][0] if report["live"] else {}
     lines += ["| | paper | live |", "|---|---|---|"]
     for label, key in rows:
-        lines.append(f"| {label} | {paper.get(key, '—')} | {live.get(key, '—')} |")
+        paper_value, live_value = paper.get(key, "—"), live.get(key, "—")
+        if key == "net_pnl_per_debit":
+            paper_value, live_value = (
+                f"{value:+.4f}" if isinstance(value, (int, float)) else "—"
+                for value in (paper_value, live_value)
+            )
+        elif key in {"entry_fill_cost_usd", "exit_fill_cost_usd"}:
+            paper_value, live_value = (
+                "—" if value is None else value for value in (paper_value, live_value)
+            )
+        lines.append(f"| {label} | {paper_value} | {live_value} |")
     if "rate_limited" in report:
         counts = report["rate_limited"]
         lines.append(
@@ -478,7 +509,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     for trade in report["live"]:
         if trade["execution_timing"]:
             lines.append(f"- **Live submission/fill timing:** {trade['execution_timing']}")
-    lines += ["", "## Interpretation", *[f"- {item}" for item in report["limitations"]]]
+    lines += [
+        "", "## Interpretation",
+        "- Initial debit and fill costs use booked prices. Paper prices include modeled fees. "
+        "Posted live fees are shown separately. Positive fill costs reduce P&L versus the "
+        "order-time mark. Cash settlement has zero exit fill cost.",
+        *[f"- {item}" for item in report["limitations"]],
+    ]
     if report.get("flags"):
         lines += ["", "## Flags", *[f"- {flag}" for flag in report["flags"]]]
     else:

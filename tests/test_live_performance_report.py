@@ -130,6 +130,47 @@ def _page_data(html_doc: str) -> dict:
     return json.loads(block.group(1))
 
 
+def test_paper_execution_costs_and_return_use_recorded_trade_values() -> None:
+    row = {
+        "trade_date": dt.date(2026, 11, 20),
+        "direction": "PUT",
+        "wing_width": 20,
+        "center_strike": 5000,
+        "lower_strike": 4980,
+        "upper_strike": 5020,
+        "entry_price": 2.05,
+        "exit_price": 3.95,
+        "pnl": 1.90,
+        "quantity": 2,
+        "metadata": {
+            "paper_fill_model": "ask_entry_v1",
+            "entry_execution_diagnostics": {"observed_mark": 1.85, "observed_ask": 2.0},
+            "exit_execution_diagnostics": {"observed_mark": 3.90, "observed_bid": 3.8},
+        },
+    }
+    point = chart_payload([trade_point_from_row(row)])[0]
+    assert point["initial_debit"] == 410.0
+    assert point["net_pnl_per_debit"] == 380 / 410
+    assert point["entry_fill_cost"] == 40.0
+    assert point["exit_fill_cost"] == -10.0
+
+    # The exit fallback puts the signal price in observed_mark without a quote.
+    row["metadata"]["exit_execution_diagnostics"] = {"observed_mark": 4.0}
+    point = chart_payload([trade_point_from_row(row)])[0]
+    assert point["entry_fill_cost"] == 40.0
+    assert point["exit_fill_cost"] is None
+
+    row.update(exit_reason="cash_settled", exit_price=0, pnl=-2.05, metadata={})
+    point = chart_payload([trade_point_from_row(row)])[0]
+    assert point["net_pnl_per_debit"] == -1.0
+    assert point["entry_fill_cost"] is None
+    assert point["exit_fill_cost"] == 0.0
+
+    for overrides in ({"pnl": None}, {"entry_price": 0}):
+        point = chart_payload([trade_point_from_row({**row, **overrides})])[0]
+        assert point["net_pnl_per_debit"] is None
+
+
 def test_render_report_html_contains_sections() -> None:
     trades = [
         _trade(trade_date=dt.date(2026, 3, 17), pnl_dollars=100.0),
@@ -153,6 +194,8 @@ def test_render_report_html_contains_sections() -> None:
     assert 'href="strategy/"' in html_doc
     assert '<script src="/assets/vendor/chart.umd.min.js"></script>' in html_doc
     assert '<script src="performance.js?v=' in html_doc
+    for heading in ("Net / debit", "Entry fill cost", "Exit fill cost"):
+        assert heading in html_doc
 
     data = _page_data(html_doc)
     assert [t["pnl"] for t in data["trades"]] == [100.0, -50.0]

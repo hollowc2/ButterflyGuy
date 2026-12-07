@@ -23,6 +23,7 @@ const exitInfo = (r) => EXIT[r] || { label: r, group: 'other', desc: '' };
 const fmt = (n) => Math.round(Math.abs(n)).toLocaleString('en-US');
 const money = (n) => (Math.round(n) < 0 ? '−$' : Math.round(n) > 0 ? '+$' : '$') + fmt(n);
 const plainMoney = (n) => '$' + fmt(n);
+const signedCents = (n) => n == null ? '—' : `${n < 0 ? '−' : n > 0 ? '+' : ''}$${Math.abs(n).toFixed(2)}`;
 const cls = (n) => (n > 0 ? 'pos' : n < 0 ? 'neg' : '');
 const D = (iso) => new Date(iso + 'T12:00:00Z');
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -44,10 +45,17 @@ const maxDd = trades.reduce((m, t) => (t.drawdown_dollars > m.drawdown_dollars ?
 const first = trades[0], last = trades[trades.length - 1];
 
 document.getElementById('meta').innerHTML =
-  `<b>${trades.length} trades</b> · ${niceDate(first.date, true)} to ${niceDate(last.date, true)} · one contract per trade · refreshed after each session, last ${DATA.builtAt}`;
+  `<b>${trades.length} trades</b> · ${niceDate(first.date, true)} to ${niceDate(last.date, true)} · refreshed after each session, last ${DATA.builtAt}`;
 const net = document.getElementById('netPnl');
 net.textContent = money(total); net.className = 'big ' + cls(total);
 document.getElementById('netSub').textContent = `High-water mark ${money(peakEq)} · now ${plainMoney(last.drawdown_dollars)} below it`;
+const debitTrades = trades.filter((t) => t.net_pnl_per_debit != null);
+const totalDebit = debitTrades.reduce((a, t) => a + t.initial_debit, 0);
+const netPerDebit = document.getElementById('netPerDebit');
+if (totalDebit > 0) {
+  const coverage = debitTrades.length === trades.length ? '' : ` · ${debitTrades.length} of ${trades.length} trades`;
+  netPerDebit.textContent = `${signedCents(sum(debitTrades) / totalDebit)} net per $1 of entry debit${coverage}`;
+}
 
 const kpis = [
   ['Win rate', `${Math.round(wins.length / trades.length * 100)}%`, `${wins.length} of ${trades.length} trades`],
@@ -312,11 +320,14 @@ function renderLog() {
       `<td class="fly"><span class="dir">${t.direction}</span>${flyText(t)}<small>${t.width}w</small></td>` +
       `<td class="r">${t.vix != null ? t.vix.toFixed(1) : '—'}</td>` +
       `<td>${t.entry_time}–${t.exit_time}</td>` +
-      `<td class="r">${plainMoney(t.entry_price * 100)}</td>` +
+      `<td class="r">${plainMoney(t.initial_debit ?? t.entry_price * 100)}</td>` +
       `<td class="r mult ${pk >= 3 ? 'hi' : ''}">${multText(pk)}</td>` +
       `<td class="r mult">${multText(ex)}</td>` +
       `<td class="how">${exitInfo(t.exit_reason).label}</td>` +
-      `<td class="r ${cls(t.pnl)}">${money(t.pnl)}</td></tr>`;
+      `<td class="r ${cls(t.pnl)}">${money(t.pnl)}</td>` +
+      `<td class="r ${cls(t.net_pnl_per_debit)}">${signedCents(t.net_pnl_per_debit)}</td>` +
+      `<td class="r">${signedCents(t.entry_fill_cost)}</td>` +
+      `<td class="r">${signedCents(t.exit_fill_cost)}</td></tr>`;
   }).join('');
   document.getElementById('logCount').textContent = `${shown.length} of ${rows.length} trades · ${money(sum(rows))}`;
   const more = document.getElementById('logMore');

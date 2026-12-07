@@ -20,6 +20,7 @@ from typing import Any
 
 from butterfly_guy.backtest.metrics import max_drawdown, profit_factor
 from butterfly_guy.core.time_utils import EASTERN, PACIFIC
+from butterfly_guy.reports.trade_accounting import fill_costs_usd, paper_execution_mark
 
 PERFORMANCE_SCRIPT_NAME = "performance.js"
 _ASSET_DIR = Path(__file__).with_name("performance_page")
@@ -55,6 +56,10 @@ class TradePoint:
     executable_pnl_dollars: float | None = None
     # Paper P&L with the exit at the configured live exit rule's estimate; None when not recorded.
     live_rule_pnl_dollars: float | None = None
+    initial_debit_dollars: float | None = None
+    net_pnl_per_debit: float | None = None
+    entry_fill_cost_dollars: float | None = None
+    exit_fill_cost_dollars: float | None = None
 
 
 @dataclass(frozen=True)
@@ -224,6 +229,15 @@ def trade_point_from_row(row: dict[str, Any]) -> TradePoint:
     exit_parity = metadata.get("exit_mark_parity") or {}
     dd_at_exit = exit_parity.get("live_drawdown_pct")
     pnl = row.get("pnl")
+    quantity = int(row.get("quantity") or 1)
+    entry_price = float(row["entry_price"])
+    initial_debit = round(trade_pnl_dollars(entry_price, quantity), 2)
+    pnl_dollars = trade_pnl_dollars(pnl, quantity) if pnl is not None else 0.0
+    entry_cost, exit_cost = fill_costs_usd(
+        row,
+        entry_mark=paper_execution_mark(metadata, "entry"),
+        exit_mark=paper_execution_mark(metadata, "exit"),
+    )
     executable = executable_pnl_points(row, metadata)
     live_rule = live_rule_pnl_points(row, metadata)
     return TradePoint(
@@ -233,31 +247,28 @@ def trade_point_from_row(row: dict[str, Any]) -> TradePoint:
         center_strike=float(row["center_strike"]),
         lower_strike=float(row["lower_strike"]),
         upper_strike=float(row["upper_strike"]),
-        entry_price=float(row["entry_price"]),
+        entry_price=entry_price,
         entry_time=row.get("entry_time"),
         exit_price=float(row["exit_price"]) if row.get("exit_price") is not None else None,
         exit_time=row.get("exit_time"),
         exit_reason=row.get("exit_reason"),
-        pnl_dollars=(
-            trade_pnl_dollars(float(pnl), int(row.get("quantity") or 1))
-            if pnl is not None
-            else 0.0
-        ),
+        pnl_dollars=pnl_dollars,
         peak_value=float(row["peak_value"]) if row.get("peak_value") is not None else None,
         vix=float(metadata["vix"]) if metadata.get("vix") is not None else None,
         entry_spot=float(metadata["entry_spot"]) if metadata.get("entry_spot") is not None else None,
         dd_at_exit_pct=float(dd_at_exit) if dd_at_exit is not None else None,
         paper_fill_model=str(metadata.get("paper_fill_model") or "legacy"),
         executable_pnl_dollars=(
-            trade_pnl_dollars(executable, int(row.get("quantity") or 1))
-            if executable is not None
-            else None
+            trade_pnl_dollars(executable, quantity) if executable is not None else None
         ),
         live_rule_pnl_dollars=(
-            trade_pnl_dollars(live_rule, int(row.get("quantity") or 1))
-            if live_rule is not None
-            else None
+            trade_pnl_dollars(live_rule, quantity) if live_rule is not None else None
         ),
+        initial_debit_dollars=initial_debit,
+        net_pnl_per_debit=round(pnl_dollars, 2) / initial_debit
+        if pnl is not None and initial_debit > 0 else None,
+        entry_fill_cost_dollars=entry_cost,
+        exit_fill_cost_dollars=exit_cost,
     )
 
 
@@ -283,6 +294,10 @@ def chart_payload(trades: list[TradePoint]) -> list[dict[str, Any]]:
             "is_drawdown_exit": is_drawdown_exit(trade.exit_reason),
             "paper_fill_model": trade.paper_fill_model,
             "pnl": trade.pnl_dollars,
+            "initial_debit": trade.initial_debit_dollars,
+            "net_pnl_per_debit": trade.net_pnl_per_debit,
+            "entry_fill_cost": trade.entry_fill_cost_dollars,
+            "exit_fill_cost": trade.exit_fill_cost_dollars,
             "equity": equity,
             "drawdown_dollars": dd.drawdown_dollars,
             "drawdown_pct": dd.drawdown_pct,
@@ -405,6 +420,7 @@ def render_report_html(
       <div class="label">Net paper P&amp;L</div>
       <div class="big" id="netPnl"></div>
       <div class="big-sub" id="netSub"></div>
+      <div class="big-sub" id="netPerDebit"></div>
       <div class="kpis" id="kpis"></div>
     </div>
     <div class="panel" id="latest"></div>
@@ -435,7 +451,7 @@ def render_report_html(
     </div>
     <div class="panel">
       <div class="chart-box"><canvas id="sortedChart" role="img"></canvas></div>
-      <p class="chart-caption">Each bar is one trade's P&amp;L for one contract, sorted from worst to best. Hover a bar for the date and details.</p>
+      <p class="chart-caption">Each bar is one trade's total P&amp;L, sorted from worst to best. Hover a bar for the date and details.</p>
     </div>
   </section>
 
@@ -471,7 +487,8 @@ def render_report_html(
 
   <section aria-labelledby="h-log">
     <h2 id="h-log">Trade log</h2>
-    <p class="section-lede">Newest first. <b>Peak</b> and <b>Exit</b> are shown as multiples of what the fly cost, so 8.3× means it was worth 8.3 times the debit paid.</p>
+    <p class="section-lede">Newest first. <b>Peak</b> and <b>Exit</b> are multiples of the entry debit. <b>Net / debit</b> is net P&amp;L per dollar of recorded entry debit, including modeled entry fees where booked.</p>
+    <p class="section-lede">Fill costs compare booked fills with order-time marks and include modeled fees. A positive cost reduces P&amp;L. Settlement has zero exit fill cost. A dash indicates missing evidence.</p>
     <div class="panel">
       <div class="log-tools">
         <div class="seg" role="group" aria-label="Filter trades" id="logFilter">
@@ -487,7 +504,9 @@ def render_report_html(
         <table class="log">
           <thead><tr>
             <th>Date</th><th>Fly</th><th class="r">VIX</th><th>Held (ET)</th>
-            <th class="r">Paid</th><th class="r">Peak</th><th class="r">Exit</th><th>How it ended</th><th class="r">P&amp;L</th>
+            <th class="r">Paid</th><th class="r">Peak</th><th class="r">Exit</th><th>How it ended</th>
+            <th class="r">P&amp;L</th><th class="r">Net / debit</th>
+            <th class="r">Entry fill cost</th><th class="r">Exit fill cost</th>
           </tr></thead>
           <tbody id="logBody"></tbody>
         </table>
