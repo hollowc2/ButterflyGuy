@@ -141,3 +141,42 @@ trail, VIX-dependent widths, fills inside the spread, and pre-market exits. None
 run. Running them now would be tuning on inspected data. The only route to new evidence is
 measured complex-order fills for far-OTM 1DTE flies, because even the midpoint result leaves
 no margin. Given the owner's research-only preference, nothing is proposed for scheduling.
+
+## Addendum — Time-Warp-specific early profit-taking (exploratory, post hoc)
+
+The owner noted that Time Warp profit management should be specific to the trade, with profits
+often taken early (in the stream: "saw it make about three bucks, so I just got out" at 10:00).
+Nine rules were fixed in `tools/research_studies/time_warp_exits.py` and committed at
+`95366b3` before running. They use run-01's exact fills, each fly managed independently, at
+the same costs. All nine are reported; none is selected. Evidence:
+`exits-exploratory-01/`.
+
+32% of Time Warp flies can be closed at a profit (natural credit > debit) at some minute by
+10:00 ET, so early profits are common. Taking them does not pay:
+
+| Rule (per fly) | Early exits | Net | Per $ | Win | 2020–22 | 2023–26 | Mid net | Mid per $ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| hold (= run-01) | 0% | −$67,279 | −0.239 | 16% | −$20.3k | −$47.0k | −$4,612 | −0.020 |
+| close at 09:45 | 100% | −$153,251 | −0.545 | 14% | −$58.3k | −$94.9k | −$31,648 | −0.137 |
+| close at 10:00 | 100% | −$163,020 | −0.579 | 15% | −$61.2k | −$101.8k | −$30,825 | −0.133 |
+| close at 12:00 | 100% | −$143,876 | −0.511 | 21% | −$55.2k | −$88.6k | −$28,426 | −0.123 |
+| if in profit at 09:45, else hold | 40% | −$89,386 | −0.318 | 22% | −$32.0k | −$57.4k | −$9,021 | −0.039 |
+| if in profit at 10:00, else hold | 37% | −$97,565 | −0.346 | 22% | −$35.4k | −$62.2k | −$16,098 | −0.070 |
+| take +50% of debit, else hold | 62% | −$120,097 | −0.426 | 19% | −$48.0k | −$72.1k | −$28,935 | −0.125 |
+| take +100%, else hold | 53% | −$115,200 | −0.409 | 26% | −$47.0k | −$68.2k | −$27,555 | −0.119 |
+| take +200%, else hold | 41% | −$98,150 | −0.348 | 41% | −$39.9k | −$58.2k | −$16,460 | −0.071 |
+
+"Early exits" is the share of sessions with at least one fly closed before settlement.
+
+- **No overnight effect.** Closing everything at 09:45 loses 14% of the entry mid even at
+  midpoint (−$23 per session). The flies are worth less at the open than at 15:46, which
+  contradicts the premise that the move happens overnight.
+- **Every early rule is worse than holding**, in both periods and at midpoint as well as at
+  executable prices. The closer to hold a rule stays, the less it loses.
+- **The individual wins are real but small.** Banking +50% on one fly (≈ +$50 after costs)
+  rarely covers the other fly's full loss (≈ −$110), so session win rates stay at 19–26%.
+  Hold keeps the rare tent settlements (up to +$1.9k) that are the only source of large wins.
+
+Conclusion unchanged: no exit rule tested here makes this entry positive. Any profit-taking
+rule here comes after a −$0.02 per $ midpoint hold, and the 0DTE closing spread is paid on
+top of the entry spread.
