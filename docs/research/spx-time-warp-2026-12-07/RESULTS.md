@@ -180,3 +180,75 @@ the same costs. All nine are reported; none is selected. Evidence:
 Conclusion unchanged: no exit rule tested here makes this entry positive. Any profit-taking
 rule here comes after a −$0.02 per $ midpoint hold, and the 0DTE closing spread is paid on
 top of the entry spread.
+
+## Addendum — holding both flies to expiry, data quality, and how Ernie works orders (2026-12-07)
+
+Follow-up questions from the owner the same evening. Nothing here is a new registered result.
+
+### "What about always letting both sides expire?"
+
+This is the registered `tw|hold` arm in run-01. It is the least bad Time Warp policy tested, and
+it still fails D2–D4.
+
+| Both flies held to settlement | Conservative | Midpoint |
+|---|---:|---:|
+| Net, 1,381 sessions | −$67,279 | −$4,612 |
+| Per session | −$48.72 | −$3.34 |
+| Per $ of debit | −0.239 | −0.020 |
+| Session win rate | 16% | 16% |
+| Max drawdown | $70,862 | $21,081 |
+| Net ex top 5 sessions | −$76,289 | −$13,787 |
+
+Every calendar year 2020–2026 loses (−$5.7k to −$15.9k). VIX < 17 is worst (−0.344 per $ vs
+−0.163 at VIX ≥ 17), and weekend holds are worse than single nights (−0.466 vs −0.172). A
+same-budget single fly held to settlement loses less on matched dates (−0.134 vs −0.269 per $).
+The spread is the loss: holding pays it once, about $36.5 per session, against a midpoint
+result of about −$3 per session.
+
+### "Is the data the problem?"
+
+The hold arm depends on just two inputs, the 15:46 1DTE NBBO and the official Cboe SPX close.
+Script: `tools/research_studies/time_warp_data_quality.py`. Output: `data-quality-01.json`
+(2,458 filled Time Warp flies).
+
+- **Entry mid is fair:** settlement payout per $ of entry mid is 1.03 (90% session bootstrap
+  0.92–1.14). By year it ranges 0.92–1.17. Calls are 1.06, puts 1.00. Per $ of natural it is
+  0.85.
+- **The 15:46 snapshot is clean.** The fly mid moves a median $0.05 per minute. The mean of
+  15:44/45/47/48 minus 15:46 is +$0.003, so we didn't catch a biased minute. 0.04% of flies have
+  a zero-bid leg, and 27% have a leg with displayed size < 10, which is still enough for a 1-lot.
+- **Settlement:** the official Cboe close (what PM-settled SPXW settles on) minus the expiry
+  day's last-minute parity forward has a median of −0.17 points (n = 793 with a valid forward).
+  The scatter (|gap| p95 6.4 points) is consistent with the final-minute move and quote width.
+  The independent re-derivation above matched 88 of 90 fields.
+- **The real cost:** the median entry mid is $0.95 and the median natural − mid is $0.20, so
+  about 20% of the price. After $4.88 per fly in fees, breakeven needs fills about $0.02
+  *below* mid on every fly.
+
+Conclusion: the data isn't the cause. The flies are priced fairly, and the spread plus fees is
+the loss.
+
+### How Ernie works his orders (2026-12-07 stream, about 42:30–50:50)
+
+He enters on Fidelity's web tool, one fly per order, with the put side first.
+
+| Order | Quoted on stream | His limit | Result |
+|---|---|---|---|
+| Put fly ×2, 30w 7075/7105/7135, Tue expiry | "they want $1.70", "check that price… $1.50" | $1.55 | filled ≈ 30 s |
+| Call fly ×1, 20w 7295/7315/7335, Tue expiry | "they want $1.05" | $1.15 ("I know I can get filled on that very easily") | filled ≈ 30 s |
+| Put fly ×2, 50w, Fri expiry | "market wants $2.55… or $2.30 right now" | $2.20 no fill, then $2.30 (ceiling "not more than $2.50") | filled ≈ 50 s |
+
+- **His practice on this stream:** he starts near mid, gives up on below-mid tries within
+  seconds, pays mid + $0.05–0.10 (roughly 25–50% of the half-spread) and keeps a mental ceiling
+  near the ask. This conflicts with the older PLAN note ("hanging limit orders below mid").
+- **The call-fly line is unclear:** the $0.10 over the quoted price may be a misreading by
+  him or by Whisper. Only the vendor NBBO at about 15:44–15:46 on 2026-12-07 can settle it.
+  The archive ends 2026-09-25 and the Theta Terminal wasn't running. Schwab wasn't used, to
+  avoid any load on the live and paper bots.
+- **Effect on the replay (arithmetic, not a run):** the hold arm at mid + $0.05 per fly is about
+  −$4.6k − $12.3k ≈ −$17k, roughly −0.07 per $. The registered natural is pessimistic for him,
+  but no plausible fill level makes the trade positive. On 0DTE flies, the 2026-10-28
+  limit-entry study found below-mid limits fill mostly on the days that go badly.
+
+**Open item:** pull 2026-12-07 SPXW 1DTE quotes (15:40–15:50) once the Theta Terminal is up,
+and place his three fills against bid, ask and mid. This is research only.
