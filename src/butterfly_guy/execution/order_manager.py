@@ -729,6 +729,7 @@ class OrderManager:
         Live trading: places order, waits `wait_seconds` (default retry_interval_seconds),
         cancels if unfilled.
         """
+        limit_price = self.settings.cap_paper_entry_debit(limit_price)
         log.info("entry_attempt", price=limit_price, center=candidate.center_strike,
                  width=candidate.wing_width, paper=self.settings.paper_trading)
 
