@@ -309,6 +309,17 @@ def test_spx_goldilocks_width_bucket_uses_20_30_40():
     assert config.strategy.vix_width_buckets[1].widths == [20, 30, 40]
 
 
+def test_paper_entry_cap_is_loaded_from_spx_environment(monkeypatch):
+    monkeypatch.setenv("EXECUTION__PAPER_MAX_ENTRY_DEBIT", "4.0")
+    config = load_config(config_path="configs/config.yaml", env_file="/dev/null")
+
+    assert config.execution.cap_paper_entry_debit(5.00) == 4.00
+    assert config.execution.cap_paper_entry_debit(3.00) == 3.00
+    assert config.execution.model_copy(update={"paper_trading": False}).cap_paper_entry_debit(
+        5.00
+    ) == 5.00
+
+
 def test_ndx_config_keeps_spx_style_rr_target_with_10pt_grid_wing_widths():
     config = load_config(config_path="configs/config_ndx.yaml")
 
