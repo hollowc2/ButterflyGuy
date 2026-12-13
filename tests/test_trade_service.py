@@ -490,6 +490,25 @@ async def test_paper_fill_at_width_cap_is_not_rejected_for_embedded_fees():
 
 
 @pytest.mark.asyncio
+async def test_paper_spx_wide_fly_passes_at_most_four_points_to_order_manager():
+    f = _filled_live_entry()
+    f.service.config.execution = ExecutionSettings(
+        paper_trading=True, paper_max_entry_debit=4.0, price_ladder_steps=1,
+    )
+    f.service.config.strategy.max_cost_per_width[50] = 5.0
+    f.best.wing_width = 50
+    f.best.ask = 4.90
+    f.best.cost = 4.80
+    f.order_manager.execute_single_attempt.return_value = None
+
+    with _patch_filled_entry(f.selection):
+        assert await f.service.attempt_entry() is None
+
+    f.order_manager.execute_single_attempt.assert_awaited_once_with(f.best, 4.00)
+    f.trade_queries.insert_trade.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure_point", ["trade", "intent", "risk"])
 async def test_unlock_failure_never_masks_the_persistence_halt(failure_point):
     """Codex review of #103: a failing unlock must not turn the halt into a retry."""

@@ -599,8 +599,9 @@ class TradeService:
                 log.info("no_candidates", step=step, direction=direction)
                 break
 
-            # Never submit above the configured maximum debit for this width.
-            max_entry_price = self.config.strategy.max_cost_per_width[best.wing_width]
+            max_entry_price = execution.cap_paper_entry_debit(
+                self.config.strategy.max_cost_per_width[best.wing_width],
+            )
             unconstrained_limit = entry_limit(
                 entry_rule, step, best.cost, best.ask,
                 ladder_step=price_step, walk_steps=max_steps,

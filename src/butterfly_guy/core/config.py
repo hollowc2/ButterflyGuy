@@ -75,6 +75,7 @@ class ExecutionSettings(ConfigModel):
     entry_walk_interval_seconds: int = Field(default=15, gt=0)
     entry_walk_timeout_seconds: int = Field(default=120, gt=0)
     paper_trading: bool = True  # default safe — set False to go live
+    paper_max_entry_debit: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     paper_fill_buffer: float = 0.05          # extra width beyond synthetic ask/bid required to fill
     paper_slippage_per_spread: float = 0.05  # additional cost/credit lost on fill_price
     paper_commission_per_contract: float = 0.65  # per option contract (4 per butterfly)
@@ -85,6 +86,12 @@ class ExecutionSettings(ConfigModel):
     live_test_max_debit: float = Field(default=4.0, gt=0, le=4.0)
     record_live_execution: bool = False
     live_test_quote_max_age_seconds: float = Field(default=10.0, gt=0)
+
+    def cap_paper_entry_debit(self, limit: float) -> float:
+        """Apply the optional paper ceiling to an opening debit before fees."""
+        if self.paper_trading and self.paper_max_entry_debit is not None:
+            return min(limit, self.paper_max_entry_debit)
+        return limit
 
 
 # Ordered earliest to latest; the live regime clock depends on these exact names.

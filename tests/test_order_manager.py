@@ -1348,6 +1348,27 @@ async def test_paper_single_attempt_blocks_fill_above_submitted_limit():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("ask", "expected_debit"), [(4.90, None), (4.00, 4.00)])
+async def test_paper_single_attempt_uses_cap_before_fees(ask, expected_debit):
+    settings = make_settings(
+        paper_trading=True, paper_max_entry_debit=4.0, paper_commission_per_contract=1.22,
+    )
+    manager, schwab = make_order_manager(settings, underlying="SPX")
+    candidate = make_candidate(6885, 6935, 6985, ask - 0.15)
+    spread = LiveSpread(bid=ask - 0.30, mark=ask - 0.15, ask=ask)
+
+    with patch.object(manager, "_fetch_live_spread", new=AsyncMock(return_value=spread)):
+        fill = await manager.execute_single_attempt(candidate, limit_price=5.00)
+
+    if expected_debit is None:
+        assert fill is None
+    else:
+        assert fill["fill_price_before_fees"] == expected_debit
+        assert fill["fill_price"] == pytest.approx(4.05)
+    schwab.place_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("underlying", ["SPX", "NDX", "XSP"])
 async def test_paper_exit_uses_signal_mark_and_slippage_only_in_diagnostics(
     underlying: str,

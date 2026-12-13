@@ -33,6 +33,8 @@ services:
       DATABASE__USER: butterfly
       # The continuously running paper SPX service owns account-wide alerts.
       ACCOUNT_MONITOR__ENABLED: "${ACCOUNT_MONITOR_ENABLED_SPX:-true}"
+      # Match the SPX live pilot's opening debit ceiling before fees.
+      EXECUTION__PAPER_MAX_ENTRY_DEBIT: "4.0"
       ALERTMANAGER_URL: http://alertmanager:9093
       # Market-data cutover is staged per strategy and defaults to the existing
       # direct path. Account/order/token operations remain direct in both modes.
