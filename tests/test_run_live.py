@@ -892,6 +892,87 @@ def _entry_intent(status, broker_order_id=None, **row):
 
 
 @pytest.mark.asyncio
+async def test_runtime_reconciles_fill_before_trade_insert_without_duplicate_entry(monkeypatch):
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.is_market_open", lambda: True)
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.session_date", lambda: TODAY)
+    set_readiness(None)
+    fill_visible = asyncio.Event()
+    allow_insert = asyncio.Event()
+    first_check_done = asyncio.Event()
+    allow_recheck = asyncio.Event()
+    monitor_started = asyncio.Event()
+    gate_cleared = asyncio.Event()
+    gate = BrokerStateGate()
+    active_monitor = ActiveMonitor()
+    schwab = AsyncMock()
+    schwab.get_account_snapshot.return_value = _synthetic_butterfly_snapshot()
+    schwab.get_todays_orders.return_value = [
+        {"orderId": 55, "status": "FILLED", "orderLegCollection": LEGS},
+    ]
+    intents = _IntentTable(_entry_intent("FILLED", "55"))
+    trades = AsyncMock()
+    trades.get_open_trades.return_value = []
+    candidate = Mock()
+    trade = Mock(trade_id=7)
+
+    async def persist_entry():
+        fill_visible.set()
+        await allow_insert.wait()
+        trades.get_open_trades.return_value = [{**OPEN_TRADE, "id": 7}]
+        intents.rows[0]["trade_id"] = 7
+        return trade, candidate
+
+    async def monitor_position(open_trade, selected):
+        assert (open_trade, selected) == (trade, candidate)
+        monitor_started.set()
+        await asyncio.Event().wait()
+
+    async def pause_between_cycles(_seconds):
+        if asyncio.current_task().get_name() == "reconciler" and not first_check_done.is_set():
+            first_check_done.set()
+            await allow_recheck.wait()
+        else:
+            await asyncio.Event().wait()
+
+    async def resolve_alert(condition):
+        assert condition == "reconciliation_failure"
+        gate_cleared.set()
+
+    monkeypatch.setattr(asyncio, "sleep", pause_between_cycles)
+    trade_service = Mock(attempt_entry=AsyncMock(side_effect=persist_entry))
+    notifier = AsyncMock(resolve_critical=AsyncMock(side_effect=resolve_alert))
+    tasks = [asyncio.create_task(entry_loop(
+        trade_service, Mock(monitor_loop=monitor_position),
+        broker_gate=gate, active_monitor=active_monitor,
+    ))]
+    try:
+        await asyncio.wait_for(fill_visible.wait(), timeout=1)
+        tasks.append(asyncio.create_task(broker_reconciler_loop(
+            schwab, "SPX", trades, intents, gate,
+            critical_notifier=notifier, active_monitor=active_monitor,
+        ), name="reconciler"))
+        await asyncio.wait_for(first_check_done.wait(), timeout=1)
+        assert gate.unsafe and "with no OPEN trade" in gate.reason
+        assert readiness_snapshot() == (False, "broker_reconciliation_unsafe")
+        assert active_monitor.trade_id is None
+        notifier.notify_critical.assert_awaited_once_with("reconciliation_failure")
+
+        allow_insert.set()
+        await asyncio.wait_for(monitor_started.wait(), timeout=1)
+        assert active_monitor.trade_id == 7
+        allow_recheck.set()
+        await asyncio.wait_for(gate_cleared.wait(), timeout=1)
+        assert not gate.unsafe
+        assert readiness_snapshot() == (True, None)
+        trade_service.attempt_entry.assert_awaited_once()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        set_readiness(None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("intent", "orders", "match"),
     [

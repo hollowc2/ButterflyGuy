@@ -14,6 +14,7 @@ from butterfly_guy.research.entry import (
     BaselineEntry,
     BothSides,
     FilteredEntry,
+    RewardRiskPreferenceEntry,
     StraddleAnchoredEntry,
 )
 from butterfly_guy.research.exits import PeakTrailer, StopLoss, TakeProfit, TimeExit
@@ -42,6 +43,9 @@ CATALOG: dict[str, Variant] = {
         Variant("E0", BASE, "config",
                 "Frozen baseline: gap direction, VIX-anchored live selection in the "
                 "configured window, runtime peak trailer, else cash settlement."),
+        Variant("RR10", RewardRiskPreferenceEntry(BASE), "config",
+                "E0 with cross-width priority for eligible candidates at or above the "
+                "reward/risk target, then closest to target and wider on ties."),
         Variant("X1", BASE, (), "E0 entries held to settlement (no intraday exit)."),
         Variant("X2", BASE, (TakeProfit(3.0),), "E0 entries; take profit at mark >= 3x "
                 "entry, else settle."),

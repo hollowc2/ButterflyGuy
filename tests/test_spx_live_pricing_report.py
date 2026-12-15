@@ -67,6 +67,20 @@ def test_exit_row_skips_operator_closes_and_bid_ladder_exits():
     assert REPORT["exit_row"](old) is None
 
 
+def test_completed_exits_report_the_worst_delay_and_first_attempt_by_spread_and_urgency():
+    wide = _exit_trade(31.7, exit_urgency="high")
+    first = wide["metadata"]["exit_ladder_steps"][0]
+    first.update(ask=2.55, filled=False)
+    wide["metadata"]["exit_ladder_steps"].append({**first, "filled": True})
+    narrow = _exit_trade(2.8, exit_urgency="high")
+
+    summary = REPORT["exit_spread_summary"]([REPORT["exit_row"](t) for t in (wide, narrow)])
+
+    assert summary["high/wide"]["worst_signal_to_fill_s"] == 31.7
+    assert summary["high/wide"]["first_attempt_fills"] == 0
+    assert summary["high/narrow"]["first_attempt_fills"] == 1
+
+
 @pytest.mark.parametrize(
     ("entries", "missed", "exits", "entry", "exit_"),
     [

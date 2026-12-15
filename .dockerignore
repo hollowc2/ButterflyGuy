@@ -1,5 +1,6 @@
 .git
 .env
+.env.*
 *.env
 !.env.example
 tokens.json
@@ -14,8 +15,10 @@ __pycache__/
 logs/
 reports/
 results/
+outputs/
 data/chains/
 data/equity_market_data/
+data/rehearsals/
 data/schwab/
 graphify-out/
 .worktrees/

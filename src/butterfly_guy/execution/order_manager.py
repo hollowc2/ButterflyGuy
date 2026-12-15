@@ -321,6 +321,7 @@ class OrderManager:
         self.underlying = underlying
         self.intent_queries = intent_queries
         self._spread_observation: dict[str, Any] | None = None
+        self._cancel_quote_tasks: set[asyncio.Task[None]] = set()
 
     def _candidate_snapshot(self, candidate: ButterflyCandidate) -> dict[str, object]:
         return {
@@ -339,6 +340,12 @@ class OrderManager:
     async def _fetch_live_spread(self, candidate: ButterflyCandidate) -> LiveSpread | None:
         """Fetch current butterfly bid/mark/ask from live chain, or None on failure."""
         self._spread_observation = None
+        spread, self._spread_observation = await self._load_spread_observation(candidate)
+        return spread
+
+    async def _load_spread_observation(
+        self, candidate: ButterflyCandidate,
+    ) -> tuple[LiveSpread | None, dict[str, Any] | None]:
         requested_at = now_utc()
         try:
             chain_symbol = SCHWAB_CHAIN_SYMBOLS.get(self.underlying, self.underlying)
@@ -372,7 +379,7 @@ class OrderManager:
                         or min(bid, mark, ask) < 0 or bid > ask
                     ):
                         log.warning("live_spread_invalid_quote", strike=strike)
-                        return None
+                        return None, None
                     bids[strike] = bid
                     marks[strike] = mark
                     asks[strike] = ask
@@ -380,49 +387,51 @@ class OrderManager:
                     quote_time = opt.get("quoteTimeInLong")
                     if self.settings.live_test_date is not None:
                         if not isinstance(quote_time, (int, float)) or isinstance(quote_time, bool):
-                            return None
+                            return None, None
                         age = now_utc().timestamp() - quote_time / 1000
                         if (
                             not math.isfinite(age)
                             or not 0 <= age <= self.settings.live_test_quote_max_age_seconds
                         ):
-                            return None
+                            return None, None
                     legs.append({
                         "strike": strike, "symbol": opt.get("symbol"),
                         "bid": bid, "ask": ask, "mark": mark,
+                        "bid_size": opt.get("bidSize"),
+                        "ask_size": opt.get("askSize"),
                         "midpoint": (bid + ask) / 2,
                         "quote_time_ms": quote_time,
                     })
 
             if len(marks) < 3:
                 log.warning("live_spread_incomplete", found=len(marks), expected=3)
-                return None
+                return None, None
 
             lo, ce, up = candidate.lower_strike, candidate.center_strike, candidate.upper_strike
             if self.settings.paper_trading and self.settings.paper_min_oi_per_leg > 0:
                 if any(ois.get(s, 0) < self.settings.paper_min_oi_per_leg for s in [lo, ce, up]):
                     log.warning("paper_spread_insufficient_oi", ois=ois)
-                    return None
+                    return None, None
             spread_bid = bids[lo] + bids[up] - 2 * asks[ce]
             spread_mark = marks[lo] + marks[up] - 2 * marks[ce]
             spread_ask = asks[lo] + asks[up] - 2 * bids[ce]
 
             if spread_mark <= 0:
                 log.warning("live_spread_nonpositive", mark=spread_mark)
-                return None
+                return None, None
 
-            self._spread_observation = {
+            observation = {
                 "source": type(self.market_data).__name__,
                 "requested_at": requested_at.isoformat(),
                 "received_at": now_utc().isoformat(),
                 "legs": legs,
                 "spread": {"bid": spread_bid, "mark": spread_mark, "ask": spread_ask},
             }
-            return LiveSpread(bid=spread_bid, mark=spread_mark, ask=spread_ask)
+            return LiveSpread(bid=spread_bid, mark=spread_mark, ask=spread_ask), observation
 
         except Exception as e:
             log.warning("live_spread_fetch_failed", error=str(e))
-            return None
+            return None, None
 
     def _execution_observation(
         self, phase: str, limit_price: float | None = None
@@ -455,12 +464,14 @@ class OrderManager:
     ) -> None:
         if not self.settings.record_live_execution or self.settings.paper_trading:
             return
+        event_at = now_utc().isoformat()
         if refresh:
             try:
                 await asyncio.wait_for(self._fetch_live_spread(candidate), timeout=3)
             except Exception:
                 self._spread_observation = None
         observation = self._execution_observation(phase, limit_price)
+        observation["event_at"] = event_at
         try:
             if intent_id is None or self.intent_queries is None:
                 raise RuntimeError("execution recording requires durable order intents")
@@ -471,6 +482,29 @@ class OrderManager:
             if phase == "before_submit":
                 raise
             log.error("execution_observation_write_failed", phase=phase)
+
+    async def _record_cancel_quote(
+        self, candidate: ButterflyCandidate, intent_id: int, event_at: str,
+    ) -> None:
+        quote = None
+        try:
+            _, quote = await asyncio.wait_for(self._load_spread_observation(candidate), timeout=3)
+        except TimeoutError:
+            log.warning("cancel_quote_capture_timed_out", intent_id=intent_id)
+        observation = self._execution_observation("cancel_requested")
+        observation.update(event_at=event_at, quote=quote, quote_available=quote is not None)
+        observation["timing_note"] = "local quote sampled asynchronously after cancel dispatch"
+        try:
+            await asyncio.wait_for(
+                self.intent_queries.append_execution_observation(intent_id, observation), timeout=3
+            )
+        except Exception:
+            log.error("execution_observation_write_failed", phase="cancel_requested")
+
+    async def stop_background_tasks(self) -> None:
+        """Join bounded cancel evidence work before closing broker and database clients."""
+        if self._cancel_quote_tasks:
+            await asyncio.gather(*self._cancel_quote_tasks)
 
     def _commission(self) -> float:
         """One side's fee in option points per spread (not aggregate dollars)."""
@@ -838,7 +872,7 @@ class OrderManager:
                 await self.intent_queries.update_broker_status(
                     intent_id, "CANCEL_REQUESTED"
                 )
-            await self._cancel_then_settle(order_id)
+            await self._cancel_then_settle(order_id, candidate, intent_id)
             log.info("entry_unfilled_cancelled", price=limit_price)
             post_fill = await self._check_post_cancel_fill(
                 order_id,
@@ -1039,7 +1073,7 @@ class OrderManager:
                         await self.intent_queries.update_broker_status(
                             intent_id, "CANCEL_REQUESTED"
                         )
-                    await self._cancel_then_settle(order_id)
+                    await self._cancel_then_settle(order_id, candidate, intent_id)
                     post_fill = await self._check_post_cancel_fill(
                         order_id, quantity, order_type="exit", intent_id=intent_id
                     )
@@ -1083,13 +1117,26 @@ class OrderManager:
                 return spread
         return None
 
-    async def _cancel_then_settle(self, order_id: str) -> None:
+    async def _cancel_then_settle(
+        self, order_id: str, candidate: ButterflyCandidate, intent_id: int | None,
+    ) -> None:
         """Send the cancel; a failed DELETE is left to the post-cancel status check.
 
         Schwab refuses to cancel an order that already filled, so a cancel error is not
         evidence the order is unknown: the status check that always follows decides
         (FILLED is booked, CANCELED moves on, still working past the budget halts).
         """
+        if (
+            self.settings.record_live_execution and not self.settings.paper_trading
+            and intent_id is not None and self.intent_queries is not None
+            and not self._cancel_quote_tasks
+        ):
+            task = asyncio.create_task(
+                self._record_cancel_quote(candidate, intent_id, now_utc().isoformat()),
+                name=f"cancel_quote_{intent_id}",
+            )
+            self._cancel_quote_tasks.add(task)
+            task.add_done_callback(self._cancel_quote_tasks.discard)
         try:
             await self.schwab.cancel_order(order_id)
         except Exception as e:

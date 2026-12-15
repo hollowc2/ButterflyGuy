@@ -239,6 +239,13 @@ docker exec butterfly_spx_app python -m butterfly_guy.scripts.run_backtest_db 20
 
 `--asset NDX` and `--asset XSP` also work, but treat them as experimental.
 
+The DB replay shares runtime candidate selection and models the configured exit rules.
+Its baseline books the entry at the selection mark plus modeled fees and optional
+slippage. The SPX paper service fills at the observed ask subject to its submitted
+limit and the debit ceiling configured in Compose. The execution accounting report
+reprices a fixed set of replay trades. Its results measure fill-price sensitivity
+with entry eligibility held constant.
+
 **Legacy parameter sweep (NDX and XSP only).** `--sweep` grids comma-separated parameters, prices fills at the midpoint, and ranks combos by per-trade Sharpe on the same sample it evaluates. Treat its winners as hypotheses only. It is refused for SPX, which uses the research core instead:
 
 ```bash
@@ -261,9 +268,11 @@ uv run python src/butterfly_guy/scripts/run_backtest_db.py --asset NDX --sweep -
 - **Execution accounting.** `--execution-accounting-report` keeps decisions on the midpoint model, then:
   - prices entries at the outer-leg asks and twice the center bid,
   - prices exits at the outer-leg bids and twice the center ask,
-  - charges $0.65 per contract per side.
+  - charges the asset's configured paper fee per contract per side.
 
-  The stress case moves every fill $0.05 against you. Missing or crossed markets are reported and excluded, never filled at the midpoint.
+  The stress case applies 0.05 option points of adverse slippage to each contract fill.
+  Missing or crossed entry markets are reported and excluded. For intraday exits the
+  report looks for the next executable snapshot.
 - **Reproducibility.** Research-core runs record the dataset hash, variant definition hashes, Git SHA and config hash. Legacy sweep CSVs record the Git SHA, command, config, data coverage, exposure, expectancy, average win and loss, and cost drag.
 
 ### Inspection and reports

@@ -3,8 +3,9 @@
 Phase 1 of `docs/operations/concurrent-paper-live-spx-prompt.md`. Written 2026-11-17 (PT), from
 the Phase 0 facts in `concurrent-paper-live-spx-phase0.md` (cited below as "P0 §n").
 
-**Status: owner decisions recorded 2026-11-17 (§13). Waiting for design approval before Phase 2.**
-Nothing here has been built or deployed.
+This document records the November 17 design and owner decisions. Current pilot procedures
+are in the [SPX pilot README](../../deploy/spx-live/README.md) and the
+[live runbook](../live-runbook.md).
 
 ## 1. Summary
 
@@ -269,10 +270,9 @@ prints each docker/compose command instead of running it (tested in CI).
 - `LIVE=(docker compose --project-directory /opt/butterflyguy/infra -p butterfly-spx-live -f $REL/infra/docker-compose.spx-live.yml)`.
 - `paper_fingerprint()`: `docker inspect -f '{{.Id}} {{.Image}} {{.State.StartedAt}} {{.RestartCount}} {{.State.Running}}' butterfly_spx_app`.
 - `count '^butterfly_spx_app$'`, `count '^butterfly_spx_live_app$'` (running only).
-- `live_db_check()`: runs `tools/spx_live_db.py check` in the release image with no token mount
-  (`docker run --rm --network monitoring_net --env-file /opt/butterflyguy/.env -e
-  DATABASE__NAME=butterfly_guy_spx_live $CAND python tools/spx_live_db.py check`). It prints
-  JSON and exits 0 only when:
+- The live database gate runs `python -m butterfly_guy.scripts.spx_live_db check
+  --db butterfly_guy_spx_live` through the `spx_live_db_tool` Compose service in the
+  release image with no token mount. It prints JSON and exits 0 only when:
   - schema is at head (`schema_migrations` = the image's migration files and checksums);
   - 0 OPEN trades and 0 non-terminal intents;
   - 0 rows with `paper_fill_model`.
@@ -288,7 +288,8 @@ prints each docker/compose command instead of running it (tested in CI).
 4. `CAND` image present; `broker_flat`; `live_db_check`.
 5. Token: host `stat -c '%i'` and `sha256sum` of `tokens.json` equal those seen inside
    `butterfly_spx_app`. I compare digests only and never print or copy the file.
-6. `tools/spx_live_db.py seed-daily-bars` (collision 4).
+6. Seed daily bars with `python -m butterfly_guy.scripts.spx_live_db seed-daily-bars
+   --db butterfly_guy_spx_live` through the same Compose service (collision 4).
 
 Then `touch ACTIVATED` and
 `SPX_LIVE_IMAGE=$CAND SPX_LIVE_TEST_DATE=$DATE "${LIVE[@]}" up -d --no-build --pull never app_spx_live`.
@@ -401,8 +402,9 @@ The rehearsal keeps the live webhook (D6 A), so routing is tested; its entry pos
   file doesn't change.
 - Diff the rendered live env against today's override: identical limits.
 
-**DB tooling, `tools/spx_live_db.py`** (asyncpg, DSNs from config/env; run in the release image).
-Each subcommand refuses when the target name is `butterfly_guy`.
+**DB tooling** runs as `python -m butterfly_guy.scripts.spx_live_db` in the release image
+and reads connection settings from config and the environment. Commands that write require
+a live or rehearsal target.
 - `bootstrap --db NAME [--copy-live-trade 415]` (idempotent):
   1. `CREATE DATABASE` if missing, via the `postgres` DB;
   2. run migrations;
@@ -418,15 +420,16 @@ Each subcommand refuses when the target name is `butterfly_guy`.
 
 ## 12. Paired comparison report
 
-`tools/spx_live_db.py compare --date YYYY-MM-DD [--out DIR]` is read-only on both DBs and
-writes Markdown + JSON. For each bot:
+`python -m butterfly_guy.scripts.spx_live_db compare --date YYYY-MM-DD [--out-dir DIR]`
+reads both databases in read-only transactions. It prints Markdown and, when given an output
+directory, also saves Markdown and JSON. For each bot it shows:
 
-- **Entry:** time (PT), direction, strikes, width, VIX, RR; fill vs mark at entry (live: broker
-  fill vs `entry_execution_diagnostics` mark; paper: fill = mark by convention); entry attempts.
-- **Exit:** time (PT), reason, fill vs mark at the signal, ladder steps (live); `live_rule_estimate`
-  on paper (PR #84).
-- **P&L:** realized pre-fee and after fees (live: actual fees from intents/evidence; paper:
-  $1.15/contract).
+- Entry time (PT), direction, strikes, width, VIX, reward/risk, the filled attempt's selection
+  mark and the order-time mark. Paper fills use the observed ask within the limit, with modeled fees.
+- Exit time (PT), reason, signal mark and order-time mark, when available. Live order attempts
+  include broker status and timing. Intraday paper exits use the signal mark, with modeled fees.
+- Gross and net P&L, return on debit and fill costs when supported by the recorded evidence.
+  Live intraday net P&L uses confirmed broker cash and fee evidence.
 - **Flags:**
   - *one bot traded, the other didn't*, with each side's last `entry_blocked`/skip reason from
     `decision_log`;
@@ -460,7 +463,7 @@ recreated except in D4's normal deploy.
 | 1. Merge PRs 1–4 | after review + CI | — | revert PRs |
 | 2. Release snapshot + image | off-hours | Per `docs/live-runbook.md` Deploy §3: `git archive <sha>` → `/opt/butterflyguy/.releases/<sha7>-spx-live-XXXX`, `docker build -t butterflyguy:release-<sha7>`, record digest in `release.json`. **No container is started.** The checkout does **not** need a fast-forward: no config key changes (env only). | delete image tag (unused) |
 | 3. Prometheus job | off-hours | backup `/opt/monitoring/prometheus.yml.pre-spx-live-<ts>`; add job; `docker kill -s HUP butterfly_prometheus`; check `/api/v1/targets` | restore backup + HUP |
-| 4. Bootstrap rehearsal DB + dirs | off-hours | `mkdir data/chains-live-rehearsal`; `docker run --rm --network monitoring_net --env-file .env $CAND python tools/spx_live_db.py bootstrap --db butterfly_guy_spx_live_rehearsal` | leave (drop only with approval) |
+| 4. Bootstrap rehearsal DB + dirs | off-hours | `mkdir data/chains-live-rehearsal`; run `python -m butterfly_guy.scripts.spx_live_db bootstrap --db butterfly_guy_spx_live_rehearsal` through `spx_live_db_tool` | leave (drop only with approval) |
 | 5. Phase 3 rehearsal | one session, 06:25 PT start | `"${LIVE[@]}" -f …spx-live-rehearsal.yml up -d app_spx_live`; verify the §10 list; measure connections and Schwab rate; `compare`; `stop_live` after 13:15 PT | `stop_live` |
 | 6. D4 paper deploy (if approved) | off-hours, flat | runbook Deploy §2–3 for `app_spx` with the new release + `BUTTERFLY_INSTANCE_ROLE=paper` | the step's `rollback.sh` (pinned previous digest) |
 | 7. Bootstrap live DB | off-hours | `mkdir data/chains-live`; `bootstrap --db butterfly_guy_spx_live [--copy-live-trade 415]`; `check` | leave (drop only with approval) |
@@ -475,7 +478,7 @@ recreated except in D4's normal deploy.
    - Telegram prefix (D6 A).
    - Tests per §6 and §8.
 2. **Compose + DB tooling.** `infra/docker-compose.spx-live.yml`, the rehearsal override,
-   `tools/spx_live_db.py` (`bootstrap`, `seed-daily-bars`, `check`), tests against Postgres, the
+   `butterfly_guy.scripts.spx_live_db` (`bootstrap`, `seed-daily-bars`, `check`), tests against Postgres, the
    compose-config validation, and the local two-instance rehearsal.
 3. **Pilot scripts v2 + paired report.** `deploy/spx-live/*.sh` with `DRY_RUN`,
    `notify.py`, `spx_live_db.py compare`; tests.

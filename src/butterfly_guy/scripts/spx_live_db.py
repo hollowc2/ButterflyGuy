@@ -351,8 +351,11 @@ async def compare(
     paper = await connect_read_only(base, paper_name)
     live = await connect_read_only(base, live_name)
     try:
-        paper_trades, paper_blocks = await spx_paired.fetch_side(paper, session)
-        live_trades, live_blocks = await spx_paired.fetch_side(live, session)
+        async with paper.transaction(isolation="repeatable_read", readonly=True):
+            paper_trades, paper_blocks = await spx_paired.fetch_side(paper, session)
+        async with live.transaction(isolation="repeatable_read", readonly=True):
+            live_trades, live_blocks = await spx_paired.fetch_side(live, session)
+            live_intents = await spx_paired.fetch_session_intents(live, session)
     finally:
         await paper.close()
         await live.close()
@@ -360,6 +363,7 @@ async def compare(
         session, paper_trades, live_trades, paper_blocks, live_blocks,
         rate_limited=rate_limited,
         paper_commission_per_contract=paper_commission_per_contract,
+        live_intents=live_intents,
     )
 
 

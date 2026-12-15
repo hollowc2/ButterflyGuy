@@ -789,6 +789,7 @@ class PositionService:
                                 {
                                     "pending_exit": {
                                         "reason": signal.reason,
+                                        "urgency": signal.urgency,
                                         "signal_time": now_eastern().isoformat(),
                                         "mark_at_signal": pos_state.current_value,
                                     }

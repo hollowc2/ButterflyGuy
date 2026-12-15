@@ -224,9 +224,12 @@ def test_trade_detail_defaults_to_primary_spx_and_selects_strategy_datasource() 
     assert variables["underlying"]["current"]["value"] == "SPX"
     assert variables["underlying"]["datasource"]["uid"] == "${strategy_datasource}"
     assert variables["trade_id"]["datasource"]["uid"] == "${strategy_datasource}"
-    assert "${strategy_datasource:raw}" in variables["trade_id"]["query"]
-    fill_models = "metadata->>'paper_fill_model' IN ('mark_v1', 'ask_entry_v1')"
-    assert fill_models in variables["trade_id"]["query"]
+    trade_query = variables["trade_id"]["query"]
+    assert "WHERE underlying = '$underlying'" in trade_query
+    paper_limit = "LIMIT CASE WHEN '${strategy_datasource:raw}' = 'timescaledb' THEN 250 END"
+    assert paper_limit in trade_query
+    for name in ("trade_id", "prev_trade_id", "next_trade_id"):
+        assert "paper_fill_model" not in variables[name]["query"]
 
     sql_panels = [
         panel
@@ -268,9 +271,19 @@ def test_trade_detail_uses_selected_trade_monitoring_as_candidate_spot_fallback(
     assert all("trade_id = $trade_id" in query for query in monitoring_queries)
 
 
-def test_performance_trade_links_pin_the_main_strategy_datasource() -> None:
-    serialized = json.dumps(_dashboard("performance.json"))
-    assert "var-strategy_datasource=timescaledb" in serialized
+def test_performance_trade_links_preserve_the_selected_strategy_datasource() -> None:
+    dashboard = _dashboard("performance.json")
+    trade_links = [
+        link["url"]
+        for panel in _panels(dashboard)
+        for override in panel.get("fieldConfig", {}).get("overrides", [])
+        for prop in override["properties"]
+        if prop["id"] == "links"
+        for link in prop["value"]
+        if "var-trade_id=" in link.get("url", "")
+    ]
+    assert trade_links
+    assert all("var-strategy_datasource=${strategy_datasource:raw}" in url for url in trade_links)
 
 
 def test_trading_trade_links_preserve_the_selected_strategy_datasource() -> None:

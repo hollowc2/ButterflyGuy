@@ -1,8 +1,9 @@
 """Same-day paired comparison of the paper and live SPX bots (read-only).
 
 Each bot has its own database (docs/operations/concurrent-paper-live-spx-design.md §12).
-Selection marks come from the trade's per_width_bests entry for its chosen width; exit marks
-from exit_mark_at_signal. P&L is before fees on both sides. Live's is its fill (or settlement)
+Entry marks come from the filled attempt's chain, falling back to the matching per_width_bests
+entry on older trades. Exit marks come from exit_mark_at_signal. P&L is before fees on both
+sides. Live's is its fill (or settlement)
 prices: a live cash settlement stores Schwab's net P&L, fees included, so the fees in its DB
 P&L are shown separately and never counted as fill cost. A paper fill books the fee model
 (4 legs x paper_commission_per_contract per side, no exit side when cash-settled) into its
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from collections import Counter
 from typing import Any
 
 from butterfly_guy.core.time_utils import EASTERN, PACIFIC
@@ -70,6 +72,13 @@ FROM broker_order_intents
 WHERE trade_id = $1 AND status = 'FILLED'
 ORDER BY id
 """
+SESSION_INTENTS_SQL = """
+SELECT id, side, trade_id, status, broker_order_id, limit_price, quantity,
+       candidate_snapshot, raw_broker_payload
+FROM broker_order_intents
+WHERE underlying = 'SPX' AND trade_date = $1
+ORDER BY id
+"""
 # Entry inputs read this far apart are flagged: the market can move a strike in a few seconds.
 ENTRY_INPUT_GAP_FLAG_SECONDS = 2.0
 
@@ -108,6 +117,90 @@ def _iso(value: Any) -> dt.datetime | None:
     return dt.datetime.fromisoformat(value) if isinstance(value, str) else value
 
 
+def _json_object(value: Any) -> dict[str, Any]:
+    return (json.loads(value) if isinstance(value, str) else value) or {}
+
+
+def _seconds(start: dt.datetime | None, end: dt.datetime | None) -> float | None:
+    if start is None or end is None or end < start:
+        return None
+    return round((end - start).total_seconds(), 4)
+
+
+def _attempt_report(row: dict[str, Any]) -> dict[str, Any]:
+    candidate = _json_object(row["candidate_snapshot"])
+    payload = _json_object(row["raw_broker_payload"])
+    observations = {
+        observation["phase"]: observation
+        for observation in (candidate.get("execution_observations") or [])
+    }
+    submit_quote = (observations.get("before_submit", {}).get("quote") or {}).get("spread") or {}
+    cancel = observations.get("cancel_requested", {})
+    entered, closed = payload.get("enteredTime"), payload.get("closeTime")
+    return {
+        "intent_id": row["id"],
+        "trade_id": row["trade_id"],
+        "side": row["side"],
+        "status": row["status"],
+        "broker_status": payload.get("status"),
+        "broker_order_id": row["broker_order_id"],
+        "quantity": row["quantity"],
+        "filled_quantity": _num(payload.get("filledQuantity")),
+        "limit": _num(row["limit_price"]),
+        "direction": candidate.get("direction"),
+        "strikes": [candidate.get(f"{leg}_strike") for leg in ("lower", "center", "upper")],
+        "exit_reason": candidate.get("exit_reason"),
+        "broker_entered_at": entered,
+        "broker_closed_at": closed,
+        "broker_working_s": _seconds(_iso(entered), _iso(closed)),
+        "submit_mark": _num(submit_quote.get("mark")),
+        "submit_spread_width": _diff(submit_quote.get("ask"), submit_quote.get("bid")),
+        "cancel_requested_at": cancel.get("event_at"),
+        "cancel_quote_observed_at": cancel.get("observed_at"),
+        "cancel_quote": cancel.get("quote"),
+        "fill_detected_quote": (
+            observations.get("post_cancel_fill_detected") or observations.get("fill_detected") or {}
+        ).get("quote"),
+    }
+
+
+def _execution_summary(attempts: list[dict], live: list[dict]) -> dict[str, Any]:
+    entry = [row for row in attempts if row["side"] == "ENTRY" and row["broker_entered_at"]]
+    filled_entry = [row for row in attempts if row["side"] == "ENTRY" and row["status"] == "FILLED"]
+    # Canceled entries have no trade_id. Report the session-wide interval only
+    # when a single entry filled, even if several walks preceded it.
+    entry_seconds = None
+    if len(filled_entry) == 1 and filled_entry[0]["broker_entered_at"]:
+        first = min(_iso(row["broker_entered_at"]) for row in entry)
+        entry_seconds = _seconds(first, _iso(filled_entry[0]["broker_closed_at"]))
+    exits = []
+    for trade in live:
+        orders = [
+            row for row in attempts
+            if row["side"] == "EXIT" and row["trade_id"] == trade["trade_id"]
+        ]
+        if not orders:
+            continue
+        first_submitted = next((row for row in orders if row["broker_entered_at"]), None)
+        exits.append({
+            "trade_id": trade["trade_id"],
+            "reason": trade["exit_reason"] or orders[0]["exit_reason"],
+            "urgency": trade["exit_urgency"],
+            "attempts": len(orders),
+            "first_attempt_filled": orders[0]["status"] == "FILLED",
+            "first_submit_spread_width": (
+                first_submitted["submit_spread_width"] if first_submitted else None
+            ),
+            "signal_to_fill_s": trade["exit_signal_to_fill_s"],
+            "fill_cost_usd": trade["exit_fill_cost_usd"],
+        })
+    return {
+        "status_counts": dict(Counter(row["status"] for row in attempts)),
+        "first_entry_submit_to_fill_s": entry_seconds,
+        "exits": exits,
+    }
+
+
 def intent_execution_details(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Submission, broker fill and later detection are distinct observations."""
     details = {}
@@ -119,7 +212,12 @@ def intent_execution_details(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(payload, str):
             payload = json.loads(payload)
         before = next((o for o in observations if o.get("phase") == "before_submit"), {})
-        detected = next((o for o in observations if o.get("phase") == "fill_detected"), {})
+        detected = next(
+            (o for o in observations if o.get("phase") in {
+                "fill_detected", "post_cancel_fill_detected",
+            }),
+            {},
+        )
         quote = before.get("quote") or {}
         received = _iso(quote.get("received_at"))
         quote_times = [dt.datetime.fromtimestamp(leg["quote_time_ms"] / 1000, dt.timezone.utc)
@@ -138,7 +236,10 @@ def intent_execution_details(rows: list[dict[str, Any]]) -> dict[str, Any]:
             if filled and entered else None,
             "broker_timestamp_resolution_s": 1.0,
             "broker_working_time_uncertainty_s": 1.0,
-            "fill_detected_at": detected.get("observed_at"),
+            "fill_detected_at": detected.get("event_at") or detected.get("observed_at"),
+            "fill_detection_time_basis": "app detection" if detected.get("event_at")
+            else "later quote observation" if detected.get("observed_at") else None,
+            "fill_detected_quote_observed_at": detected.get("observed_at"),
             "fill_detected_quote_is_execution_nbbo": False,
         }
     return details
@@ -153,10 +254,18 @@ def summarize_trade(
 ) -> dict[str, Any]:
     meta = _metadata(row)
     width = row["wing_width"]
+    center = float(row["center_strike"])
     best = next(
-        (b for b in meta.get("per_width_bests") or [] if b.get("width") == width), {}
+        (b for b in meta.get("per_width_bests") or [] if b.get("width") == width
+         and b.get("center") == center), {}
     )
-    entry_mark = _num(best.get("cost"))
+    entry_attempts = meta.get("entry_attempts") or []
+    # TradeService stores the attempts in order, ending with the one that filled.
+    selected = next(
+        (attempt for attempt in reversed(entry_attempts) if attempt.get("width") == width
+         and attempt.get("center") == center), {}
+    )
+    entry_mark = _num(selected.get("mark", best.get("cost")))
     exit_mark = _num(meta.get("exit_mark_at_signal"))
     quantity = int(row.get("quantity") or 1)
     # Mirrors OrderManager._commission: the per-side fee booked into a paper fill price.
@@ -223,7 +332,8 @@ def summarize_trade(
         "chain_fetched_at": meta.get("selected_chain_snapshot_time"),
         "chain_fetched_pt": _pt_tenths(_iso(meta.get("selected_chain_snapshot_time"))),
         "entry_spot": _num(meta.get("entry_spot")),
-        "reward_risk": _num(best.get("reward_risk")),
+        "reward_risk": _num(selected.get("reward_risk", best.get("reward_risk"))),
+        "first_entry_attempt": entry_attempts[0] if entry_attempts else None,
         "entry_mark": entry_mark,
         "entry_fill": entry_fill,
         "entry_vs_mark": _diff(entry_fill, entry_mark),
@@ -241,6 +351,7 @@ def summarize_trade(
         else "broker timestamp (~±1 s)",
         "exit_signal_to_fill_uncertainty_s": None if meta.get("paper_fill_model") else 1.0,
         "exit_reason": row.get("exit_reason"),
+        "exit_urgency": signal.get("urgency"),
         "exit_mark": exit_mark,
         "exit_fill": exit_fill,
         "exit_vs_mark": _diff(exit_fill, exit_mark),
@@ -297,6 +408,7 @@ def pair_report(
     live_blocks: list[dict[str, Any]],
     rate_limited: dict[str, int] | None = None,
     paper_commission_per_contract: float | None = None,
+    live_intents: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """``rate_limited`` is each bot's Schwab 429 count for the session, when the caller has it."""
     paper = [summarize_trade(r, paper_commission_per_contract) for r in paper_trades]
@@ -318,6 +430,10 @@ def pair_report(
     }
     if rate_limited is not None:
         report["rate_limited"] = rate_limited
+    if live_intents is not None:
+        attempts = [_attempt_report(row) for row in live_intents]
+        report["live_order_attempts"] = attempts
+        report["live_execution_summary"] = _execution_summary(attempts, live)
     flags = report["flags"]
     for trade in live:
         if trade["fee_status"] in {"unavailable", "stale"}:
@@ -439,13 +555,17 @@ async def fetch_side(conn: Any, session: dt.date) -> tuple[list[dict], list[dict
     return trades, blocks
 
 
+async def fetch_session_intents(conn: Any, session: dt.date) -> list[dict]:
+    return [dict(row) for row in await conn.fetch(SESSION_INTENTS_SQL, session)]
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     lines = [f"# SPX paper vs live, {report['date']} "
              "(times PT; fills/gross comparison before fees; net labeled separately)", ""]
     rows = [
         ("trade id", "trade_id"), ("entry", "entry_time_pt"), ("direction", "direction"),
         ("strikes", "strikes"), ("width", "width"), ("VIX", "vix"), ("VIX as of", "vix_as_of_pt"),
-        ("entry chain read", "chain_fetched_pt"), ("entry spot", "entry_spot"),
+        ("latest entry chain read", "chain_fetched_pt"), ("entry spot", "entry_spot"),
         ("RR", "reward_risk"),
         ("entry mark (selection)", "entry_mark"), ("entry mark (order)", "entry_order_mark"),
         ("entry drift (order − selection)", "entry_drift"), ("entry fill", "entry_fill"),
@@ -509,6 +629,46 @@ def render_markdown(report: dict[str, Any]) -> str:
     for trade in report["live"]:
         if trade["execution_timing"]:
             lines.append(f"- **Live submission/fill timing:** {trade['execution_timing']}")
+        first = trade["first_entry_attempt"]
+        if first:
+            first_chain = _pt_tenths(_iso(first.get("chain_fetched_at")))
+            lines.append(
+                f"- Live first selection had center {first.get('center')}, "
+                f"width {first.get('width')}, and mark {first.get('mark')}"
+                + (f" at the {first_chain} chain read." if first_chain else ".")
+            )
+    if "live_order_attempts" in report:
+        lines += ["", "## Live order attempts", ""]
+        attempts = report["live_order_attempts"]
+        if attempts:
+            lines += [
+                "| Intent | Side | Broker entered PT | Limit | Status | Filled qty | "
+                "Submit bid–ask width | Working seconds |",
+                "|---|---|---|---:|---|---:|---:|---:|",
+            ]
+            for attempt in attempts:
+                entered = _pt(_iso(attempt["broker_entered_at"])) or "—"
+                values = [attempt[k] for k in (
+                    "limit", "status", "filled_quantity", "submit_spread_width", "broker_working_s",
+                )]
+                cells = [attempt["intent_id"], attempt["side"], entered, *values]
+                lines.append("| " + " | ".join("—" if v is None else str(v) for v in cells) + " |")
+            summary = report["live_execution_summary"]
+            entry_seconds = summary["first_entry_submit_to_fill_s"]
+            if entry_seconds is not None:
+                lines += [
+                    "",
+                    f"- From first entry submission to the session's sole fill "
+                    f"took ~{entry_seconds:g} s.",
+                ]
+            lines += [
+                f"- Exit trade {item['trade_id']} used {item['attempts']} attempt(s). "
+                f"Signal-to-fill seconds {item['signal_to_fill_s']}, "
+                f"first submit bid–ask width {item['first_submit_spread_width']}."
+                for item in summary["exits"]
+            ]
+        else:
+            lines.append("No live order intents recorded for this session.")
     lines += [
         "", "## Interpretation",
         "- Initial debit and fill costs use booked prices. Paper prices include modeled fees. "

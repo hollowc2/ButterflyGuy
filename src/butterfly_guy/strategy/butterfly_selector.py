@@ -20,6 +20,8 @@ class ButterflySelector:
         candidates: list[ButterflyCandidate],
         target_center: float | None = None,
         center_tolerance: float = 15.0,
+        *,
+        prefer_at_or_above_target: bool = False,
     ) -> ButterflyCandidate | None:
         """Select the best butterfly candidate.
 
@@ -36,6 +38,8 @@ class ButterflySelector:
             target_center: VIX-implied ideal center strike (optional).
             center_tolerance: Max distance a candidate's center can be from
                               target_center to still be considered (default ±15pts).
+            prefer_at_or_above_target: Rank candidates meeting the R/R target
+                                       ahead of candidates below it.
         """
         if not candidates:
             log.warning("no_candidates_to_select")
@@ -69,9 +73,14 @@ class ButterflySelector:
         filtered = [c for c in pool if c.reward_risk <= self.settings.rr_max] or pool
 
         # Among remaining, pick closest to target R/R; prefer wider wing on tie
+        rr_target = self.settings.rr_target
         best = min(
             filtered,
-            key=lambda c: (abs(c.reward_risk - self.settings.rr_target), -c.wing_width),
+            key=lambda c: (
+                prefer_at_or_above_target and c.reward_risk < rr_target,
+                abs(c.reward_risk - rr_target),
+                -c.wing_width,
+            ),
         )
 
         log.info(

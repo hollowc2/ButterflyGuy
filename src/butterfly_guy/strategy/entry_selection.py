@@ -87,6 +87,7 @@ def select_entry_candidate(
     config: AppConfig,
     asset: str,
     wing_widths: list[int] | None = None,
+    prefer_rr_at_or_above_target: bool = False,
 ) -> EntrySelectionResult:
     """Select the live/backtest entry candidate with shared pure logic."""
     selection_method = config.entry.strike_selection_method
@@ -123,6 +124,9 @@ def select_entry_candidate(
                 candidate = select_cross_width_candidate(
                     per_width_bests,
                     prefer_first_width=(asset == "XSP" or config.strategy.underlying == "XSP"),
+                    prefer_at_or_above_target=(
+                        strategy_settings if prefer_rr_at_or_above_target else None
+                    ),
                 )
     elif selection_method == "TARGET_COST":
         for width in active_widths:

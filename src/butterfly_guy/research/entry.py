@@ -28,7 +28,7 @@ Entry selection always goes through the live pure `select_entry_candidate`.
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -348,6 +348,7 @@ def selection_span(config: AppConfig) -> float:
 def select_at(
     s: Session, ctx: RunContext, ts_us: int, direction: Direction, vix: float | None,
     config: AppConfig | None = None,
+    *, prefer_rr_at_or_above_target: bool = False,
 ) -> tuple[ButterflyCandidate | None, int, float]:
     """Run live selection on the snapshot at or before `ts_us` with the clock spot."""
     config = config or ctx.config
@@ -359,6 +360,7 @@ def select_at(
     quotes = s.market.quotes_at(i, direction, near=spot, span=selection_span(config))
     result = select_entry_candidate(
         quotes=quotes, spot=spot, direction=direction, vix=vix, config=config, asset=ctx.asset,
+        prefer_rr_at_or_above_target=prefer_rr_at_or_above_target,
     )
     return result.candidate, i, spot
 
@@ -401,6 +403,26 @@ class BaselineEntry:
                 return [Entry(Fly.from_candidate(cand), ts, i, cand.cost, direction,
                               vix=vix[0], spot=spot, candidate=cand)]
         return []
+
+
+@dataclass(frozen=True)
+class RewardRiskPreferenceEntry:
+    """Re-rank the baseline's per-width shortlist at its entry decision time."""
+
+    base: BaselineEntry
+
+    def entries(self, s: Session, ctx: RunContext) -> list[Entry]:
+        entries = cached_entries(s, ctx, self.base)
+        if not entries:
+            return []
+        entry = entries[0]
+        candidate, _, _ = select_at(
+            s, ctx, entry.ts_us, entry.direction, entry.vix,
+            prefer_rr_at_or_above_target=True,
+        )
+        assert candidate is not None, "reward/risk ranking must preserve shortlist eligibility"
+        return [replace(entry, fly=Fly.from_candidate(candidate),
+                        cost=candidate.cost, candidate=candidate)]
 
 
 @dataclass(frozen=True)

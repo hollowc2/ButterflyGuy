@@ -1203,6 +1203,7 @@ async def main() -> None:
     shadow_market_data: ShadowComparingMarketDataProvider | None = None
     gateway_client: GatewayMarketDataClient | None = None
     position_service: PositionService | None = None
+    order_manager: OrderManager | None = None
     task_group_failed = False
     try:
         await db.initialize()
@@ -1533,6 +1534,8 @@ async def main() -> None:
             # entry_loop has already drained the monitor; this joins its detached work.
             if position_service is not None:
                 await position_service.stop_background_tasks()
+            if order_manager is not None:
+                await order_manager.stop_background_tasks()
         finally:
             await _close_runtime_resources(
                 shadow_market_data,

@@ -22,6 +22,7 @@ MID_WALK_EXITS_FROM = dt.date(2026, 12, 2)
 EXIT_LATE_SECONDS = 60      # still unfilled when the bid ladder's natural step is due
 ENTRY_MEAN_AFTER = 5        # mean saving below zero after this many walk entries: revert
 REVIEW_AFTER = 10           # walk entries or exits before the owner re-decides / refits
+WIDE_SPREAD = 0.60         # wide-spread bucket from the exit ladder research plan
 
 
 def _meta(row) -> dict:
@@ -57,16 +58,15 @@ def entry_row(trade) -> dict | None:
 
 
 def missed_entry(event_data: dict) -> dict | None:
-    """A walk that ended unfilled although the step-0 ask was under the cap.
-
-    The original rule would have bid that ask, and every live ask limit so far has filled
-    at once, so this is a trade the walk cost us.
-    """
+    """Apply the stop rule's proxy for a miss using the recorded step-0 ask and cap."""
     attempts = event_data.get("entry_attempts") or []
     a0 = _walk_attempt0(attempts)
     if a0 is None or float(a0["ask"]) > float(a0["max_entry_price"]):
         return None
-    return {"ask": a0["ask"], "mark": a0.get("mark"), "steps": len(attempts)}
+    return {
+        "ask": a0["ask"], "cap": a0["max_entry_price"],
+        "mark": a0.get("mark"), "steps": len(attempts),
+    }
 
 
 def exit_row(trade) -> dict | None:
@@ -80,27 +80,56 @@ def exit_row(trade) -> dict | None:
     )
     if rule != "mid_walk":
         return None
-    filled = next((s["step"] for s in steps if s.get("filled")), None)
+    filled_index = next((i for i, step in enumerate(steps) if step.get("filled")), None)
+    filled = steps[filled_index]["step"] if filled_index is not None else None
     signal = (meta.get("pending_exit") or {}).get("signal_time")
     seconds = None
     if signal:
         seconds = round((trade["exit_time"] - dt.datetime.fromisoformat(signal)).total_seconds(), 1)
     exit_price = float(trade["exit_price"])
-    bid, mark = (None if steps[0].get(k) is None else round(steps[0][k], 2)
-                 for k in ("bid", "mark"))
+    bid, mark, ask = (None if steps[0].get(k) is None else round(steps[0][k], 2)
+                      for k in ("bid", "mark", "ask"))
+    spread_width = None if ask is None or bid is None else round(ask - bid, 2)
     return {
         "trade_id": trade["id"], "date": str(trade["trade_date"]),
         "reason": trade["exit_reason"], "filled_step": filled, "signal_to_fill_s": seconds,
+        "first_attempt_filled": filled_index == 0,
         "fill": exit_price, "bid": bid, "mark": mark,
+        "first_spread_width": spread_width,
+        "urgency": (meta.get("pending_exit") or {}).get("urgency") or trade.get("exit_urgency"),
         "vs_bid_usd": None if bid is None else round((exit_price - bid) * 100, 2),
         "late": seconds is not None and seconds > EXIT_LATE_SECONDS,
+    }
+
+
+def exit_spread_summary(exits: list[dict]) -> dict:
+    buckets = {}
+    for row in exits:
+        width = row["first_spread_width"]
+        spread = "unknown" if width is None else "wide" if width > WIDE_SPREAD else "narrow"
+        urgency = row["urgency"] or "unknown"
+        buckets.setdefault(f"{urgency}/{spread}", []).append(row)
+    return {
+        bucket: {
+            "completed_exits": len(rows),
+            "first_attempt_fills": sum(row["first_attempt_filled"] for row in rows),
+            "worst_signal_to_fill_s": max(
+                (row["signal_to_fill_s"] for row in rows if row["signal_to_fill_s"] is not None),
+                default=None,
+            ),
+            "worst_fill_vs_first_bid_usd": min(
+                (row["vs_bid_usd"] for row in rows if row["vs_bid_usd"] is not None),
+                default=None,
+            ),
+        }
+        for bucket, rows in buckets.items()
     }
 
 
 def verdicts(entries: list[dict], missed: list[dict], exits: list[dict]) -> dict:
     entry = "CONTINUE"
     if missed:
-        entry = "REVERT: a walk missed a trade the ask would have filled"
+        entry = "REVERT: a walk missed with its initial ask within the recorded cap"
     elif len(entries) >= ENTRY_MEAN_AFTER and statistics.fmean(
         e["saving_usd"] for e in entries
     ) < 0:
@@ -135,10 +164,21 @@ async def main() -> None:
                 "SELECT ts, data FROM decision_log WHERE underlying = 'SPX'"
                 " AND event_type = 'entry_exhausted' ORDER BY ts"
             )
+            exit_signals = await conn.fetch("""
+                SELECT DISTINCT ON (data->>'trade_id')
+                       data->>'trade_id' AS trade_id, data->>'urgency' AS urgency
+                FROM decision_log
+                WHERE underlying = 'SPX' AND event_type = 'exit_signal_fired'
+                ORDER BY data->>'trade_id', ts DESC, id DESC
+            """)
     finally:
         await conn.close()
     entries = [r for r in map(entry_row, trades) if r]
-    exits = [r for r in map(exit_row, trades) if r]
+    urgency_by_trade = {row["trade_id"]: row["urgency"] for row in exit_signals}
+    exits = [
+        row for trade in trades
+        if (row := exit_row({**dict(trade), "exit_urgency": urgency_by_trade.get(str(trade["id"]))}))
+    ]
     missed = []
     for ev in events:
         data = ev["data"] if isinstance(ev["data"], dict) else json.loads(ev["data"])
@@ -150,7 +190,7 @@ async def main() -> None:
               f"{e['fill']:.2f} at step {e['filled_step']}, saved ${e['saving_usd']:.2f} "
               f"vs bidding {e['ask_rule_limit']:.2f}")
     for m in missed:
-        print(f"MISSED entry {m['ts']}: ask {m['ask']} under the cap, walk of {m['steps']} "
+        print(f"MISSED entry {m['ts']}: ask {m['ask']} within cap {m['cap']}, walk of {m['steps']} "
               "steps never filled")
     for x in exits:
         print(f"exit {x['trade_id']} {x['date']} ({x['reason']}): filled {x['fill']:.2f} at "
@@ -163,7 +203,10 @@ async def main() -> None:
     print(f"entries: {n} walk, mean saving {mean} USD -> {v['entry']}")
     print(f"exits: {len(exits)} mid walk -> {v['exit']} (FM-touch check: "
           f"{v['exit_fm_touch_check']})")
+    spreads = exit_spread_summary(exits)
+    print(f"completed exits by urgency and spread (wide > {WIDE_SPREAD:.2f}): {spreads}")
     print(json.dumps({"entries": entries, "missed": missed, "exits": exits,
+                      "exit_spread_summary": spreads,
                       "mean_entry_saving_usd": mean, "verdicts": v}, default=str))
 
 

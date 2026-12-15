@@ -103,6 +103,76 @@ def test_live_fill_check_needs_both_order_marks():
     assert "live_fill_check" not in pair_report(DAY, [], [live], [], [])
 
 
+def test_live_report_keeps_canceled_attempts_and_uses_traded_flys_selection_mark():
+    trade = _trade(100_009)
+    metadata = json.loads(trade["metadata"])
+    metadata["per_width_bests"][0] = {"cost": 3.44, "width": 20, "center": 7445}
+    metadata["entry_attempts"] = [{"width": 20, "center": 7440, "mark": 3.97}]
+    metadata["pending_exit"] = {"signal_time": "2026-11-20T20:22:57+00:00", "urgency": "high"}
+    trade["metadata"] = metadata
+
+    def intent(intent_id, side, status, start, end, trade_id):
+        return {
+            "id": intent_id, "side": side, "status": status, "trade_id": trade_id,
+            "broker_order_id": str(intent_id), "quantity": 1, "limit_price": 2,
+            "candidate_snapshot": {"execution_observations": [{
+                "phase": "before_submit", "quote": {"spread": {"bid": 1.20, "ask": 2.00}},
+            }]},
+            "raw_broker_payload": json.dumps({
+                "status": status, "enteredTime": f"2026-11-20T{start}+0000",
+                "closeTime": f"2026-11-20T{end}+0000",
+                "filledQuantity": int(status == "FILLED"), "accountNumber": "private",
+            }),
+        }
+
+    attempts = [
+        intent(1, "ENTRY", "CANCELED", "15:00:18", "15:00:36", None),
+        intent(2, "ENTRY", "FILLED", "15:00:41", "15:00:46", trade["id"]),
+        intent(3, "EXIT", "FILLED", "20:22:59", "20:23:00", trade["id"]),
+    ]
+    report = pair_report(DAY, [], [trade], [], [], live_intents=attempts)
+
+    assert report["live"][0]["entry_mark"] == 3.97
+    assert [row["status"] for row in report["live_order_attempts"]] == [
+        "CANCELED", "FILLED", "FILLED",
+    ]
+    assert "private" not in json.dumps(report)
+    assert report["live_execution_summary"]["first_entry_submit_to_fill_s"] == 28
+    summary, = report["live_execution_summary"]["exits"]
+    assert summary["first_attempt_filled"] is True
+    assert summary["first_submit_spread_width"] == 0.80
+    assert summary["signal_to_fill_s"] == 3.0
+    assert summary["urgency"] == "high"
+    assert "CANCELED" in render_markdown(report)
+
+
+def test_live_report_includes_unfilled_session_without_a_trade():
+    report = pair_report(DAY, [], [], [], [], live_intents=[{
+        "id": 1, "side": "ENTRY", "status": "REJECTED", "trade_id": None,
+        "broker_order_id": None, "quantity": 1, "limit_price": 2, "candidate_snapshot": {},
+        "raw_broker_payload": None,
+    }])
+    assert report["live_execution_summary"]["first_entry_submit_to_fill_s"] is None
+    assert "REJECTED" in render_markdown(report)
+
+
+def test_paired_report_uses_filled_attempt_when_mid_walk_reprices_same_fly():
+    trade = _trade(100_010, order_mark=1.95)
+    metadata = json.loads(trade["metadata"])
+    metadata["entry_attempts"] = [
+        {"width": 20, "center": 7440, "mark": 1.70, "reward_risk": 10.76},
+        {"width": 20, "center": 7440, "mark": 1.90, "reward_risk": 9.53},
+    ]
+    trade["metadata"] = metadata
+
+    live, = pair_report(DAY, [], [trade], [], [])["live"]
+
+    assert live["first_entry_attempt"]["mark"] == 1.70
+    assert live["entry_mark"] == 1.90
+    assert live["reward_risk"] == 9.53
+    assert live["entry_drift"] == 0.05
+
+
 def test_paper_fees_are_backed_out_so_both_sides_are_pre_fee():
     # Paper books 4 x $1.15 = $0.046 per side into its fills: 1.85 + 0.046 -> 1.90 entry,
     # 1.65 - 0.046 -> 1.60 exit.
@@ -310,7 +380,7 @@ def test_entry_inputs_read_seconds_apart_are_flagged_as_timing():
     }
     assert any(f.startswith("entry inputs read +4.9 s apart") for f in report["flags"])
     markdown = render_markdown(report)
-    assert "| entry chain read | 07:00:07.4 | 07:00:12.3 |" in markdown
+    assert "| latest entry chain read | 07:00:07.4 | 07:00:12.3 |" in markdown
     assert "| VIX as of | 07:00:00.0 | 07:00:00.0 |" in markdown
 
 

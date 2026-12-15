@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import statistics
@@ -317,6 +318,35 @@ async def test_fetch_live_spread_uses_separate_market_data_provider():
     assert await om._fetch_live_spread(candidate) is not None
     market_data.get_option_chain.assert_awaited_once()
     schwab.get_option_chain.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancel_quote_capture_does_not_wait_or_replace_the_ladder_quote():
+    om, schwab = make_order_manager(make_settings(record_live_execution=True))
+    om.intent_queries = AsyncMock()
+    candidate = make_candidate(5900, 5950, 6000, 1.25)
+    submit_quote = {"spread": {"bid": 1.5}}
+    cancel_quote = {"legs": [{"bid_size": 8, "ask_size": 12}]}
+    om._spread_observation = submit_quote
+    allow_sample = asyncio.Event()
+
+    async def sample(_candidate):
+        await allow_sample.wait()
+        return None, cancel_quote
+
+    with patch.object(om, "_load_spread_observation", side_effect=sample):
+        await asyncio.wait_for(om._cancel_then_settle("test-order", candidate, 42), timeout=1)
+        schwab.cancel_order.assert_awaited_once_with("test-order")
+        om.intent_queries.append_execution_observation.assert_not_awaited()
+        allow_sample.set()
+        await om.stop_background_tasks()
+
+    intent_id, observation = om.intent_queries.append_execution_observation.await_args.args
+    assert intent_id == 42
+    assert observation["phase"] == "cancel_requested"
+    assert observation["quote"] == cancel_quote
+    assert observation["event_at"] <= observation["observed_at"]
+    assert om._spread_observation is submit_quote
 
 
 @pytest.mark.asyncio
