@@ -655,6 +655,35 @@ class TradeService:
                 max_entry_price=max_entry_price,
             )
 
+            # OrderManager refuses a live-test limit above live_test_max_debit without
+            # sending anything, and every later step bids higher; stop here and say why.
+            if (
+                not execution.paper_trading
+                and execution.live_test_date is not None
+                and limit_price > execution.live_test_max_debit
+            ):
+                await self.decision_queries.log_event(
+                    "entry_blocked_live_debit_cap",
+                    {
+                        "step": step,
+                        "limit": limit_price,
+                        "live_test_max_debit": execution.live_test_max_debit,
+                        "mark": best.cost,
+                        "ask": best.ask,
+                        "center": best.center_strike,
+                        "width": best.wing_width,
+                    },
+                    underlying=underlying,
+                )
+                log.info(
+                    "entry_blocked_live_debit_cap",
+                    step=step,
+                    limit=limit_price,
+                    live_test_max_debit=execution.live_test_max_debit,
+                    width=best.wing_width,
+                )
+                break
+
             entry_lock: tuple[Any, str] | None = None
             if not self.config.execution.paper_trading:
                 entry_lock = await self._acquire_entry_lock(underlying, expiration)

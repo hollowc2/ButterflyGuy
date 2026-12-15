@@ -509,6 +509,34 @@ async def test_paper_spx_wide_fly_passes_at_most_four_points_to_order_manager():
 
 
 @pytest.mark.asyncio
+async def test_live_test_fly_above_the_live_debit_cap_stops_before_any_order():
+    """12-11: a 4.45-mid 50-wide fly walked 8 silent no-op steps per scan; stop and say why."""
+    f = _filled_live_entry()
+    f.service.config.execution = ExecutionSettings(
+        paper_trading=False, allow_live_trading=True, price_ladder_steps=4,
+        entry_pricing="mid_walk", live_test_date=dt.date(2026, 12, 11),
+    )
+    f.service.config.strategy.max_cost_per_width[50] = 5.0
+    f.best.wing_width = 50
+    f.best.cost = 4.45
+    f.best.ask = 4.80
+
+    with _patch_filled_entry(f.selection), patch(
+        "butterfly_guy.services.trade_service.session_date",
+        return_value=dt.date(2026, 12, 11),
+    ):
+        assert await f.service.attempt_entry() is None
+
+    f.order_manager.execute_single_attempt.assert_not_awaited()
+    f.service._acquire_entry_lock.assert_not_awaited()
+    events = {c.args[0]: c.args[1] for c in f.decision_queries.log_event.await_args_list}
+    assert "entry_step_unfilled" not in events
+    blocked = events["entry_blocked_live_debit_cap"]
+    assert (blocked["limit"], blocked["live_test_max_debit"], blocked["step"]) == (4.45, 4.0, 0)
+    assert len(events["entry_exhausted"]["entry_attempts"]) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure_point", ["trade", "intent", "risk"])
 async def test_unlock_failure_never_masks_the_persistence_halt(failure_point):
     """Codex review of #103: a failing unlock must not turn the halt into a retry."""

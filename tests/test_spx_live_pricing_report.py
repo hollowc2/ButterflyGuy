@@ -44,6 +44,16 @@ def test_missed_entry_counts_only_walks_whose_ask_was_under_the_cap():
     assert missed({"entry_attempts": [_attempt(0, rule="ask")]}) is None
 
 
+def test_missed_entry_ignores_asks_above_the_live_four_point_ceiling():
+    # 12-11: 50-wide flies with ask 4.55-5.00 under the 5.00 width cap were never sent.
+    missed = REPORT["missed_entry"]
+    assert missed({"entry_attempts": [_attempt(0, ask=4.60, mark=4.42, cap=5.0)]}) is None
+    assert missed({"entry_attempts": [_attempt(0, ask=3.95, mark=3.80, cap=5.0)]})["cap"] == 4.0
+    wide = _trade(entry_price=3.95,
+                  metadata={"entry_attempts": [_attempt(0, ask=4.10, mark=3.97, cap=5.0)]})
+    assert REPORT["entry_row"](wide)["ask_rule_limit"] == 4.0
+
+
 def _exit_trade(seconds, **kw):
     signal = dt.datetime(2026, 12, 3, 10, 32, 25, tzinfo=ET)
     meta = {"exit_ladder_steps": [{"step": 0, "limit": 2.05, "bid": 1.8499999999999996,
