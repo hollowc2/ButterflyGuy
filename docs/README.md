@@ -24,6 +24,14 @@ authority for active strategy parameters and runtime behavior.
 - [SPX paper rehearsal on November 23 2026](operations/spx-paper-rehearsal-2026-11-23.md):
   simulated entry/exit evidence, tested exit-alert and fee fixes, and verified
   end-of-day export, guarded close-out and accounting.
+- [`../deploy/spx-live/README.md`](../deploy/spx-live/README.md): SPX live-pilot session
+  scripts (activate, health, close-out, stop) and `session.env` options.
+- [Concurrent paper + live SPX design](operations/concurrent-paper-live-spx-design.md):
+  how the live pilot runs beside paper SPX without touching it.
+- [December 1 2026 supervised SPX test review](operations/spx-live-review-2026-12-01.md):
+  reporting and replay handoff from a live session.
+- [Schwab 429s with concurrent SPX](operations/schwab-429-concurrent-spx.md): option-chain
+  throttling evidence.
 - [`gateway-order-books.md`](gateway-order-books.md): Level II order-book capture.
 - [`equity-market-data.md`](equity-market-data.md): equity candle and depth recording.
 - [`data-sources-inventory.md`](data-sources-inventory.md): data-source and schema
@@ -68,6 +76,12 @@ Current decision and verification records:
   evidence, experiment decisions, and handoff for improving the NDX strategy.
 - [NDX-01 baseline reproduction](research/ndx-strategy/README.md): verified private
   snapshot, offline command, coverage eligibility and accounting reconciliation.
+- [Live entry mid-walk plan](research/entry-mid-walk-plan.md): owner-approved
+  `entry_pricing: mid_walk` rules and stop criteria used by live SPX sessions.
+- [Exit ladder pricing plan](research/exit-ladder-pricing-plan.md) and
+  [results](research/exit-ladder-pricing-results.md): `exit_pricing: mid_walk` selection.
+- [Monitor cadence and exit design plan](research/monitor-cadence-exit-design-plan.md):
+  pre-registered monitor/exit study, including Amendment 3 (mid-entry scoring).
 - [SPX session-quality ledger](research/spx-session-quality-ledger-2026-10-02.md).
 - [ThetaData development completion](research/thetadata-backtesting-completion-2026-10-01.md).
 - [Prospective v2 registration and activation](research/spx-prospective-v2-activation-2026-10-01.md).

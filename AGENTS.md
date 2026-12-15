@@ -6,7 +6,7 @@ duplicating it in tool-specific instruction files.
 
 ## Project Context
 
-Butterfly Guy is an automated 0-DTE butterfly options trading system for SPX, NDX, and XSP using the Charles Schwab API. It is currently configured for paper trading and runs with Docker, TimescaleDB, Prometheus, and Grafana.
+Butterfly Guy is an automated 0-DTE butterfly options trading system for SPX, NDX, and XSP using the Charles Schwab API. It is configured for paper trading by default and runs with Docker, TimescaleDB, Prometheus, and Grafana. A supervised SPX real-money pilot runs beside paper SPX on owner-approved sessions (`deploy/spx-live/README.md`).
 
 This code can affect live trading behavior. Treat strategy, execution, risk, token, and configuration changes as high-impact even when paper trading is enabled.
 
@@ -65,7 +65,7 @@ uv run python src/butterfly_guy/scripts/inspect_entry.py 2026-06-03 --method VIX
 Docker stack:
 
 ```bash
-docker compose -f infra/docker-compose.yml --profile spx up -d
+docker compose -f infra/docker-compose.yml up -d   # SPX has no profile; it always starts
 docker compose -f infra/docker-compose.yml --profile ndx up -d
 docker compose -f infra/docker-compose.yml --profile xsp up -d
 docker compose -f infra/docker-compose.yml ps
@@ -76,6 +76,7 @@ Useful container names:
 - `butterfly_spx_app`
 - `butterfly_ndx_app`
 - `butterfly_xsp_app`
+- `butterfly_spx_live_app` (SPX live pilot; session-only, started and stopped only by `deploy/spx-live/` scripts)
 
 ## Architecture Navigation
 
@@ -91,6 +92,7 @@ Useful container names:
 - `backtest/`: live-parity simulation engine, execution accounting, cohort ledger, loaders.
 - `research/`: the research core for SPX rule research (datasets, variants, registry, holdout).
 - `scripts/`: runnable entry points.
+- `reports/`: report and published-page builders (Discord charts, SPX snapshot, paired paper/live report).
 
 ## Configuration Notes
 
@@ -98,7 +100,8 @@ Useful container names:
 - `configs/config_ndx.yaml`: NDX-specific config.
 - `configs/config_xsp.yaml`: XSP-specific config.
 - `.env` and `tokens.json` are local/runtime secrets. Do not print, commit, rewrite, or summarize their secret values.
-- Paper entries fill at the observed ask when it is within the submitted limit. Paper exits fill at the signal mark `(bid + ask) / 2`. Both include modeled fees.
+- Paper entries fill at the observed ask when it is within the submitted limit (optionally capped by `execution.paper_max_entry_debit`). Paper exits fill at the signal mark `(bid + ask) / 2`. Both include modeled fees.
+- Live order pricing is chosen by `execution.entry_pricing` and `execution.exit_pricing`; live-pilot sessions set both through Compose overlays from `session.env`. Never create, restart, or stop `butterfly_spx_app` as part of live-pilot work.
 - Treat the checked-in runtime configuration and source code as the authority for active strategy parameters, schedules, limits, and infrastructure details. Do not duplicate volatile values in agent instructions.
 
 ## Working Rules
