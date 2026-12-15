@@ -70,7 +70,13 @@ rows. `post_exit.csv.gz` uses the polls query on `post_exit_leg_quotes` (no peak
 ```sql
 -- trades.csv.gz
 select id, trade_date, direction, wing_width, lower_strike, center_strike, upper_strike,
-       entry_price, entry_time, exit_price, exit_time, exit_reason, pnl, peak_value, quantity
+       entry_price, entry_time, exit_price, exit_time, exit_reason, pnl, peak_value, quantity,
+       -- Amendment 3: entry fill model and the entry observation's mark and ask
+       metadata->>'paper_fill_model' as paper_fill_model,
+       (metadata->'entry_execution_diagnostics'->>'observed_mark')::float
+           as entry_observed_mark,
+       (metadata->'entry_execution_diagnostics'->>'observed_ask')::float
+           as entry_observed_ask
 from butterfly_trades t
 where underlying = 'SPX' and status = 'CLOSED'
   and exists (select 1 from monitoring_leg_quotes q where q.trade_id = t.id)
@@ -588,10 +594,10 @@ After approval, first add offline failing regressions for these amended rules an
 repair only the research helper. No economic run, strategy/routing activation,
 deployment or service restart is authorized by this amendment.
 
-## Note: paper entry fill model changed mid-study (logged 2026-12-02, not an amendment)
+## Note: paper entry fill model changed mid-study (logged 2026-12-02)
 
-Owner asked on 2026-12-02 to log the following. It changes no registered rule.
-Whether it becomes Amendment 3 is still the owner's decision.
+Owner asked on 2026-12-02 to log the following. The owner then chose option 2,
+which is now **Amendment 3** below.
 
 - **What changed.** From the `ask_entry_v1` deployment onward, paper SPX entries
   fill at the observed ask plus fees, not at mid. Trades before it are tagged
@@ -615,3 +621,46 @@ Whether it becomes Amendment 3 is still the owner's decision.
   2. Replay `ask_entry_v1` trades from their recorded `observed_mark`, so every
      trade uses the mid-entry rule the study registered.
   3. Restrict the cohorts to one model.
+
+## Amendment 3 — owner-approved 2026-12-02 20:43 PT (2026-12-03 04:43 UTC)
+
+**Status: in force.** Corey chose option 2 of the note above, writing "ok go with
+option 2". It was approved before any C1–C6 development outcome was computed. At
+approval the study held 10 `mark_v1` candidate trades and no `ask_entry_v1` trades.
+Everything not named here stays as registered and as amended by Amendments 1 and 2.
+
+1. **Study entry price.** Every trade is scored from the registered mid entry.
+   For an `ask_entry_v1` paper trade, the study entry is the mark recorded at the
+   entry observation plus the trade's embedded entry fee:
+   `round(entry_observed_mark + entry_price − entry_observed_ask, 2)`. Other trades
+   use the recorded `entry_price`, which already is mark plus fee. The study entry
+   feeds every arm, A0 included: the peak floor, drawdown arming and P&L.
+2. **Missing entry observation.** An `ask_entry_v1` trade without a recorded entry
+   mark or ask is excluded as a whole and counted as `entry_mark_missing`, before
+   any arm is scored.
+3. **Matching is unchanged.** The as-live check (same reason, within 10 s) still
+   replays A0 with the **recorded** entry price, because it validates the replay
+   against what the bot ran. Only scoring uses the study entry. Coverage stays
+   anchored on the recorded exit. A mid-entry A0 that exits later than the bot did
+   is scored on the full-cadence post-exit polls, never on minute data.
+4. **Exit fees.** Each modeled intraday exit is charged once, at the fee its fill
+   model ran with: $1.15 per contract for `mark_v1` (and unrecorded models) and
+   $1.22 for `ask_entry_v1`. Settlements carry no exit fee. Embedded entry fees
+   are kept, as before.
+5. **Side reports, never used to select or confirm an arm.**
+   - *By fill model:* each arm's ladder paired difference split into `mark_v1` and
+     `ask_entry_v1` trades. Both groups are scored from the study entry, so this
+     shows whether the two periods behave differently, not the effect of the entry.
+   - *At the recorded entry:* for `ask_entry_v1` trades only, the arm's ladder
+     paired difference scored from the mid entry and again from the ask the bot
+     actually paid (`ask_entry_at_recorded_entry`).
+6. **Extraction.** `trades.csv.gz` adds `paper_fill_model`, `entry_observed_mark`
+   and `entry_observed_ask` (section 1's SQL). The frozen eligibility ledger
+   records each trade's fill model and study entry.
+
+**What it does not answer.** Live entries pay the ask, so live drawdown arming
+starts from a higher entry than this study models. A fly that peaks between the
+mid and the ask arms in the study but not live. Selection stays on the mid entry
+as registered. The recorded-entry side report shows whether an arm's advantage
+holds when scored from the price actually paid; it informs, but does not change,
+the decision.
