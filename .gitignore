@@ -79,6 +79,7 @@ data/rehearsals/**/capture-*/*
 !data/rehearsals/**/capture-*/ready.json
 !data/rehearsals/**/capture-*/session-status.json
 data/rehearsals/**/capture-*.tar.gz
+data/rehearsals/**/graphify-*.tar.gz
 
 # Logs
 *.log
