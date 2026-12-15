@@ -1,0 +1,37 @@
+{
+  "prepared_at": "2026-11-24T17:47:17.126876+00:00",
+  "status": "installed_and_verified",
+  "paper_only": true,
+  "real_money_authorized": false,
+  "tests": {
+    "focused_scripts_routing_rehearsal": 133,
+    "postgres_exit_notification_tests": 14
+  },
+  "archive_sha256": "5ed9f9e6423cb9867175e11d6ca13957143d1c76f11f0b3ce54ac57be399fc78",
+  "blocking_condition": null,
+  "target_dates": [
+    "2026-11-24",
+    "2026-11-25"
+  ],
+  "updated_at": "2026-11-24T23:09:49.897756+00:00",
+  "schedule_syntax_checks": 12,
+  "startup_guard_combinations": 8,
+  "installed_jobs": 7,
+  "actual_rehearsal_acceptance": {
+    "qualifying_trade_observed": true,
+    "all_session_trades_closed": true,
+    "no_trade_day": false,
+    "exit_receipts": [
+      {
+        "trade_id": 100002,
+        "trade_status": "CLOSED",
+        "status": "sent",
+        "accepted_at": "2026-11-24T18:30:57.208195+00:00"
+      }
+    ],
+    "deliberate_closeout_verified": true,
+    "risk_pnl_matches": true,
+    "trade_count_matches": true
+  },
+  "next_morning_pt": "2026-11-25 06:20"
+}

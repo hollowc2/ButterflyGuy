@@ -1,0 +1,85 @@
+{
+  "checked_at": "2026-11-24T23:09:13.193640+00:00",
+  "paper_only": true,
+  "real_money_authorized": false,
+  "session_date": "2026-11-25",
+  "paper": {
+    "butterfly_spx_app": {
+      "running": true,
+      "ready": true,
+      "fingerprint_unchanged": true
+    },
+    "butterfly_ndx_app": {
+      "running": true,
+      "ready": true,
+      "fingerprint_unchanged": true
+    },
+    "butterfly_xsp_app": {
+      "running": true,
+      "ready": true,
+      "fingerprint_unchanged": true
+    }
+  },
+  "jobs": [
+    {
+      "name": "spx-paper-acceptance-2026-11-25-health",
+      "next_utc": "Wed 2026-11-25 00:00:00 UTC",
+      "active": true
+    },
+    {
+      "name": "spx-paper-acceptance-2026-11-25-preclose-capture",
+      "next_utc": "Wed 2026-11-25 20:55:00 UTC",
+      "active": true
+    },
+    {
+      "name": "spx-paper-acceptance-2026-11-25-postclose-capture",
+      "next_utc": "Wed 2026-11-25 21:10:00 UTC",
+      "active": true
+    },
+    {
+      "name": "spx-paper-acceptance-2026-11-25-closeout",
+      "next_utc": "Wed 2026-11-25 21:45:00 UTC",
+      "active": true
+    },
+    {
+      "name": "spx-paper-acceptance-2026-11-25-after-close",
+      "next_utc": "Wed 2026-11-25 21:50:00 UTC",
+      "active": true
+    },
+    {
+      "name": "spx-paper-acceptance-2026-11-25-morning",
+      "next_utc": "Wed 2026-11-25 14:20:00 UTC",
+      "active": true
+    },
+    {
+      "name": "spx-paper-acceptance-2026-11-25-preentry",
+      "next_utc": "Wed 2026-11-25 14:55:00 UTC",
+      "active": true
+    }
+  ],
+  "session_directory": "/opt/butterflyguy-releases/spx-paper-acceptance-20261125-568eb8a",
+  "live_rehearsal": {
+    "status": "deliberately_stopped_after_flat_closeout",
+    "image": "sha256:568eb8a15a58b6587f6e5e8312ea7aed68421887db0794adbc501825683448b1",
+    "paper_trading": true,
+    "both_live_permissions": false,
+    "restart_scheduled_pt": "06:20"
+  },
+  "actual_2026_11_24_acceptance": {
+    "qualifying_trade_observed": true,
+    "all_session_trades_closed": true,
+    "no_trade_day": false,
+    "exit_receipts": [
+      {
+        "trade_id": 100002,
+        "trade_status": "CLOSED",
+        "status": "sent",
+        "accepted_at": "2026-11-24T18:30:57.208195+00:00"
+      }
+    ],
+    "deliberate_closeout_verified": true,
+    "risk_pnl_matches": true,
+    "trade_count_matches": true
+  },
+  "linger": "Linger=yes"
+}

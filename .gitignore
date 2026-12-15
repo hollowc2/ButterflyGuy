@@ -72,6 +72,15 @@ data/chains/*/*.zst
 data/chains/*.zst.tmp
 data/chains/*/*.zst.tmp
 
+# Raw rehearsal captures and bundles stay local; their manifests and receipts are tracked
+data/rehearsals/**/capture-*/*
+!data/rehearsals/**/capture-*/health.json
+!data/rehearsals/**/capture-*/manifest.json
+!data/rehearsals/**/capture-*/ready.json
+!data/rehearsals/**/capture-*/session-status.json
+data/rehearsals/**/capture-*.tar.gz
+data/rehearsals/**/graphify-*.tar.gz
+
 # Logs
 *.log
 logs/
@@ -87,12 +96,14 @@ graphify-out/.graphify_labels.json
 graphify-out/.graphify_labels.json.sig
 graphify-out/cache/
 graphify-out/20??-??-??/
+graphify-out/.graphify_partition_cache.json
 
 # Local research output (intentionally untracked), except the prospective cohort
 # ledgers and the research variant registry: they are append-only evidence (a
 # promote/reject decision; how many variants were tried on a dataset) and must
 # survive disk loss, so they are versioned. Research run artifacts stay local.
 /reports/*
+/outputs/
 !/reports/prospective_execution/
 !/reports/research/
 /reports/research/*
