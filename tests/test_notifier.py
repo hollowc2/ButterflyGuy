@@ -7,7 +7,7 @@ import datetime as dt
 import json
 import sys
 import types
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -71,6 +71,7 @@ async def test_checked_telegram_has_one_total_http_deadline(monkeypatch, status,
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "fake-chat")
     response = MagicMock(status=status)
+    response.text = AsyncMock(return_value='{"ok":false,"description":"Too Many Requests"}')
     response.__aenter__ = AsyncMock(return_value=response)
     response.__aexit__ = AsyncMock(return_value=False)
     session = MagicMock()
@@ -79,11 +80,84 @@ async def test_checked_telegram_has_one_total_http_deadline(monkeypatch, status,
     session.__aexit__ = AsyncMock(return_value=False)
     factory = MagicMock(return_value=session)
     monkeypatch.setattr(notify.aiohttp, "ClientSession", factory)
+    log = MagicMock()
+    monkeypatch.setattr(notify, "log", log)
 
     assert await notify.send_checked_async("warning") is accepted
     timeout = factory.call_args.kwargs["timeout"]
     assert timeout.total == 10 and timeout.connect == 5 and timeout.sock_read == 5
     assert session.post.call_args.kwargs["json"] == {"chat_id": "fake-chat", "text": "warning"}
+    if accepted:
+        log.warning.assert_not_called()
+    else:
+        log.warning.assert_called_once_with(
+            "telegram_send_failed", status=status, description="Too Many Requests",
+        )
+
+
+@pytest.mark.asyncio
+async def test_checked_telegram_logs_transport_error_without_token(monkeypatch):
+    import butterfly_guy.notify as notify
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "fake-chat")
+    session = MagicMock()
+    session.post.side_effect = OSError("https://api.telegram.org/botfake-token/sendMessage")
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(notify.aiohttp, "ClientSession", MagicMock(return_value=session))
+    log = MagicMock()
+    monkeypatch.setattr(notify, "log", log)
+
+    assert await notify.send_checked_async("warning") is False
+    log.warning.assert_called_once_with("telegram_send_failed", error_type="OSError")
+
+
+def test_telegram_send_logs_rejection_and_transport_errors_without_token(monkeypatch):
+    import io
+    import urllib.error
+
+    import butterfly_guy.notify as notify
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fake-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "fake-chat")
+    log = MagicMock()
+    monkeypatch.setattr(notify, "log", log)
+    url = "https://api.telegram.org/botfake-token/sendMessage"
+    errors = [
+        urllib.error.HTTPError(
+            url, 400, "Bad Request", {},
+            io.BytesIO(b'{"ok":false,"description":"Bad Request: chat not found"}'),
+        ),
+        urllib.error.URLError(f"timed out reaching {url}"),
+    ]
+
+    def urlopen(_request, timeout):
+        raise errors.pop(0)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    assert notify.send("hello") is False
+    assert notify.send("hello") is False
+    assert log.warning.call_args_list == [
+        call("telegram_send_failed", status=400, description="Bad Request: chat not found"),
+        call("telegram_send_failed", error_type="URLError"),
+    ]
+    assert "fake-token" not in str(log.mock_calls)
+
+
+@pytest.mark.asyncio
+async def test_telegram_senders_log_missing_configuration(monkeypatch):
+    import butterfly_guy.notify as notify
+
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "fake-chat")
+    log = MagicMock()
+    monkeypatch.setattr(notify, "log", log)
+
+    assert notify.send("hello") is False
+    assert await notify.send_checked_async("hello") is False
+    assert log.warning.call_args_list == [call("telegram_not_configured")] * 2
 
 
 @pytest.mark.asyncio

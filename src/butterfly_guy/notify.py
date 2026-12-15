@@ -16,12 +16,26 @@ import asyncio
 import datetime as dt
 import json
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 
 import aiohttp
 
+from butterfly_guy.core.logging import get_logger
+
+log = get_logger(__name__)
+
 TELEGRAM_HTTP_TIMEOUT_SECONDS = 10
+
+
+def _telegram_description(body: bytes | str) -> str | None:
+    """Telegram's error text, e.g. "Bad Request: chat not found". It never holds the token."""
+    try:
+        description = json.loads(body).get("description")
+    except Exception:
+        return None
+    return str(description)[:200] if description else None
 
 
 def send(message: str) -> bool:
@@ -30,6 +44,7 @@ def send(message: str) -> bool:
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
 
     if not token or not chat_id:
+        log.warning("telegram_not_configured")
         return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
@@ -39,7 +54,14 @@ def send(message: str) -> bool:
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status == 200
-    except Exception:
+    except urllib.error.HTTPError as exc:
+        log.warning(
+            "telegram_send_failed", status=exc.code, description=_telegram_description(exc.read()),
+        )
+        return False
+    except Exception as exc:
+        # Transport exceptions may contain the bot token in the request URL.
+        log.warning("telegram_send_failed", error_type=type(exc).__name__)
         return False
 
 
@@ -57,6 +79,7 @@ async def send_checked_async(message: str) -> bool:
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
+        log.warning("telegram_not_configured")
         return False
     timeout = aiohttp.ClientTimeout(total=TELEGRAM_HTTP_TIMEOUT_SECONDS, connect=5, sock_read=5)
     try:
@@ -65,9 +88,17 @@ async def send_checked_async(message: str) -> bool:
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 json={"chat_id": chat_id, "text": message},
             ) as response:
-                return response.status == 200
-    except Exception:
+                if response.status == 200:
+                    return True
+                log.warning(
+                    "telegram_send_failed",
+                    status=response.status,
+                    description=_telegram_description(await response.text()),
+                )
+                return False
+    except Exception as exc:
         # Transport exceptions may contain the bot token in the request URL.
+        log.warning("telegram_send_failed", error_type=type(exc).__name__)
         return False
 
 
