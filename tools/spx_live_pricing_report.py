@@ -13,7 +13,7 @@ import datetime as dt
 import json
 import statistics
 
-from butterfly_guy.core.config import load_config
+from butterfly_guy.core.config import ExecutionSettings, load_config
 from butterfly_guy.core.entry_pricing import capped_entry_limit
 from butterfly_guy.scripts.spx_live_db import connect_read_only
 
@@ -23,6 +23,8 @@ EXIT_LATE_SECONDS = 60      # still unfilled when the bid ladder's natural step 
 ENTRY_MEAN_AFTER = 5        # mean saving below zero after this many walk entries: revert
 REVIEW_AFTER = 10           # walk entries or exits before the owner re-decides / refits
 WIDE_SPREAD = 0.60         # wide-spread bucket from the exit ladder research plan
+# OrderManager never sends a live-test entry above this, whatever the width cap says.
+LIVE_MAX_DEBIT = ExecutionSettings.model_fields["live_test_max_debit"].default
 
 
 def _meta(row) -> dict:
@@ -36,9 +38,14 @@ def _walk_attempt0(attempts) -> dict | None:
     return None
 
 
+def _live_cap(attempt0: dict) -> float:
+    """The highest debit the live bot could send: the width cap or the live-test ceiling."""
+    return min(float(attempt0["max_entry_price"]), LIVE_MAX_DEBIT)
+
+
 def ask_rule_limit(attempt0: dict) -> float:
-    """The original rule's first limit for the same quote: the ask, under the width cap."""
-    return capped_entry_limit(float(attempt0["ask"]), float(attempt0["max_entry_price"]), "SPX")
+    """The original rule's first limit for the same quote: the ask, under the live cap."""
+    return capped_entry_limit(float(attempt0["ask"]), _live_cap(attempt0), "SPX")
 
 
 def entry_row(trade) -> dict | None:
@@ -61,10 +68,10 @@ def missed_entry(event_data: dict) -> dict | None:
     """Apply the stop rule's proxy for a miss using the recorded step-0 ask and cap."""
     attempts = event_data.get("entry_attempts") or []
     a0 = _walk_attempt0(attempts)
-    if a0 is None or float(a0["ask"]) > float(a0["max_entry_price"]):
+    if a0 is None or float(a0["ask"]) > _live_cap(a0):
         return None
     return {
-        "ask": a0["ask"], "cap": a0["max_entry_price"],
+        "ask": a0["ask"], "cap": _live_cap(a0),
         "mark": a0.get("mark"), "steps": len(attempts),
     }
 
