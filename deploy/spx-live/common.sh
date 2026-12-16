@@ -135,6 +135,16 @@ if [ "$OBSERVE" = 1 ]; then
   fi
 fi
 
+# Who this session's live bot is: a guarded stop halts and drains entries for $DATE in
+# $LIVE_DB, which protects only the container that enters for exactly that session.
+IDENTITY_ENV=()
+for kv in "${EXPECT_ENV[@]}"; do
+  case "${kv%%=*}" in
+    BUTTERFLY_INSTANCE_ROLE | DATABASE__NAME | EXECUTION__PAPER_TRADING | EXECUTION__LIVE_TEST_DATE)
+      IDENTITY_ENV+=("$kv") ;;
+  esac
+done
+
 ts() { date -u +%FT%TZ; }
 
 open_log() {
@@ -228,6 +238,39 @@ halt_entries() {
   esac
   echo "$(ts) $HALT_NOTE"
   return "$rc"
+}
+
+check_live_session() {
+  # Guarded stops only: is the running live container this session's bot (role, DB, mode
+  # and live-test date from session.env)? Sets LIVE_ID to the container checked; on a
+  # mismatch or an unreadable container sets SESSION_MISMATCH and returns 1.
+  local out env kv today
+  LIVE_ID=""
+  SESSION_MISMATCH=""
+  if ! out=$(docker inspect -f '{{.Id}}{{println}}{{range .Config.Env}}{{println .}}{{end}}' "$LIVE_C" 2>/dev/null) \
+    || [ -z "$(head -n1 <<<"$out")" ]; then
+    SESSION_MISMATCH="could not read the live container's identity"
+    return 1
+  fi
+  LIVE_ID=$(head -n1 <<<"$out")
+  env=$(tail -n +2 <<<"$out")
+  for kv in "${IDENTITY_ENV[@]}"; do
+    grep -qxF "$kv" <<<"$env" || {
+      SESSION_MISMATCH="the running live container is not this session's: it lacks $kv"
+      return 1
+    }
+  done
+  # A rehearsal has no live-test date; it enters on the current session (UTC, as activation).
+  today=$(date -u +%F)
+  if [ "$REHEARSAL" = 1 ] && [ "$today" != "$DATE" ]; then
+    SESSION_MISMATCH="the running rehearsal enters on $today, not this session's $DATE"
+    return 1
+  fi
+}
+
+same_live_container() {
+  # The container check_live_session verified is still the one running.
+  [ -n "${LIVE_ID:-}" ] && [ "$(docker inspect -f '{{.Id}}' "$LIVE_C" 2>/dev/null)" = "$LIVE_ID" ]
 }
 
 live_flat_for_stop() {

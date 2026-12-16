@@ -62,7 +62,11 @@ if cmd == "ps":
 elif cmd == "inspect":
     fmt, name = args[2], args[3]
     if "Config.Env" in fmt:
+        if "{{.Id}}" in fmt:
+            print(state.get("ids", {}).get(name, name + "-id"))
         print("\n".join(state["env"][name]))
+    elif fmt == "{{.Id}}":
+        print(state.get("ids", {}).get(name, name + "-id"))
     elif "{{.Id}}" in fmt:
         print(state["fingerprint"][name])
     elif fmt == "{{.Image}}":
@@ -139,6 +143,8 @@ elif cmd == "compose":
         if sub == "halt-entries":
             if "--help" in args:  # activation's capability preflight
                 sys.exit(state.get("halt_help_rc", 0))
+            state.update(state.get("after_halt", {}))  # e.g. the container is replaced
+            save()
             sys.exit(state.get("halt_rc", 0))
         sys.exit(state["check_rc"] if sub == "check" else 0)
 '''
@@ -846,13 +852,16 @@ def test_closeout_halts_and_drains_entries_before_stopping(session):
 def test_closeout_with_an_undrained_entry_leaves_live_running(session):
     session.run("activate.sh")
     session.state["halt_rc"] = 3
+    checks = len(_db_tool_calls(session, "check"))
 
     result, out = session.run("closeout.sh")
 
-    assert result.returncode == 0, out
+    # Review 2026-12-15 Phase 1B: distinct from a drained but not-yet-flat close-out.
+    assert result.returncode == 3, out
     assert session.state["running"]["butterfly_spx_live_app"] is True
+    assert len(_db_tool_calls(session, "check")) == checks  # no flatness read undrained
     last = session.notifications().splitlines()[-1]
-    assert "not flat yet" in last and "admitted entry did not finish" in last
+    assert "admitted entry did not finish" in last and "not flat yet" not in last
 
 
 def test_activation_requires_readiness_not_just_a_live_metrics_port(session):
@@ -1483,3 +1492,174 @@ def test_health_failed_ready_warning_is_retried_on_the_next_confirmed_read(sessi
     assert not (session.dir / "health.state").read_text().strip()
     assert session.run("health.sh", CHECK_READY="1")[0].returncode == 1
     assert session.notifications().count("NOT READY: token_reload_unsafe") == 1
+
+
+# --- Review 2026-12-15 Phase 1B, finding 02: a guarded stop drains its own session -----
+
+YESTERDAY = (dt.date.fromisoformat(TODAY) - dt.timedelta(days=1)).isoformat()
+REHEARSAL_ENV = [
+    "BUTTERFLY_INSTANCE_ROLE=live_rehearsal",
+    "DATABASE__NAME=butterfly_guy_spx_live_rehearsal",
+    "EXECUTION__PAPER_TRADING=true",
+    "ALLOW_LIVE_TRADING=false",
+    "EXECUTION__ALLOW_LIVE_TRADING=false",
+]
+
+
+def _live_env(**changes):
+    env = dict(kv.split("=", 1) for kv in LIVE_LIMITS)
+    env.update(changes)
+    return [f"{key}={value}" for key, value in env.items()]
+
+
+def _running_live(session, env, **session_env):
+    session.state["running"]["butterfly_spx_live_app"] = True
+    session.state["env"]["butterfly_spx_live_app"] = env
+    session.env_file(**{"REHEARSAL": 0, **session_env})
+
+
+GUARDED_STOPS = ["stop-live.sh", "closeout.sh"]
+MISMATCHES = [
+    # Codex's reproduction: session.env still names 12-14 while 12-15's bot runs.
+    ({"DATE": YESTERDAY}, {}, f"EXECUTION__LIVE_TEST_DATE={YESTERDAY}"),
+    ({}, {"EXECUTION__LIVE_TEST_DATE": YESTERDAY}, f"EXECUTION__LIVE_TEST_DATE={TODAY}"),
+    ({}, {"BUTTERFLY_INSTANCE_ROLE": "live_rehearsal"}, "BUTTERFLY_INSTANCE_ROLE=live"),
+    ({}, {"DATABASE__NAME": "butterfly_guy_spx_live_rehearsal"},
+     "DATABASE__NAME=butterfly_guy_spx_live"),
+    ({}, {"EXECUTION__PAPER_TRADING": "true"}, "EXECUTION__PAPER_TRADING=false"),
+    # session.env says observe, but the running bot can still enter.
+    ({"OBSERVE": 1}, {}, f"EXECUTION__LIVE_TEST_DATE={OBSERVE_DATE}"),
+]
+MISMATCH_IDS = ["stale-session-date", "stale-container", "role", "database", "mode", "observe"]
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+@pytest.mark.parametrize("session_env,container_env,missing", MISMATCHES, ids=MISMATCH_IDS)
+def test_guarded_stop_refuses_another_sessions_container(
+    session, script, session_env, container_env, missing
+):
+    _running_live(session, _live_env(**container_env), **session_env)
+
+    result, out = session.run(script)
+
+    assert result.returncode == 1, out
+    assert missing in out
+    assert _db_tool_calls(session, "halt-entries") == []  # never drains the wrong session
+    assert not [c for c in session.calls() if c[0] == "compose" and "stop" in c]
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    assert not (session.dir / "STOPPED").exists()
+    last = session.notifications().splitlines()[-1]
+    assert "REFUSED" in last and "not this session's" in last
+    assert_paper_never_changed(session)
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+def test_guarded_stop_refuses_an_unreadable_container(session, script):
+    _running_live(session, _live_env())
+    session.state["env"] = {"butterfly_spx_app": ["DATABASE__NAME=butterfly_guy"]}
+
+    result, out = session.run(script)
+
+    assert result.returncode == 1, out
+    assert _db_tool_calls(session, "halt-entries") == []
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+def test_guarded_stop_refuses_a_container_replaced_during_its_checks(session, script):
+    _running_live(session, _live_env())
+    session.state["after_halt"] = {"ids": {"butterfly_spx_live_app": "replacement-id"}}
+
+    result, out = session.run(script)
+
+    assert result.returncode == 1, out
+    assert "replaced" in out
+    assert len(_db_tool_calls(session, "halt-entries")) == 1
+    assert not [c for c in session.calls() if c[0] == "compose" and "stop" in c]
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    assert "REFUSED" in session.notifications().splitlines()[-1]
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+@pytest.mark.parametrize(
+    "session_env,container_env",
+    [
+        ({}, _live_env()),
+        # A bot left running past its session (settlement not posted) is still stoppable.
+        ({"DATE": YESTERDAY}, _live_env(EXECUTION__LIVE_TEST_DATE=YESTERDAY)),
+        ({"OBSERVE": 1}, OBSERVE_LIMITS),
+        ({"REHEARSAL": 1}, REHEARSAL_ENV),
+    ],
+    ids=["live", "late-session", "observe", "rehearsal"],
+)
+def test_guarded_stop_of_its_own_session_drains_that_session_and_stops(
+    session, script, session_env, container_env
+):
+    session.state["running"]["butterfly_spx_live_app"] = True
+    session.state["env"]["butterfly_spx_live_app"] = container_env
+    session.env_file(**{"REHEARSAL": 0, **session_env})
+
+    result, out = session.run(script)
+
+    assert result.returncode == 0, out
+    halts = _db_tool_calls(session, "halt-entries")
+    assert len(halts) == 1
+    assert halts[0][-2:] == ["--date", session_env.get("DATE", TODAY)]
+    db = "butterfly_guy_spx_live_rehearsal" if "REHEARSAL" in session_env else (
+        "butterfly_guy_spx_live"
+    )
+    assert halts[0][halts[0].index("--db") + 1] == db
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+    assert (session.dir / "STOPPED").exists()
+    assert_paper_never_changed(session)
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+def test_a_rehearsal_stop_drains_only_todays_session(session, script):
+    """A rehearsal has no live-test date: its entries use today's session."""
+    _running_live(session, REHEARSAL_ENV, REHEARSAL=1, DATE=YESTERDAY)
+
+    result, out = session.run(script)
+
+    assert result.returncode == 1, out
+    assert "rehearsal" in out and YESTERDAY in out
+    assert _db_tool_calls(session, "halt-entries") == []
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+
+
+def test_forced_stop_still_stops_another_sessions_container(session):
+    """FORCE=1 is the operator's emergency override; it skips every guard."""
+    _running_live(session, _live_env(EXECUTION__LIVE_TEST_DATE=YESTERDAY))
+
+    result, out = session.run("stop-live.sh", FORCE="1")
+
+    assert result.returncode == 0, out
+    assert _db_tool_calls(session, "halt-entries") == []
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+
+
+def test_closeout_with_a_failed_entry_halt_fails_and_leaves_live_running(session):
+    """Codex: close-out exited 0 when the halt itself failed."""
+    session.run("activate.sh")
+    session.state["halt_rc"] = 1
+    checks = len(_db_tool_calls(session, "check"))
+
+    result, out = session.run("closeout.sh")
+
+    assert result.returncode == 1, out
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    assert len(_db_tool_calls(session, "check")) == checks
+    last = session.notifications().splitlines()[-1]
+    assert "entry halt FAILED" in last and "not flat yet" not in last
+
+
+def test_closeout_drained_but_not_flat_stays_a_deliberate_hold(session):
+    session.run("activate.sh")
+    session.state["check_rc"] = 1
+
+    result, out = session.run("closeout.sh")
+
+    assert result.returncode == 0, out  # unchanged: e.g. settlement not posted yet
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    last = session.notifications().splitlines()[-1]
+    assert "not flat yet" in last and "new entries halted" in last

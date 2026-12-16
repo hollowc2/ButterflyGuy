@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Manual rollback: halt and drain new entries, then stop the live SPX container once the
-# broker and the live DB are flat. FORCE=1 skips both and stops it anyway; that leaves any
-# open live position UNMANAGED, so it is the operator's decision only. Never touches app_spx.
+# Manual rollback: confirm the running live container is this session's bot, halt and
+# drain its new entries, then stop it once the broker and the live DB are flat. FORCE=1
+# skips every check and stops it anyway; that leaves any open live position UNMANAGED, so
+# it is the operator's decision only. Never touches app_spx.
 set -uo pipefail
 source "$(dirname "$0")/common.sh"
 open_log stop-live
@@ -11,15 +12,19 @@ if [ "$(running "$LIVE_C")" = 0 ]; then
   echo "$(ts) live container not running"
   exit 0
 fi
+refuse() {
+  echo "$(ts) REFUSED: $1 (FORCE=1 to override)"
+  notify "⚠️ $LABEL $DATE: stop-live REFUSED, live container left running to manage any position; $1. Log: $D/stop-live.log"
+  exit 1
+}
 if [ "${FORCE:-0}" != 1 ]; then
+  # Draining another session's date or database would protect nothing.
+  check_live_session || refuse "$SESSION_MISMATCH; nothing halted"
   # Without the drain an entry admitted after the flatness reads could fill unmanaged.
   halt_entries
-  halt_rc=$?
-  if [ "$halt_rc" != 0 ] || ! live_flat_for_stop; then
-    echo "$(ts) REFUSED: could not confirm flatness with entries drained (FORCE=1 to override)"
-    notify "⚠️ $LABEL $DATE: stop-live REFUSED, live container left running to manage any position; $HALT_NOTE. Log: $D/stop-live.log"
-    exit 1
-  fi
+  [ "$?" = 0 ] || refuse "$HALT_NOTE"
+  live_flat_for_stop || refuse "could not confirm flatness ($HALT_NOTE)"
+  same_live_container || refuse "the live container was replaced during the checks ($HALT_NOTE)"
 fi
 act save_logs "$D" || echo "$(ts) saving container logs FAILED"
 if stop_live; then
