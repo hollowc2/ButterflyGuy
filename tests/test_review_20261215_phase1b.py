@@ -162,7 +162,7 @@ async def test_flat_account_without_operator_orders_is_not_a_takeover_at_the_lad
     schwab.get_account_snapshot.return_value = FLAT
     schwab.get_todays_orders.return_value = []
     with pytest.raises(BrokerStateUnknownError, match="no operator order explains"):
-        await om._operator_exit_conflict(symbol_candidate(), 1, set(), ENTRY_TIME)
+        await om._operator_exit_conflict(symbol_candidate(), 1, ENTRY_TIME)
     schwab.place_order.assert_not_called()
 
 
@@ -345,7 +345,7 @@ async def test_incomplete_account_blocks_entry_and_exit():
 
     assert await om._assert_broker_flat_before_entry() is False
     with pytest.raises(BrokerStateUnknownError):
-        await om._operator_exit_conflict(symbol_candidate(), 1, set(), ENTRY_TIME)
+        await om._operator_exit_conflict(symbol_candidate(), 1, ENTRY_TIME)
 
 
 @pytest.mark.asyncio
@@ -358,9 +358,9 @@ async def test_closing_fill_without_a_readable_time_is_unknown_not_operator_evid
     schwab.get_todays_orders.return_value = [order]
 
     with pytest.raises(BrokerStateUnknownError):
-        await om._operator_exit_conflict(symbol_candidate(), 1, set(), ENTRY_TIME)
+        await om._operator_exit_conflict(symbol_candidate(), 1, ENTRY_TIME)
     with pytest.raises(BrokerStateUnknownError):  # no entry time: cannot rule out history
-        await om._operator_exit_conflict(symbol_candidate(), 1, set(), None)
+        await om._operator_exit_conflict(symbol_candidate(), 1, None)
 
 
 # --- Legitimate handoffs stay with the operator, across restarts too ------------------
@@ -388,13 +388,21 @@ async def test_legitimate_handoff_survives_a_restart_with_the_real_exit_ladder()
 
 
 @pytest.mark.asyncio
-async def test_operator_exit_conflict_ignores_the_bots_own_orders():
+async def test_operator_exit_conflict_never_takes_the_bots_own_order_for_the_operator():
+    """Phase 1C (Codex 01D): a bot order still listed working blocks; it never hands off.
+
+    Phase 1B ignored the bot's own working order outright, which would send a second
+    exit beside it.
+    """
     om, schwab = make_order_manager(make_settings())
+    om._sent_order_ids.add("ORD1")
     schwab.get_account_snapshot.return_value = HELD
     schwab.get_todays_orders.return_value = [_closing("ORD1", status="WORKING")]
 
-    assert await om._operator_exit_conflict(symbol_candidate(), 1, {"ORD1"}, ENTRY_TIME) is None
-    assert await om._operator_exit_conflict(symbol_candidate(), 1, {"ORD9"}, ENTRY_TIME)
+    with pytest.raises(BrokerStateUnknownError, match="bot order"):
+        await om._operator_exit_conflict(symbol_candidate(), 1, ENTRY_TIME)
+    schwab.get_todays_orders.return_value = [_closing("ORD9", status="WORKING")]
+    assert await om._operator_exit_conflict(symbol_candidate(), 1, ENTRY_TIME)
 
 
 # --- Finding 07: a filled exit is saved once, with its realized P&L, or stops ----------

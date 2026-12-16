@@ -114,48 +114,84 @@ def _latest_execution(order: dict) -> dt.datetime:
     try:
         return max(_broker_time(time) for time in times)
     except (BrokerFillError, ValueError) as exc:  # ValueError: no executions at all
-        raise BrokerStateUnknownError("a closing fill on the fly's legs has no time") from exc
+        raise BrokerStateUnknownError("a fill on the fly's legs has no time") from exc
+
+
+def _order_legs(order: dict) -> tuple[set[str], list[str], bool]:
+    """Leg symbols, leg instructions, and whether every leg (at least one) is readable."""
+    symbols: set[str] = set()
+    instructions: list[str] = []
+    readable = True
+    for node in walk_orders(order):
+        for leg in node.get("orderLegCollection") or []:
+            instrument = leg.get("instrument") if isinstance(leg, dict) else None
+            symbol = instrument.get("symbol") if isinstance(instrument, dict) else None
+            instruction = leg.get("instruction") if isinstance(leg, dict) else None
+            if isinstance(symbol, str) and symbol:
+                symbols.add(symbol)
+            else:
+                readable = False
+            instructions.append(instruction if isinstance(instruction, str) else "")
+    return symbols, instructions, readable and bool(instructions)
 
 
 def operator_exit_evidence(
     orders: list[dict],
     legs: set[str],
     entry_time: dt.datetime | None,
-    own_order_ids: set[str],
+    bot_order_ids: set[str],
 ) -> tuple[str | None, list[dict]]:
     """Why the operator owns the fly's exit (or None), and its FILLED closing fly orders.
 
-    Evidence is an order on the legs that is not the bot's and is still working, or a
-    closing order on them that executed after this trade's entry (an earlier one closed
-    an earlier fly). Positions are never evidence. Raises BrokerStateUnknownError for an
-    order on the legs with a missing or unmapped status, or a closing fill whose
-    execution cannot be placed after the entry: that proves neither ownership nor safety.
+    Ownership moves only on an operator order (one that is not the bot's) on the legs
+    that is still working, or that executed a readable, all-closing order on them after
+    this trade's entry. Positions are never evidence, and neither is a bot order.
+    Raises BrokerStateUnknownError, which blocks a bot order without a handoff, for:
+    an order on the legs (or whose legs cannot be read) with a missing or unmapped
+    status; any such order that is still working, unless it is a readable operator
+    order on the legs; a bot order on the legs that is not final, or that closed
+    something the ladder never adopted; and an operator order that executed on the legs
+    after the entry without being a readable close (a roll, an opening leg, an
+    unreadable instruction). The evidence that blocks a bot order is weaker than the
+    evidence that adopts a fill: only a FILLED order closing exactly the fly is adopted.
     """
     reason: str | None = None
     closes: list[dict] = []
     for order in orders:
-        order_legs = [
-            leg for node in walk_orders(order) for leg in node.get("orderLegCollection") or []
-        ]
-        symbols = {(leg.get("instrument") or {}).get("symbol") for leg in order_legs}
-        if not symbols & legs or not order_ids(order).isdisjoint(own_order_ids):
-            continue
+        symbols, instructions, readable = _order_legs(order)
+        if readable and not symbols & legs:
+            continue  # provably not on the fly's legs
+        bot = not order_ids(order).isdisjoint(bot_order_ids)
+        what = (
+            "a bot order" if bot
+            else "an order on the fly's legs" if readable
+            else "an order with unreadable legs"
+        )
         if order_status_unknown(order):
-            raise BrokerStateUnknownError("an order on the fly's legs has no known status")
+            raise BrokerStateUnknownError(f"{what} has no known status")
         statuses = order_statuses(order)
         if statuses & ACTIVE_ORDER_STATUSES:
+            if bot or not readable:
+                raise BrokerStateUnknownError(f"{what} on the fly's legs is not final")
             reason = reason or "an operator order is working on the fly's legs"
             continue
-        closing = all(
-            str(leg.get("instruction", "")).endswith("_TO_CLOSE") for leg in order_legs
-        )
-        if not closing or not ("FILLED" in statuses or _has_filled_quantity(order)):
-            continue
+        if not ("FILLED" in statuses or _has_filled_quantity(order)):
+            continue  # final and never executed: it changed nothing
+        if bot and readable and all(i.endswith("_TO_OPEN") for i in instructions):
+            continue  # the bot's own entry
         executed = _latest_execution(order)
         if entry_time is None:
-            raise BrokerStateUnknownError("no entry time to tell this fly's closes from older")
+            raise BrokerStateUnknownError("no entry time to tell this fly's fills from older")
         if executed < entry_time:
-            continue
+            continue  # it changed an earlier fly on the same legs
+        if bot:
+            raise BrokerStateUnknownError(
+                f"{what} executed on the fly's legs after the entry and was never adopted"
+            )
+        if not readable or not all(i.endswith("_TO_CLOSE") for i in instructions):
+            raise BrokerStateUnknownError(
+                f"{what} executed after the entry but is not a readable close of it"
+            )
         reason = reason or "an operator closing order filled on the fly's legs"
         if order.get("status") == "FILLED" and symbols == legs:
             closes.append(order)
@@ -434,6 +470,8 @@ class OrderManager:
         self.intent_queries = intent_queries
         self._spread_observation: dict[str, Any] | None = None
         self._cancel_quote_tasks: set[asyncio.Task[None]] = set()
+        # Every order this process sent, so a later ladder never mistakes one for the operator's.
+        self._sent_order_ids: set[str] = set()
 
     def _candidate_snapshot(self, candidate: ButterflyCandidate) -> dict[str, object]:
         return {
@@ -735,11 +773,27 @@ class OrderManager:
         except Exception as e:
             log.error("intent_mark_unknown_failed", intent_id=intent_id, error=str(e))
 
+    async def bot_order_ids(self) -> set[str]:
+        """Every broker order id this bot sent today: this process's and each durable intent's.
+
+        Raises BrokerStateUnknownError when the intents cannot be read: without them an
+        earlier process's order would look like the operator's.
+        """
+        ids = set(self._sent_order_ids)
+        if self.intent_queries is not None:
+            try:
+                intents = await self.intent_queries.intents_for_day(
+                    self.underlying, session_date()
+                )
+            except Exception as e:
+                raise BrokerStateUnknownError(f"bot order intents are unreadable: {e}") from e
+            ids |= {str(i["broker_order_id"]) for i in intents if i.get("broker_order_id")}
+        return ids
+
     async def _operator_exit_conflict(
         self,
         candidate: ButterflyCandidate,
         quantity: int,
-        own_order_ids: set[str],
         entry_time: dt.datetime | None,
     ) -> str | None:
         """Why the operator owns the exit, or None when a bot exit order is safe.
@@ -758,7 +812,8 @@ class OrderManager:
             await self.schwab.get_account_snapshot(), self.underlying
         )
         reason, _ = operator_exit_evidence(
-            await self.schwab.get_todays_orders(), set(expected), entry_time, own_order_ids
+            await self.schwab.get_todays_orders(), set(expected), entry_time,
+            await self.bot_order_ids(),
         )
         if reason is not None:
             return reason
@@ -960,6 +1015,7 @@ class OrderManager:
 
         try:
             order_id = await self.schwab.place_order(order_spec)
+            self._sent_order_ids.add(str(order_id))
             if intent_id is not None and self.intent_queries is not None:
                 await self.intent_queries.mark_broker_order_id(intent_id, order_id)
             await self._record_execution_quote(candidate, intent_id, "broker_acknowledged")
@@ -1060,7 +1116,6 @@ class OrderManager:
         recent_mids: deque[float] = deque(maxlen=EXIT_BID_ANCHOR_WINDOW)
         submissions = 0  # counts across ladder cycles; the pricing rule decides restarts
         step_trace: list[dict[str, float | int | bool | str | None]] = []
-        own_order_ids: set[str] = set()
 
         while True:
             if now_utc() >= deadline:
@@ -1108,9 +1163,7 @@ class OrderManager:
 
                 # Never race a close the operator started in Schwab, or resubmit
                 # after the operator closed the fly.
-                conflict = await self._operator_exit_conflict(
-                    candidate, quantity, own_order_ids, entry_time
-                )
+                conflict = await self._operator_exit_conflict(candidate, quantity, entry_time)
                 if conflict is not None:
                     log.warning("exit_handed_to_operator", step=i, reason=conflict)
                     raise OperatorExitTakeoverError(conflict)
@@ -1150,7 +1203,7 @@ class OrderManager:
 
                 try:
                     order_id = await self.schwab.place_order(order_spec)
-                    own_order_ids.add(str(order_id))
+                    self._sent_order_ids.add(str(order_id))
                     if intent_id is not None and self.intent_queries is not None:
                         await self.intent_queries.mark_broker_order_id(intent_id, order_id)
                     await self._record_execution_quote(candidate, intent_id, "broker_acknowledged")

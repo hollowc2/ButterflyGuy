@@ -756,23 +756,27 @@ async def test_exit_ladder_sends_nothing_on_an_unknown_account():
 
 
 @pytest.mark.asyncio
-async def test_exit_ladder_ignores_its_own_unsettled_order():
+async def test_exit_ladder_never_resubmits_beside_its_own_order_still_listed_working():
+    """Review 2026-12-15 Phase 1C (01D): this test used to expect a second exit order here.
+
+    Order history still lists the bot's first exit as WORKING. That is neither the
+    operator's (no takeover) nor proof the order is gone (no second order): the ladder
+    stops with BrokerStateUnknownError, and the monitor retries once Schwab agrees.
+    """
+    from butterfly_guy.data.schwab_client import BrokerStateUnknownError
     from butterfly_guy.execution.order_manager import LiveSpread
 
     om, schwab = make_order_manager(make_settings())
     schwab.get_account_snapshot.return_value = HELD
-    schwab.get_todays_orders.return_value = [manual_close_order("WORKING", "ORD1")]
     spread = LiveSpread(bid=0.4, mark=0.5, ask=0.6)
     waits = AsyncMock(side_effect=[False, False])
     with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=spread)), \
          patch.object(om, "_wait_for_fill", new=waits), \
          patch.object(om, "_check_post_cancel_fill", new=AsyncMock(return_value=None)):
-        schwab.get_todays_orders.side_effect = [[], [manual_close_order("WORKING", "ORD1")],
-                                                [manual_close_order("WORKING", "TOS9")]]
-        from butterfly_guy.execution.order_manager import OperatorExitTakeoverError
-        with pytest.raises(OperatorExitTakeoverError):
-            await om.execute_exit(symbol_candidate(), 0.5)
-    assert schwab.place_order.await_count == 2
+        schwab.get_todays_orders.side_effect = [[], [manual_close_order("WORKING", "ORD1")]]
+        with pytest.raises(BrokerStateUnknownError, match="bot order"):
+            await om.execute_exit(symbol_candidate(), 0.5, entry_time=ENTRY_TIME)
+    assert schwab.place_order.await_count == 1
 
 
 @pytest.mark.asyncio

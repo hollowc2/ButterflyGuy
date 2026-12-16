@@ -1473,9 +1473,9 @@ class PositionService:
     ) -> tuple[BrokerFill | None, str | None, bool]:
         """Return (closing fill, problem, operator active) for the fly in Schwab.
 
-        Called only between bot exit attempts, so the operator evidence that
-        OrderManager's exit check also uses decides ownership: a working order on the
-        legs, or a closing fill on them after the entry. Changed positions alone are not
+        Called between bot exit attempts; the operator evidence that OrderManager's exit
+        check also uses decides ownership, and the bot's own orders (this process's and
+        every durable intent's) are never that evidence. Changed positions alone are not
         operator evidence: Schwab can show a new fill's legs late, and an incomplete read
         proves nothing, so either is only a problem.
         """
@@ -1490,7 +1490,8 @@ class PositionService:
             snapshot = await self.schwab.get_account_snapshot()
             positions = broker_option_positions(snapshot, self.config.strategy.underlying)
             reason, closes = operator_exit_evidence(
-                await self.schwab.get_todays_orders(), set(expected), trade.entry_time, set()
+                await self.schwab.get_todays_orders(), set(expected), trade.entry_time,
+                set(await self.order_manager.bot_order_ids()),
             )
         except BrokerStateUnknownError as e:
             return None, f"broker state unknown: {e}", False
