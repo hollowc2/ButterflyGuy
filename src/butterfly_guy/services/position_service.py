@@ -125,7 +125,7 @@ def _row_holds_exit(
     if isinstance(metadata, str):
         metadata = json.loads(metadata)
     return (
-        bool(order_id)  # no identity can never prove this execution saved the row
+        bool(order_id.strip())  # no identity can never prove this execution saved it
         and row.get("status") == "CLOSED"
         and isinstance(metadata, dict)
         and metadata.get("exit_order_id") == order_id

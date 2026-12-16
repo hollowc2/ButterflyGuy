@@ -353,6 +353,59 @@ async def test_operator_close_with_a_blank_order_id_is_not_adopted():
     set_readiness(None)
 
 
+def test_blank_execution_identity_never_matches_a_saved_row():
+    from butterfly_guy.services.position_service import _row_holds_exit
+
+    row = {
+        "status": "CLOSED", "exit_price": 0.5, "exit_reason": "r",
+        "exit_time": START, "metadata": {"exit_order_id": "   "},
+    }
+    assert _row_holds_exit(row, "   ", "r", START, 0.5) is False
+
+
+# --- 07D: startup repair refuses a contradictory or missing execution identity ------
+
+
+def _exit_intent(broker_order_id, payload_order_id="ORD7"):
+    payload = manual_close_order("FILLED", payload_order_id)
+    if payload_order_id is None:
+        del payload["orderId"]
+    return {
+        "id": 9, "quantity": 1, "broker_order_id": broker_order_id,
+        "raw_broker_payload": payload,
+        "candidate_snapshot": {"exit_reason": "trailing_drawdown"},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "intent",
+    [_exit_intent(None), _exit_intent("  "), _exit_intent("DIFFERENT")],
+    ids=["missing", "blank", "contradictory"],
+)
+async def test_startup_exit_repair_refuses_an_unusable_identity(intent):
+    from butterfly_guy.scripts.run_live import _repair_filled_exit_intent
+
+    trade_queries = MagicMock(close_trade=AsyncMock(return_value=True))
+    open_trade = {"id": 500, "entry_price": 0.30, "peak_value": 0.60}
+
+    with pytest.raises(RuntimeError, match="order id"):
+        await _repair_filled_exit_intent(intent, open_trade, trade_queries)
+    trade_queries.close_trade.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload_id", ["ORD7", None], ids=["matching", "payload-without-id"])
+async def test_startup_exit_repair_keeps_a_consistent_identity(payload_id):
+    from butterfly_guy.scripts.run_live import _repair_filled_exit_intent
+
+    trade_queries = MagicMock(close_trade=AsyncMock(return_value=True))
+    await _repair_filled_exit_intent(
+        _exit_intent("ORD7", payload_id), {"id": 500, "entry_price": 0.30}, trade_queries
+    )
+    assert trade_queries.close_trade.await_args.kwargs["metadata"]["exit_order_id"] == "ORD7"
+
+
 def test_fixture_trade_is_a_long_fly():
     trade = _trade()
     assert isinstance(trade, TradeRecord) and trade.quantity == 1

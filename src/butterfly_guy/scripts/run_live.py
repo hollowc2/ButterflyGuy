@@ -351,6 +351,15 @@ async def _repair_filled_exit_intent(
     fill = _explicit_fill_details(payload, quantity)
     if fill is None:
         raise RuntimeError("filled exit intent missing explicit fill price/time")
+    # The saved close names its execution; refuse one that has none or contradicts itself.
+    order_id = str(intent.get("broker_order_id") or "").strip()
+    if not order_id:
+        raise RuntimeError("filled exit intent has no broker order id; reconcile by hand")
+    if fill.order_id and fill.order_id != order_id:
+        raise RuntimeError(
+            f"filled exit intent's broker order id {order_id} does not match its fill's "
+            f"order id {fill.order_id}; reconcile by hand"
+        )
     fill_price, fill_time = fill.net_fill_price, fill.execution_time
     entry_price = float(open_trade["entry_price"])
     pnl = fill_price - entry_price
@@ -365,7 +374,7 @@ async def _repair_filled_exit_intent(
         metadata={
             "broker_reconciled_exit_intent_id": intent["id"],
             "broker_fill_evidence": fill.evidence,
-            "exit_order_id": str(intent.get("broker_order_id") or ""),
+            "exit_order_id": order_id,
         },
     )
     if not closed:
