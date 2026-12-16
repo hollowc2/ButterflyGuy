@@ -1517,6 +1517,8 @@ class PositionService:
             )
         except BrokerStateUnknownError as e:
             return None, f"broker state unknown: {e}", False
+        except Exception as e:  # a failed read proves nothing either; keep monitoring
+            return None, f"broker state unknown: broker read failed: {e}", False
         operator_active = reason is not None
         held = {symbol: positions.get(symbol, 0) for symbol in expected}
         if held == expected:
@@ -1711,11 +1713,12 @@ class PositionService:
     async def _alert_exit_stalled(self, trade: TradeRecord, problem: str) -> None:
         set_readiness("exit_blocked")
         log.error("exit_stalled", trade_id=trade.trade_id, problem=problem)
+        # Only what is known: the stall exists because order state cannot be established.
         text = (
-            f"WARNING: trade {trade.trade_id}: the bot's exit is blocked "
-            f"(broker state unknown for {EXIT_STALL_ALERT_SECONDS:g}s+: {problem}). No exit "
-            "order is working; the bot keeps the exit and resumes its walk once Schwab "
-            "agrees. Check Schwab."
+            f"WARNING: trade {trade.trade_id} exit blocked. Broker order state remains "
+            f"uncertain ({EXIT_STALL_ALERT_SECONDS:g}s+: {problem}). The bot has paused new "
+            "exit submissions and retains exit responsibility. Verify current positions and "
+            "working orders in Schwab before intervening."
         )
         if self.notifier:
             await self._best_effort("exit_stalled_notify", self.notifier.notify_text(text))

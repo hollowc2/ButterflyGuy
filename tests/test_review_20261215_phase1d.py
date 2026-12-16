@@ -212,7 +212,7 @@ async def test_history_that_never_agrees_escalates_and_times_out_without_a_secon
 
     assert sim.limits == [0.50]  # nothing beside the order history still lists
     assert _handoffs(service) == []
-    blocked = [c.args[0] for c in telegram.await_args_list if "exit is blocked" in c.args[0]]
+    blocked = [c.args[0] for c in telegram.await_args_list if "exit blocked" in c.args[0]]
     assert len(blocked) == 1  # escalated once, not every poll
     assert "exit_blocked" in (readiness_snapshot()[1] or "")
     service.trade_queries.close_trade.assert_not_awaited()

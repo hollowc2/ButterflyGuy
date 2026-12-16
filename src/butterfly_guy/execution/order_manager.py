@@ -862,12 +862,18 @@ class OrderManager:
         }
         if len(expected) != 3 or not all(expected):
             return None  # No leg symbols to compare; keep the pre-existing behavior.
-        positions = broker_option_positions(
-            await self.schwab.get_account_snapshot(), self.underlying
-        )
+        try:
+            snapshot = await self.schwab.get_account_snapshot()
+            orders = await self.schwab.get_todays_orders()
+        except BrokerStateUnknownError:
+            raise
+        except Exception as e:
+            # Read-only, before any order: a failed read is unknown state like a stale one
+            # (no order, no handoff, the exit resumes), never a reason to start over.
+            raise BrokerStateUnknownError(f"broker read failed: {e}") from e
+        positions = broker_option_positions(snapshot, self.underlying)
         reason, _ = operator_exit_evidence(
-            await self.schwab.get_todays_orders(), set(expected), entry_time,
-            await self.bot_order_ids(),
+            orders, set(expected), entry_time, await self.bot_order_ids(),
         )
         if reason is not None:
             return reason
@@ -1258,6 +1264,10 @@ class OrderManager:
                 if conflict is not None:
                     log.warning("exit_handed_to_operator", step=i, reason=conflict)
                     raise OperatorExitTakeoverError(conflict)
+                # The reads can be slow: no new order once the exit's deadline has passed.
+                if now_utc() >= deadline:
+                    log.warning("exit_timeout", step=i)
+                    return None
 
                 if spread is not None:
                     recent_bids.append(spread.bid)
