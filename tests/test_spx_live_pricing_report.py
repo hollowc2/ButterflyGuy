@@ -266,3 +266,10 @@ def test_malformed_historical_signal_record_requires_review():
     row = REPORT["exit_row"](trade)
     assert "missing or invalid original signal timestamp" in row["evidence_issues"]
     assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+@pytest.mark.parametrize("rule", ["bid_ladder", "mid_capped_ladder"])
+def test_explicit_non_pilot_rule_is_excluded_even_after_pilot_start(rule):
+    trade = _exit_trade(90)
+    trade["metadata"]["exit_ladder_steps"][0]["rule"] = rule
+    assert REPORT["exit_row"](trade) is None

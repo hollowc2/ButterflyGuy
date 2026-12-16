@@ -1400,3 +1400,7 @@ the draft recovery change. The report raised instead of giving a verdict and the
 monitor raised after its simulated broker fill, before recording it. Both tests
 failed against the first Phase 2A implementation. Startup now hydrates only valid
 metadata objects and the report treats a malformed record as missing timing.
+
+Explicit `bid_ladder` and `mid_capped_ladder` records remain outside the mid-walk
+cohort. A targeted test reproduced the draft classifying the latter as incomplete
+mid-walk evidence. Both historical alternatives now retain the prior exclusion.

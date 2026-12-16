@@ -101,7 +101,9 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
     rules = {step["rule"] for step in steps if step.get("rule")}
     if pending.get("pricing_rule"):
         rules.add(pending["pricing_rule"])
-    if rules == {"bid_ladder"} or (not rules and trade["trade_date"] < MID_WALK_EXITS_FROM):
+    if rules in ({"bid_ladder"}, {"mid_capped_ladder"}) or (
+        not rules and trade["trade_date"] < MID_WALK_EXITS_FROM
+    ):
         return None
     if len(rules) > 1 or (rules and rules != {"mid_walk"}):
         issues.append("inconsistent exit pricing rule")
