@@ -1394,3 +1394,9 @@ suppressed-signal timestamp copied into the close row masked an earlier durable
 decision event after restart. The reproduction reported 5 seconds for a 90-second
 interval. The report now takes the earlier timestamp and still requires operator
 review for an exit without an applicable bot walk.
+
+A synthetic non-object `pending_exit` exposed a follow-up compatibility defect in
+the draft recovery change. The report raised instead of giving a verdict and the
+monitor raised after its simulated broker fill, before recording it. Both tests
+failed against the first Phase 2A implementation. Startup now hydrates only valid
+metadata objects and the report treats a malformed record as missing timing.

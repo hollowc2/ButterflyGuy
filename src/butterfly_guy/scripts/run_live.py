@@ -271,6 +271,7 @@ def _json_dict(value: Any) -> dict[str, Any]:
 def _recovered_trade_record(row: dict[str, Any]) -> TradeRecord:
     """Restore the OPEN trade, its original exit signal and operator ownership."""
     metadata = _json_dict(row.get("metadata"))
+    pending_exit = metadata.get("pending_exit")
     return TradeRecord(
         trade_id=row["id"],
         trade_date=row["trade_date"],
@@ -287,7 +288,7 @@ def _recovered_trade_record(row: dict[str, Any]) -> TradeRecord:
         quantity=row.get("quantity") or 1,
         status=row.get("status") or "OPEN",
         operator_exit=bool(metadata.get("operator_exit")),
-        pending_exit=metadata.get("pending_exit"),
+        pending_exit=pending_exit if isinstance(pending_exit, dict) else None,
     )
 
 

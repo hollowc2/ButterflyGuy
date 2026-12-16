@@ -258,3 +258,11 @@ def test_restarted_operator_monitor_cannot_understate_suppressed_signal_timing()
 
     assert row["signal_to_resolution_s"] == 90
     assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+def test_malformed_historical_signal_record_requires_review():
+    trade = _exit_trade(5)
+    trade["metadata"]["pending_exit"] = "malformed legacy metadata"
+    row = REPORT["exit_row"](trade)
+    assert "missing or invalid original signal timestamp" in row["evidence_issues"]
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")

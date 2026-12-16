@@ -57,3 +57,18 @@ async def test_restarted_monitor_uses_persisted_signal_before_broker_fill():
 
     assert service.schwab.place_order.await_count == 1
     assert _pending_writes(service)[0]["signal_time"] == START.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_invalid_legacy_pending_metadata_cannot_interrupt_booking_a_broker_fill():
+    service = real_exit_service(_reads(HELD), _reads([]))
+    original = _trade()
+    recovered = _recovered_trade_record({
+        **vars(original), "id": original.trade_id,
+        "metadata": {"pending_exit": "malformed legacy metadata"},
+    })
+
+    await _run(service, trade=recovered)
+
+    service.schwab.place_order.assert_awaited_once()
+    service.trade_queries.close_trade.assert_awaited_once()

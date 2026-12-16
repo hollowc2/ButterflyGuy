@@ -92,8 +92,10 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
     """Assess a pilot exit using the initial decision and its final broker outcome."""
     meta = _meta(trade)
     steps = meta.get("exit_ladder_steps") or []
-    pending = meta.get("pending_exit") or {}
-    suppressed = meta.get("suppressed_exit_signal") or {}
+    pending_record = meta.get("pending_exit")
+    suppressed_record = meta.get("suppressed_exit_signal")
+    pending = pending_record if isinstance(pending_record, dict) else {}
+    suppressed = suppressed_record if isinstance(suppressed_record, dict) else {}
     reason = trade["exit_reason"]
     issues = []
     rules = {step["rule"] for step in steps if step.get("rule")}
@@ -106,8 +108,9 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
     event_data = [(event, _object(event["data"])) for event in events]
     bot_events = [(event, data) for event, data in event_data
                   if event["event_type"] != "manual_exit_signal_suppressed"]
-    bot_signal = bool(pending or steps or intents or bot_events)
-    if not (bot_signal or suppressed or events) and reason in {"cash_settled", "manual_close"}:
+    bot_signal = bool(pending_record is not None or steps or intents or bot_events)
+    suppressed_signal = suppressed_record is not None or bool(events and not bot_events)
+    if not (bot_signal or suppressed_signal) and reason in {"cash_settled", "manual_close"}:
         return None
 
     # A legacy decision event or intent creation happened after the decision. It
@@ -126,7 +129,7 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
         issues.append("missing or invalid original signal timestamp")
     elif earlier_bound is not None and earlier_bound < signal:
         issues.append("execution evidence predates recorded signal")
-    if not bot_signal and (suppressed or events):
+    if not bot_signal and suppressed_signal:
         issues.append("no bot execution after operator handoff")
         suppressed_times = [
             _timestamp(record.get("signal_time"))
