@@ -14,13 +14,13 @@ an input, not an authority.
 
 | ID | Review priority | Our severity | Classification | Phase | Status |
 |---|---|---|---|---|---|
-| 01 | Critical | High | Confirmed (one claim overstated) | 1–1D | **Fixed in 1D** (1–1C incomplete); 01F needs owner evidence |
-| 02 | Critical | High (conditional) | Confirmed | 1–1D | **Fixed in 1D** (1–1C incomplete) |
+| 01 | Critical | High | Confirmed (one claim overstated) | 1–1E | **Fixed in 1E** (1–1D incomplete); 01F needs owner evidence |
+| 02 | Critical | High (conditional) | Confirmed | 1–1D | **Fixed in 1D**; Codex PASS |
 | 03 | High | High (research) | Confirmed | 4 | Open (research-governance decision) |
 | 04 | High | High (research) | Confirmed | 5 | Open |
 | 05 | High | High | Confirmed | 2 | Open |
 | 06 | High | High | Confirmed | 2 | Open |
-| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1D | **Fixed in 1D** (1–1C incomplete); real-DB tests not yet run |
+| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1E | **Fixed in 1E** (1–1D incomplete); real-DB tests not yet run |
 | 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Deferred to owner** |
 | 09 | High | Medium | Confirmed mechanism, magnitude unmeasured | 3 | Open |
 | 10 | High | Medium | Partially confirmed | 2 | Open |
@@ -1156,3 +1156,109 @@ I checked each new claim against the code first. All reproduced.
 - `ruff check .`: clean.
 - **Not run:** PostgreSQL integration tests, `shellcheck` (not installed; `bash -n`
   passed), `graphify update .`, and anything against Schwab, Helios, Docker or a database.
+
+
+## Phase 1E: corrections after Codex's review of Phase 1D (2026-12-16, local only)
+
+Codex reviewed `5ebd299`. Its verdicts:
+
+| Finding | Verdict |
+|---|---|
+| 02 | PASS, accepted as complete: "leave these scripts alone" |
+| 15, 16 | PASS |
+| 01, 07 | PARTIAL |
+| 08 | Deferred |
+
+Every Phase 1D reproduction passes. Codex limited the remaining work to four code items and
+one verification:
+
+- 01K, 01L and 01M;
+- 07E;
+- a real PostgreSQL run.
+
+Everything else is out of scope. I checked each claim against the code; all reproduced.
+
+| Commit | Finding |
+|---|---|
+| `f453c1f` | 01: a failed broker read is unknown state; strict deadline |
+| `78dc0d1` | 07: a broker response naming another order is not its fill |
+
+### 01. Phase 1E
+
+- **01K, confirmed (merge blocker).**
+  - **Symptom:** in Codex's run, 15 orders went out at 0.50 and none reached the bid; no
+    stall alert fired and readiness stayed healthy. A persistent outage never escalated.
+  - **Root cause:** `SchwabClientWrapper._retry` raises `RuntimeError` once its attempts are
+    exhausted. The pre-submit checks in `_operator_exit_conflict` passed that straight
+    through. Only `BrokerStateUnknownError` kept the exit episode, so a failed read dropped
+    the episode, and the monitor logged a generic error.
+- **01L, confirmed.** The deadline was checked before the step and inside the settle wait,
+  but not after a slow successful read. A read that finished at 302 s let a 0.45 order go
+  out against a 300 s budget.
+- **01M, confirmed.** The stall alert claimed "No exit order is working". That is exactly
+  what is uncertain when it fires, and it could prompt a duplicate manual close.
+- **Correction (`execution/order_manager.py`, `services/position_service.py`):**
+  - **01K:** a failed account or order-history read in `_operator_exit_conflict` (read-only,
+    before any order) becomes `BrokerStateUnknownError`. The bounded settle wait, the kept
+    episode and the stall escalation now apply to it too.
+    - Only those two reads are wrapped. Post-submit ambiguity keeps `AmbiguousOrderError`.
+    - The monitor's broker check reports a failed read as a "broker state unknown" problem
+      instead of losing the poll.
+  - **01L:** the deadline is checked again after the reads, before pricing, intent or order.
+    Past it, the exit fails (`None`): the existing path, where a later signal may start a
+    new exit.
+  - **01M:** Codex's wording. Order state is uncertain, new submissions are paused, the bot
+    keeps the exit, and the operator should verify positions and working orders before
+    intervening.
+- **Regression tests (`tests/test_review_20261215_phase1e.py`, on the Phase 1D simulator):**
+  - An exhausted order-history read, or account read, after each cancel: still 0.50, 0.45,
+    0.40, 0.30, filled, no alert, ready.
+  - A persistent history outage: one order, one stall alert, readiness `exit_blocked`.
+  - Failed pre-submit reads raise `BrokerStateUnknownError`.
+  - The monitor check survives a failed read, and the exit still runs that poll.
+  - A read ending at 302 s admits no order and the exit fails by its deadline.
+  - The alert wording.
+- **Red evidence:** against `5ebd299`, all 7 tests for this finding failed.
+- **Status:** Fixed, pending Codex re-review.
+
+### 07. Phase 1E
+
+- **07E, confirmed.**
+  - **Symptom:** a FILLED response naming `DIFFERENT` for requested `ORD1` was booked as
+    `ORD1`'s exit at +$20.
+  - **Root cause:** `parse_broker_fill` used `order_id or order.get("orderId")`, so a
+    requested id silently overrode a contradicting response. Startup repair already
+    refused this.
+- **Correction:** `_check_response_order_id` normalizes both ids and raises
+  `BrokerFillError` when the response explicitly names a different order.
+  - It runs in `parse_broker_fill`, `_wait_for_fill` and `_check_post_cancel_fill`, before
+    the response updates the intent's broker status.
+  - An omitted or blank response id keeps the requested one.
+  - `BrokerFillError` is the existing post-submit halt.
+- **Test fixture revised deliberately:** the sanitized 11-19 payload's
+  `"orderId": "REDACTED"` placeholder is mapped to the polled order id (ORD1) when loaded.
+  Schwab's real read named that order. The 28 tests that use it failed only on the
+  placeholder, and their status semantics are unchanged.
+- **Regression tests:**
+  - A different id is rejected (padded ids included).
+  - An omitted, blank or padded matching id is accepted.
+  - A contradicting response is rejected before any intent update, on both the fill-poll
+    and post-cancel paths.
+  - End to end: a bot exit whose fill names another order halts with no close and no P&L.
+- **Red evidence:** against `5ebd299`, 4 of these tests failed. The 3 accepted-id cases
+  are guards and pass on both versions.
+- **Still outstanding:** the real PostgreSQL run (07A/07C). Codex recommends that the owner
+  authorize a disposable, isolated local PostgreSQL/TimescaleDB with synthetic data only,
+  and no Helios, production databases, credentials, trading containers or broker. It has
+  not granted that itself, and neither has the owner, so it was not run.
+- **Status:** Fixed in code, pending the PostgreSQL run and Codex re-review.
+
+### Phase 1E verification
+
+- Run in a clean worktree at `5ebd299`, with only this phase's files copied in; the other
+  session's uncommitted edits were excluded.
+- `pytest`: **2588 passed, 78 skipped**, 3 pre-existing warnings (Phase 1D: 2574 / 78).
+  The 14 new passing tests are all in `test_review_20261215_phase1e.py`.
+- `ruff check .`: clean.
+- **Not run:** the PostgreSQL integration tests, and anything against Schwab, Helios,
+  Docker or a database.
