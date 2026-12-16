@@ -34,7 +34,10 @@ def test_deploy_gate_checks_replacement_independently(replacement_status):
     client.close.assert_awaited_once()
 
 
-@pytest.mark.parametrize("snapshot", [{}, {"securitiesAccount": {}}])
+@pytest.mark.parametrize(
+    "snapshot",
+    [{}, {"securitiesAccount": {}}, {"securitiesAccount": {"currentBalances": {}}}],
+)
 def test_deploy_gate_refuses_an_incomplete_account_snapshot(snapshot):
     """Review 2026-12-15 finding 01: an unreadable account is not a flat one."""
     from butterfly_guy.data.schwab_client import BrokerStateUnknownError

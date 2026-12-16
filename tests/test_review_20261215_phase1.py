@@ -178,7 +178,7 @@ async def test_exit_conflict_check_never_reads_an_unknown_account_as_an_operator
     )
 
     with pytest.raises(BrokerStateUnknownError):
-        await om._operator_exit_conflict(candidate, 1, set())
+        await om._operator_exit_conflict(candidate, 1, set(), None)
 
 
 @pytest.mark.asyncio

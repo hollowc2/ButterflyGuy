@@ -55,6 +55,9 @@ EXIT_QUOTE_WAIT_SECONDS = 20.0
 EXIT_QUOTE_RETRY_SECONDS = 1.0
 # An order edited in Schwab ends as REPLACED; its replacement is a new (operator) order.
 POST_CANCEL_SETTLED_STATUSES = TERMINAL_ORDER_STATUSES | {"REPLACED"}
+ACTIVE_ORDER_STATUSES = WORKING_ORDER_STATUSES | PARTIAL_FILL_STATUSES | CANCEL_PENDING_STATUSES
+# The statuses startup reconciliation maps; any other, or none, may still be working.
+KNOWN_ORDER_STATUSES = ACTIVE_ORDER_STATUSES | POST_CANCEL_SETTLED_STATUSES
 
 
 def walk_orders(order: dict) -> Iterator[dict]:
@@ -96,6 +99,69 @@ def _has_filled_quantity(order: dict) -> bool:
     return False
 
 
+def order_status_unknown(order: dict) -> bool:
+    """True if any node lacks a status or has one reconciliation does not map."""
+    return _has_missing_status(order) or bool(order_statuses(order) - KNOWN_ORDER_STATUSES)
+
+
+def _latest_execution(order: dict) -> dt.datetime:
+    times = [
+        execution.get("time")
+        for node in walk_orders(order)
+        for activity in node.get("orderActivityCollection") or []
+        for execution in activity.get("executionLegs") or []
+    ]
+    try:
+        return max(_broker_time(time) for time in times)
+    except (BrokerFillError, ValueError) as exc:  # ValueError: no executions at all
+        raise BrokerStateUnknownError("a closing fill on the fly's legs has no time") from exc
+
+
+def operator_exit_evidence(
+    orders: list[dict],
+    legs: set[str],
+    entry_time: dt.datetime | None,
+    own_order_ids: set[str],
+) -> tuple[str | None, list[dict]]:
+    """Why the operator owns the fly's exit (or None), and its FILLED closing fly orders.
+
+    Evidence is an order on the legs that is not the bot's and is still working, or a
+    closing order on them that executed after this trade's entry (an earlier one closed
+    an earlier fly). Positions are never evidence. Raises BrokerStateUnknownError for an
+    order on the legs with a missing or unmapped status, or a closing fill whose
+    execution cannot be placed after the entry: that proves neither ownership nor safety.
+    """
+    reason: str | None = None
+    closes: list[dict] = []
+    for order in orders:
+        order_legs = [
+            leg for node in walk_orders(order) for leg in node.get("orderLegCollection") or []
+        ]
+        symbols = {(leg.get("instrument") or {}).get("symbol") for leg in order_legs}
+        if not symbols & legs or not order_ids(order).isdisjoint(own_order_ids):
+            continue
+        if order_status_unknown(order):
+            raise BrokerStateUnknownError("an order on the fly's legs has no known status")
+        statuses = order_statuses(order)
+        if statuses & ACTIVE_ORDER_STATUSES:
+            reason = reason or "an operator order is working on the fly's legs"
+            continue
+        closing = all(
+            str(leg.get("instruction", "")).endswith("_TO_CLOSE") for leg in order_legs
+        )
+        if not closing or not ("FILLED" in statuses or _has_filled_quantity(order)):
+            continue
+        executed = _latest_execution(order)
+        if entry_time is None:
+            raise BrokerStateUnknownError("no entry time to tell this fly's closes from older")
+        if executed < entry_time:
+            continue
+        reason = reason or "an operator closing order filled on the fly's legs"
+        if order.get("status") == "FILLED" and symbols == legs:
+            closes.append(order)
+    return reason, closes
+
+
 def matches_underlying(symbol: str, underlying: str) -> bool:
     normalized = symbol.upper().lstrip("$")
     return normalized.startswith(underlying.upper())
@@ -113,8 +179,10 @@ def broker_option_positions(
 ) -> dict[str, float]:
     """Net option quantity by symbol; raise BrokerStateUnknownError for an incomplete read.
 
-    Schwab leaves ``positions`` out of an account that holds none, so a missing list
-    means flat only on an otherwise complete account record (it has ``currentBalances``).
+    Schwab is assumed (not verified in this repository) to leave ``positions`` out of an
+    account that holds none, so a missing list means flat only on an account record that
+    carries what live reads of this endpoint are known to carry: its ``type`` and a
+    numeric ``currentBalances`` value (AccountMonitor alerts without ``equity``).
     An entry that could be one of our legs but cannot be read is unknown, never zero.
     """
     acct = (
@@ -126,7 +194,18 @@ def broker_option_positions(
         raise BrokerStateUnknownError("Schwab account snapshot has no account")
     raw_positions = acct.get("positions")
     if raw_positions is None:
-        if "positions" in acct or not isinstance(acct.get("currentBalances"), dict):
+        balances = acct.get("currentBalances")
+        if (
+            "positions" in acct
+            or not isinstance(acct.get("type"), str) or not acct["type"]
+            or not isinstance(balances, dict)
+            or not any(
+                isinstance(balances.get(key), (int, float))
+                and not isinstance(balances.get(key), bool)
+                and math.isfinite(balances[key])
+                for key in ("equity", "liquidationValue")
+            )
+        ):
             raise BrokerStateUnknownError("Schwab account snapshot has no positions")
         raw_positions = []
     if not isinstance(raw_positions, list):
@@ -657,9 +736,17 @@ class OrderManager:
             log.error("intent_mark_unknown_failed", intent_id=intent_id, error=str(e))
 
     async def _operator_exit_conflict(
-        self, candidate: ButterflyCandidate, quantity: int, own_order_ids: set[str]
+        self,
+        candidate: ButterflyCandidate,
+        quantity: int,
+        own_order_ids: set[str],
+        entry_time: dt.datetime | None,
     ) -> str | None:
-        """Why a bot exit would collide with the operator, or None when it is safe."""
+        """Why the operator owns the exit, or None when a bot exit order is safe.
+
+        Legs that differ from the fly with no operator order to explain them raise
+        BrokerStateUnknownError: no order now, but the bot keeps the exit.
+        """
         expected = {
             candidate.lower_symbol: quantity,
             candidate.center_symbol: -2 * quantity,
@@ -670,22 +757,16 @@ class OrderManager:
         positions = broker_option_positions(
             await self.schwab.get_account_snapshot(), self.underlying
         )
+        reason, _ = operator_exit_evidence(
+            await self.schwab.get_todays_orders(), set(expected), entry_time, own_order_ids
+        )
+        if reason is not None:
+            return reason
         held = {symbol: positions.get(symbol, 0) for symbol in expected}
         if held != expected:
-            return f"held legs no longer match the fly: {held}"
-        active = WORKING_ORDER_STATUSES | PARTIAL_FILL_STATUSES | CANCEL_PENDING_STATUSES
-        for order in await self.schwab.get_todays_orders():
-            symbols = {
-                (leg.get("instrument") or {}).get("symbol")
-                for node in walk_orders(order)
-                for leg in node.get("orderLegCollection") or []
-            }
-            if (
-                symbols & set(expected)
-                and order_statuses(order) & active
-                and order_ids(order).isdisjoint(own_order_ids)
-            ):
-                return "an operator order is working on the fly's legs"
+            raise BrokerStateUnknownError(
+                f"held legs {held} do not match the fly and no operator order explains it"
+            )
         return None
 
     async def _assert_broker_flat_before_entry(self) -> bool:
@@ -735,9 +816,10 @@ class OrderManager:
                 log.warning("open_order_intent_check_failed", error=str(e))
                 return True
 
+        # A partial fill, or a status that is missing or unmapped, may still be working.
         working = [
             o for o in todays_orders
-            if order_statuses(o) & (WORKING_ORDER_STATUSES | CANCEL_PENDING_STATUSES)
+            if (order_status_unknown(o) or order_statuses(o) & ACTIVE_ORDER_STATUSES)
             and order_ids(o).isdisjoint(known_order_ids)
         ]
         if not working:
@@ -941,9 +1023,13 @@ class OrderManager:
         quantity: int = 1,
         exit_reason: str | None = None,
         trade_id: int | None = None,
+        entry_time: dt.datetime | None = None,
     ) -> dict | None:
         """
         Execute exit at the signal mark in paper mode, or use the live price ladder.
+
+        *entry_time* (the trade's entry fill) tells the operator's closes of this fly
+        from closes of an earlier fly on the same legs.
         """
         step = self.settings.price_ladder_step
         max_steps = self.settings.price_ladder_steps
@@ -1022,7 +1108,9 @@ class OrderManager:
 
                 # Never race a close the operator started in Schwab, or resubmit
                 # after the operator closed the fly.
-                conflict = await self._operator_exit_conflict(candidate, quantity, own_order_ids)
+                conflict = await self._operator_exit_conflict(
+                    candidate, quantity, own_order_ids, entry_time
+                )
                 if conflict is not None:
                     log.warning("exit_handed_to_operator", step=i, reason=conflict)
                     raise OperatorExitTakeoverError(conflict)

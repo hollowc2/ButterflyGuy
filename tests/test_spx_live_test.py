@@ -377,6 +377,8 @@ HELD = {"securitiesAccount": {"positions": [
     {"instrument": {"assetType": "OPTION", "symbol": UPPER}, "longQuantity": 1},
 ]}}
 FLAT = {"securitiesAccount": {"positions": []}}
+# Trade 500's entry fill; manual_close_order's executions (15:00Z) come after it.
+ENTRY_TIME = dt.datetime(2026, 10, 30, 14, 0, tzinfo=dt.timezone.utc)
 
 
 def manual_close_order(status="FILLED", order_id="TOS1"):
@@ -416,7 +418,7 @@ def live_service(snapshots, orders, execute_exit=None):
     return service
 
 
-async def run_live_monitor(service, polls=12, trade=None):
+async def run_live_monitor(service, polls=12, trade=None, candidate=None):
     import asyncio
 
     from butterfly_guy.data.schemas import TradeRecord
@@ -424,6 +426,7 @@ async def run_live_monitor(service, polls=12, trade=None):
 
     trade = trade or TradeRecord(
         trade_id=500, trade_date=EXPIRATION, direction="PUT", entry_price=0.30,
+        entry_time=ENTRY_TIME,
         lower_symbol=LOWER, center_symbol=CENTER, upper_symbol=UPPER,
     )
     sleeps = AsyncMock(side_effect=[None] * polls + [asyncio.CancelledError])
@@ -438,7 +441,7 @@ async def run_live_monitor(service, polls=12, trade=None):
         new=AsyncMock(return_value=True),
     ) as telegram:
         try:
-            await service.monitor_loop(trade, _candidate())
+            await service.monitor_loop(trade, candidate or _candidate())
         except asyncio.CancelledError:
             pass
     return telegram
@@ -564,7 +567,7 @@ def _restarted_trade(metadata):
     return _recovered_trade_record({
         "id": 500, "trade_date": EXPIRATION, "direction": "PUT", "wing_width": 20,
         "center_strike": 0.0, "lower_strike": 0.0, "upper_strike": 0.0,
-        "entry_price": 0.30, "entry_time": None, "lower_symbol": LOWER,
+        "entry_price": 0.30, "entry_time": ENTRY_TIME, "lower_symbol": LOWER,
         "center_symbol": CENTER, "upper_symbol": UPPER, "quantity": 1, "status": "OPEN",
         "metadata": json.dumps(metadata),
     })
@@ -707,19 +710,27 @@ def symbol_candidate():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "snapshot,orders",
-    [(HELD, [manual_close_order("WORKING")]), (FLAT, [manual_close_order()]), (FLAT, [])],
+    "snapshot,orders,outcome",
+    [
+        (HELD, [manual_close_order("WORKING")], "takeover"),
+        (FLAT, [manual_close_order()], "takeover"),
+        # Review 2026-12-15 Phase 1B: flat legs with no operator order are not a takeover
+        # (Schwab can show legs late); the ladder sends nothing and keeps the exit.
+        (FLAT, [], "unknown"),
+    ],
 )
-async def test_exit_ladder_never_submits_against_an_operator_close(snapshot, orders):
+async def test_exit_ladder_never_submits_against_an_operator_close(snapshot, orders, outcome):
+    from butterfly_guy.data.schwab_client import BrokerStateUnknownError
     from butterfly_guy.execution.order_manager import LiveSpread, OperatorExitTakeoverError
 
     om, schwab = make_order_manager(make_settings())
     schwab.get_account_snapshot.return_value = snapshot
     schwab.get_todays_orders.return_value = orders
     spread = LiveSpread(bid=0.4, mark=0.5, ask=0.6)
+    error = OperatorExitTakeoverError if outcome == "takeover" else BrokerStateUnknownError
     with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=spread)):
-        with pytest.raises(OperatorExitTakeoverError):
-            await om.execute_exit(symbol_candidate(), 0.5)
+        with pytest.raises(error):
+            await om.execute_exit(symbol_candidate(), 0.5, entry_time=ENTRY_TIME)
     schwab.place_order.assert_not_called()
 
 

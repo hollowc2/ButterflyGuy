@@ -55,9 +55,6 @@ from butterfly_guy.db.queries import (
     TradeQueries,
 )
 from butterfly_guy.execution.order_manager import (
-    CANCEL_PENDING_STATUSES,
-    PARTIAL_FILL_STATUSES,
-    WORKING_ORDER_STATUSES,
     AmbiguousOrderError,
     BrokerFill,
     BrokerFillError,
@@ -67,9 +64,8 @@ from butterfly_guy.execution.order_manager import (
     PartialFillError,
     TerminalOrderError,
     broker_option_positions,
-    order_statuses,
+    operator_exit_evidence,
     parse_broker_fill,
-    walk_orders,
 )
 from butterfly_guy.gateway_client.shadow import ShadowComparingMarketDataProvider
 from butterfly_guy.notify import send_async as notify_telegram
@@ -107,9 +103,6 @@ OPERATOR_EXIT_ALERT_REPEAT_SECONDS = 300.0
 # Saving a broker-filled exit: attempts of the guarded close, and the pause between them.
 EXIT_PERSIST_ATTEMPTS = 3
 EXIT_PERSIST_RETRY_SECONDS = 2.0
-ACTIVE_ORDER_STATUSES = (
-    WORKING_ORDER_STATUSES | PARTIAL_FILL_STATUSES | CANCEL_PENDING_STATUSES
-)
 
 
 class SettlementEvidenceError(RuntimeError):
@@ -816,7 +809,19 @@ class PositionService:
                             trade.quantity,
                             exit_reason=signal.reason,
                             trade_id=trade.trade_id,
+                            entry_time=trade.entry_time,
                         )
+                    except BrokerStateUnknownError as unknown:
+                        # No order was sent, and none is safe until Schwab agrees with the
+                        # fly again; the bot keeps the exit. The broker check above alerts
+                        # if it persists, and the next signal retries.
+                        await pending_exit_task
+                        log.warning(
+                            "exit_blocked_broker_state_unknown",
+                            trade_id=trade.trade_id, error=str(unknown),
+                        )
+                        await asyncio.sleep(poll_interval)
+                        continue
                     except OperatorExitTakeoverError as takeover:
                         await pending_exit_task
                         operator_exit = True
@@ -913,6 +918,7 @@ class PositionService:
                         # A broker fill is irreversible: never submit another exit,
                         # even if local persistence or secondary work fails.
                         exited = True
+                        clear_readiness("manual_close_unresolved")
                         await self._close_filled_trade(
                             trade,
                             exit_price,
@@ -1444,10 +1450,11 @@ class PositionService:
     ) -> tuple[BrokerFill | None, str | None, bool]:
         """Return (closing fill, problem, operator active) for the fly in Schwab.
 
-        Called only between bot exit attempts, so any working order on the legs
-        is the operator's, and so is any filled closing order on them. Changed
-        positions alone are not operator evidence: Schwab can show a new fill's legs
-        late, and an incomplete read proves nothing, so either is only a problem.
+        Called only between bot exit attempts, so the operator evidence that
+        OrderManager's exit check also uses decides ownership: a working order on the
+        legs, or a closing fill on them after the entry. Changed positions alone are not
+        operator evidence: Schwab can show a new fill's legs late, and an incomplete read
+        proves nothing, so either is only a problem.
         """
         expected = {
             trade.lower_symbol: trade.quantity,
@@ -1459,32 +1466,17 @@ class PositionService:
         try:
             snapshot = await self.schwab.get_account_snapshot()
             positions = broker_option_positions(snapshot, self.config.strategy.underlying)
-            orders = await self.schwab.get_todays_orders()
+            reason, closes = operator_exit_evidence(
+                await self.schwab.get_todays_orders(), set(expected), trade.entry_time, set()
+            )
         except BrokerStateUnknownError as e:
             return None, f"broker state unknown: {e}", False
+        operator_active = reason is not None
         held = {symbol: positions.get(symbol, 0) for symbol in expected}
-        flat = not any(held.values())
-
-        working, closed_legs, closes = False, False, []
-        for order in orders:
-            legs = [
-                leg for node in walk_orders(order)
-                for leg in node.get("orderLegCollection") or []
-            ]
-            symbols = {(leg.get("instrument") or {}).get("symbol") for leg in legs}
-            if not symbols & set(expected):
-                continue
-            if order_statuses(order) & ACTIVE_ORDER_STATUSES:
-                working = True
-            closing = all(str(leg.get("instruction", "")).endswith("_TO_CLOSE") for leg in legs)
-            if order.get("status") == "FILLED" and closing:
-                closed_legs = True
-                if flat and symbols == set(expected):
-                    closes.append(order)
         if held == expected:
-            return None, None, working
-        operator_active = working or closed_legs
-        if not flat:
+            # A filled close the account does not show yet: adopt it once it does.
+            return None, None, operator_active
+        if any(held.values()):
             return None, f"held legs no longer match the fly: {held}", operator_active
         # The bot's own filled exit is adopted by its ladder, never here.
         if len(closes) != 1:
