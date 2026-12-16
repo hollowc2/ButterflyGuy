@@ -14,13 +14,13 @@ an input, not an authority.
 
 | ID | Review priority | Our severity | Classification | Phase | Status |
 |---|---|---|---|---|---|
-| 01 | Critical | High | Confirmed (one claim overstated) | 1, 1B, 1C | **Fixed in 1C** (1 and 1B incomplete); 01F needs owner evidence |
-| 02 | Critical | High (conditional) | Confirmed | 1, 1B, 1C | **Fixed in 1C** (1 and 1B incomplete) |
+| 01 | Critical | High | Confirmed (one claim overstated) | 1–1D | **Fixed in 1D** (1–1C incomplete); 01F needs owner evidence |
+| 02 | Critical | High (conditional) | Confirmed | 1–1D | **Fixed in 1D** (1–1C incomplete) |
 | 03 | High | High (research) | Confirmed | 4 | Open (research-governance decision) |
 | 04 | High | High (research) | Confirmed | 5 | Open |
 | 05 | High | High | Confirmed | 2 | Open |
 | 06 | High | High | Confirmed | 2 | Open |
-| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1, 1B, 1C | **Fixed in 1C** (1 and 1B incomplete); real-DB test not yet run |
+| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1D | **Fixed in 1D** (1–1C incomplete); real-DB tests not yet run |
 | 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Deferred to owner** |
 | 09 | High | Medium | Confirmed mechanism, magnitude unmeasured | 3 | Open |
 | 10 | High | Medium | Partially confirmed | 2 | Open |
@@ -993,3 +993,166 @@ Every claim reproduced or was confirmed by reading.
   - `shellcheck` (not installed; `bash -n` passed);
   - `graphify update .`;
   - anything against Schwab, Helios, Docker or a database.
+
+
+## Phase 1D: corrections after Codex's review of Phase 1C (2026-12-16, local only)
+
+Codex reviewed `1bb8269`. Its verdicts: 01, 02 and 07 PARTIAL; 08 deferred; 15 and 16 PASS.
+It repeated every earlier reproduction, and all pass. It also set the completion criteria
+for merging this branch:
+
+- the P0 and P1 items below;
+- a real PostgreSQL run;
+- nothing beyond them (05, 06, 08, 13 and 14 stay separate).
+
+I checked each new claim against the code first. All reproduced.
+
+| Commit | Finding |
+|---|---|
+| `b6068a8` | 01: keep the exit walk through lagging history; prove ownership |
+| `5160d36` | 02: only a verified stop is bound to an id |
+| `6f29d2b` | 07: execution identity is never blank or contradictory |
+
+### 01. Phase 1D
+
+- **01H, confirmed (merge blocker).** This was the trade-off I flagged in Phase 1C, and
+  Codex quantified it.
+  - **Symptom:** with one stale order-history read after each cancel the order-status
+    endpoint had already confirmed, `mid_walk` re-sent the mid (0.50) every time. It never
+    reached the bid (0.30), outlived the 300 s timeout, and readiness stayed healthy. This
+    repo's run of the same simulation sent 91 orders at 0.50 before it was stopped.
+  - **Root cause:** the walk position (`submissions`), anchors, trace and deadline were
+    local to each `execute_exit` call. Phase 1C made the ladder stop, rather than send, on
+    unknown broker state, so every stale read restarted the exit from scratch.
+- **01I, confirmed.** `order_ids()` of an order with no id is empty, which never
+  intersects the bot's ids, so the order was classified as the operator's. A stale, id-less
+  copy of the bot's own cancelled order handed the exit off.
+- **01J, confirmed.** Adoption checked status, symbols, the sorted quantity ratio and
+  execution arithmetic, but not each contract's side or quantity, nor credit versus debit.
+  Reversed sides, swapped per-contract quantities, and a debit close were all booked as a
+  +$20 close.
+- **Correction (`execution/order_manager.py`, `services/position_service.py`):**
+  - **Bounded in-ladder settle.** Each step reads the broker before pricing. On
+    `BrokerStateUnknownError` it waits up to `EXIT_STATE_SETTLE_SECONDS` (= the existing
+    15 s post-cancel budget), re-quoting every second.
+    - It never sends beside an unresolved order.
+    - The walk advances only when an order is actually priced to send, never while state
+      is uncertain.
+  - **Exit episode per trade.** One episode holds the walk position, anchors, trace and
+    original deadline.
+    - An unknown state that outlasts the settle budget ends the call but keeps the episode,
+      and the next signal resumes it.
+    - A fill, the deadline, a takeover or a halt ends it.
+    - The configured timeout now bounds the whole exit. Past it, `execute_exit` returns
+      `None`, the monitor's existing "EXIT ORDER FAILED" path, and the next signal starts a
+      new episode.
+  - **Stall escalation.** The monitor alerts once when an exit has gone 30 s
+    (`EXIT_STALL_ALERT_SECONDS`) without a settled step while broker state is unknown:
+    readiness `exit_blocked`, Telegram and Discord. A fill or takeover clears it.
+  - **First signal kept.** An interrupted exit keeps its first `pending_exit` signal time,
+    so elapsed-time evidence starts from the original decision (relevant to finding 06).
+  - **Three-way ownership:**
+
+    | Ids on the order | Ownership |
+    |---|---|
+    | A usable id matching a bot order (this process, or any durable intent) | The bot's |
+    | A usable id that matches no bot order | The operator's |
+    | Missing or blank ids, or bot ids mixed with others | Unknown: block, keep, alert |
+
+    Blank ids are normalized to no id everywhere (`order_ids`, `parse_broker_fill`, sent
+    ids, intent ids).
+  - **`closes_exactly()`.** A close is adopted only if it closes every held contract on its
+    own side for its own quantity (deduplicated by `legId`) and, for the long fly, for a
+    `NET_CREDIT`. A non-matching close still blocks bot orders (the operator acted) but is
+    escalated as an unresolved manual close and books nothing.
+- **Regression tests (`tests/test_review_20261215_phase1d.py`).** The 01H tests run
+  Codex's experiment with:
+  - the real monitor and `OrderManager`, and `mid_walk` pricing;
+  - bid 0.30, mark 0.50, ask 0.70, 4 steps, 20 s retries, a 300 s timeout and 2 s polls;
+  - a simulated clock, and a simulated account whose history lags confirmed cancels.
+
+  They cover:
+  - **Control (no lag):** 0.50, 0.45, 0.40, 0.30, filled.
+  - **One stale read per cancel:** the same four limits, filled in under 300 s, no alert,
+    ready.
+  - **Lag past one settle window:** the next signal resumes at the next price, with the
+    same four limits.
+  - **History that never agrees:** one order only, one stall alert, readiness
+    `exit_blocked`, no close.
+  - **Deadline:** the episode keeps its original deadline across interruptions, and
+    `None` arrives at 300–318 s.
+  - **01I:** the id-less stale bot order produces no handoff and the walk completes.
+    Missing, empty and blank ids are unknown; mixed ids are unknown.
+  - **01J:** reversed sides, swapped quantities and a debit close are not adopted and are
+    escalated, with the handoff kept. A blank-id close is not adopted.
+- **Tests revised deliberately:**
+  - The shared `run_live_monitor` sets the in-ladder settle budget to 0: its polls take no
+    simulated time, and the settle wait is tested on the simulated clock instead.
+  - The direct ladder test `test_exit_ladder_never_resubmits_beside_its_own_order_still_listed_working`
+    sets it to 0 too.
+  - The `_service` fixture's mock order manager gained `exit_stalled_seconds`.
+- **Red evidence:** against `1bb8269`, 13 of these tests failed. 01H's showed 91
+  submissions at 0.50 where four were expected, and the never-agrees test showed no alert.
+  The no-lag control and a fixture check are guards and pass on both versions.
+- **Residual risk:**
+  - A stall now alerts at 30 s; a real broker outage longer than that still blocks exits
+    until it clears or the deadline ends the episode.
+  - The episode lives in process memory. A restart starts a new episode, while startup
+    reconciliation refuses any bot order still working.
+- **Status:** Fixed, pending Codex re-review. 01F still needs owner evidence; Codex agreed
+  it is a deployment prerequisite with no further parser change until then.
+
+### 02. Phase 1D
+
+- **02D, confirmed.** `stop_live` stopped by id whenever `LIVE_ID` was set, and `FORCE=1`
+  and the activation rollback never set it. A `LIVE_ID` inherited from the caller's
+  environment therefore redirected the emergency stop, and the script reported success
+  while the live bot kept running.
+- **02E, confirmed.** After the verified container stopped, a replacement now running
+  under the live name went unnoticed. `STOPPED` was written, and `health.sh` stopped
+  watching.
+- **Correction (`deploy/spx-live/*`):**
+  - `stop_live [id]` takes its target as an argument:
+    - stop-live passes the verified id, or nothing with `FORCE=1`;
+    - close-out passes the verified id;
+    - activation passes nothing (stop the compose service).
+  - `common.sh` clears `LIVE_ID` (and `STOP_FAIL`) after `session.env`.
+  - After an id stop, a container running as the live name, or a Docker failure to check,
+    fails the stop. `STOP_FAIL` goes in the alert, the replacement is untouched, and no
+    `STOPPED` is written.
+- **Tests:** an inherited `LIVE_ID` under `FORCE=1`, under the activation rollback, and
+  under both guarded stops; and a replacement appearing after the stop, for both scripts.
+- **Red evidence:** against `1bb8269`, 4 tests failed. The 2 inherited-id tests for the
+  guarded stops pass on both versions, because the identity check already overwrote it.
+- **Status:** Fixed, pending Codex re-review.
+
+### 07. Phase 1D
+
+- **07B (whitespace), confirmed.** `"   "` passed the empty check for adoption and for
+  row matching. It is now normalized as no id: adoption is covered in finding 01's commit,
+  row matching here.
+- **07D, confirmed.** `_repair_filled_exit_intent` stored the intent's id unchecked: a
+  missing id became `""`, and a contradictory one was stored as given. It now refuses
+  without a non-blank intent id, or when the fill names a different order. Startup then
+  fails for manual reconciliation. A fill payload without its own id still uses the
+  intent's.
+- **Tests:** blank identity never matches a saved row; the repair refuses a missing, blank
+  or contradictory id; the repair keeps a matching id, or the intent's when the payload has
+  none.
+- **Red evidence:** against `1bb8269`, 4 tests failed; the 2 consistent-identity cases are
+  guards and pass on both versions.
+- **07A/07C:** unchanged and accepted by Codex by inspection. **The real PostgreSQL run is
+  still outstanding.** I am not authorized to use a database. It is the last P1 item:
+  `CI_DATABASE_URL=... uv run pytest tests/integration` on a disposable database.
+- **Status:** Fixed in code, pending the PostgreSQL run and Codex re-review.
+
+### Phase 1D verification
+
+- Run in a clean worktree at `1bb8269`, with only this phase's files copied in, so none of
+  the other session's uncommitted `trade_service.py`, `entry_selection.py` or
+  `test_trade_service.py` edits were included.
+- `pytest`: **2574 passed, 78 skipped**, 3 pre-existing warnings (Phase 1C: 2547 / 78).
+  The 27 new tests are 21 in `test_review_20261215_phase1d.py` and 6 script tests.
+- `ruff check .`: clean.
+- **Not run:** PostgreSQL integration tests, `shellcheck` (not installed; `bash -n`
+  passed), `graphify update .`, and anything against Schwab, Helios, Docker or a database.
