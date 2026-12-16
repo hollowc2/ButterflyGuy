@@ -512,12 +512,9 @@ async def test_exit_ladder_aborts_terminal_failure_without_cancel_or_resubmit(
     schwab.get_order_status = AsyncMock(return_value=payload)
 
     base = dt.datetime(2026, 7, 13, 14, 0, tzinfo=dt.timezone.utc)
-    now_calls = 0
-
     def fake_now() -> dt.datetime:
-        nonlocal now_calls
-        now_calls += 1
-        return base if now_calls <= 4 else base + dt.timedelta(seconds=301)
+        # Let the first submit happen, then bound a broken ladder that tries to retry.
+        return base + dt.timedelta(seconds=301) if schwab.place_order.await_count else base
 
     with patch(
         "butterfly_guy.execution.order_manager.now_utc", side_effect=fake_now

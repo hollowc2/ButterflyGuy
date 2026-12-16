@@ -567,6 +567,22 @@ class OrderIntentQueries:
         if result != "UPDATE 1":
             raise RuntimeError("execution observation has no durable order intent")
 
+    async def cancel_unsent_exit(self, intent_id: int) -> None:
+        """Release an expired local intent without claiming a broker cancellation."""
+        result = await self.db.pool.execute(
+            """
+            UPDATE broker_order_intents
+            SET status = 'CANCELED', updated_at = NOW(),
+                candidate_snapshot = candidate_snapshot ||
+                    '{"cancel_reason":"deadline_before_submit"}'::jsonb
+            WHERE id = $1 AND side = 'EXIT' AND status = 'SUBMITTING'
+              AND broker_order_id IS NULL
+            """,
+            intent_id,
+        )
+        if result != "UPDATE 1":
+            raise RuntimeError("cannot confirm cancellation of unsent exit intent")
+
     async def mark_broker_order_id(self, intent_id: int, broker_order_id: str) -> None:
         await self.db.pool.execute(
             """

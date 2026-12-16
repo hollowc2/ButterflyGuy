@@ -169,3 +169,32 @@ async def test_real_unique_indexes_block_a_second_active_intent():
 
         assert places(entry_broker) == places(exit_broker) == []
         assert await intent_count(db) == 2
+
+
+@pytest.mark.asyncio
+async def test_deadline_releases_only_a_definitively_unsent_exit():
+    async with scratch_db() as (_, _admin, db, _locker):
+        queries = OrderIntentQueries(db)
+        await db.pool.execute(TRADE, DAY)
+        exit_args = dict(
+            underlying="SPX", trade_date=DAY, side="EXIT", limit_price=1.85, quantity=1,
+            order_spec={}, candidate_snapshot={}, trade_id=100000,
+        )
+        first = await queries.create_intent(**exit_args)
+        await queries.cancel_unsent_exit(first)
+        row = await db.pool.fetchrow(
+            "SELECT status, broker_order_id, last_broker_status, candidate_snapshot"
+            " FROM broker_order_intents WHERE id = $1", first,
+        )
+        assert row["status"] == "CANCELED"
+        assert row["broker_order_id"] is row["last_broker_status"] is None
+        assert "deadline_before_submit" in row["candidate_snapshot"]
+
+        # The partial unique index is free, but the next order cannot be canceled locally.
+        second = await queries.create_intent(**exit_args)
+        await queries.mark_broker_order_id(second, "ORD2")
+        with pytest.raises(RuntimeError, match="unsent"):
+            await queries.cancel_unsent_exit(second)
+        assert await db.pool.fetchval(
+            "SELECT status FROM broker_order_intents WHERE id = $1", second,
+        ) == "SUBMITTED"

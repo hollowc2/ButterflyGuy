@@ -1294,20 +1294,10 @@ class OrderManager:
                     self.settings.exit_pricing, episode["submissions"], bid_anchor, mid_anchor,
                     ladder_step=step, ladder_steps=max_steps, underlying=self.underlying,
                 )
-                episode["submissions"] += 1
                 log.debug(
                     "exit_ladder_step", step=i, price=limit_price, rule=self.settings.exit_pricing,
                     bid_anchor=bid_anchor, mid_anchor=mid_anchor,
                 )
-                step_trace.append({
-                    "step": i,
-                    "rule": self.settings.exit_pricing,
-                    "limit": limit_price,
-                    "bid": spread.bid if spread is not None else None,
-                    "mark": spread.mark if spread is not None else None,
-                    "ask": spread.ask if spread is not None else None,
-                    "filled": False,
-                })
 
                 order_spec = self.builder.build_butterfly_close(candidate, limit_price, quantity)
                 intent_id: int | None = None
@@ -1339,8 +1329,31 @@ class OrderManager:
                     await self._record_execution_quote(
                         candidate, intent_id, "before_submit", limit_price=limit_price
                     )
-                orders_placed.labels(underlying=self.underlying, order_type="exit").inc()
+                # Intent creation or quote recording may have consumed the remaining
+                # budget. No broker write has started, so this intent is safe to retire.
                 start_time = now_utc()
+                if start_time >= deadline:
+                    log.warning("exit_timeout_before_submit", step=i, intent_id=intent_id)
+                    if intent_id is not None and self.intent_queries is not None:
+                        try:
+                            await self.intent_queries.cancel_unsent_exit(intent_id)
+                        except Exception as exc:
+                            raise IntentPersistenceError(
+                                f"exit not submitted before deadline, reconcile intent {intent_id}"
+                            ) from exc
+                    return None
+
+                episode["submissions"] += 1
+                step_trace.append({
+                    "step": i,
+                    "rule": self.settings.exit_pricing,
+                    "limit": limit_price,
+                    "bid": spread.bid if spread is not None else None,
+                    "mark": spread.mark if spread is not None else None,
+                    "ask": spread.ask if spread is not None else None,
+                    "filled": False,
+                })
+                orders_placed.labels(underlying=self.underlying, order_type="exit").inc()
 
                 try:
                     order_id = await self.schwab.place_order(order_spec)
