@@ -32,10 +32,13 @@ if [ "${FORCE:-0}" != 1 ]; then
   same_live_container || refuse "the live container was replaced during the checks ($HALT_NOTE)"
 fi
 act save_logs "$D" || echo "$(ts) saving container logs FAILED"
-if stop_live; then
+# Guarded: exactly the container verified and drained above. FORCE=1: the service.
+target=$LIVE_ID
+[ "${FORCE:-0}" = 1 ] && target=""
+if stop_live "$target"; then
   notify "⏹️ $LABEL $DATE: live container stopped by operator${FORCE:+ (FORCE=$FORCE)}; paper untouched."
 else
-  notify "🚨 $LABEL $DATE: stop-live did not stop the live container. Check Helios: $D/stop-live.log"
+  notify "🚨 $LABEL $DATE: stop-live did not stop the live container${STOP_FAIL:+: $STOP_FAIL}. Check Helios: $D/stop-live.log"
   exit 1
 fi
 echo "=== $(ts) stop-live done"

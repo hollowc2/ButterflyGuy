@@ -145,6 +145,10 @@ for kv in "${EXPECT_ENV[@]}"; do
   esac
 done
 
+# Set only by check_live_session, never inherited from the caller's environment.
+LIVE_ID=""
+STOP_FAIL=""
+
 ts() { date -u +%FT%TZ; }
 
 open_log() {
@@ -359,14 +363,27 @@ paired_report() {
 stop_live() {
   # The v2 rollback: stop (never rm) the live container so its logs survive; never paper.
   # STOPPED tells health.sh the stop was deliberate, so it is written only once the
-  # container is confirmed down; a failed stop leaves health monitoring on.
-  # A guarded stop (check_live_session set LIVE_ID) stops exactly the container it
-  # verified and drained, by id: a replacement under the same name is never touched.
-  if [ -n "${LIVE_ID:-}" ]; then
-    echo "$(ts) stopping $LIVE_C ($LIVE_ID)"
-    act docker stop "$LIVE_ID" || return 1
-    [ "$DRY_RUN" = 1 ] \
-      || [ "$(docker inspect -f '{{.State.Running}}' "$LIVE_ID" 2>/dev/null)" = false ] || return 1
+  # container is confirmed down; a failed stop leaves health monitoring on (STOP_FAIL says
+  # why). With an id (a guarded stop passes the one check_live_session verified and
+  # drained) it stops exactly that container: a replacement under the same name is never
+  # touched, and one found running fails the stop. With no id (FORCE=1, the activation
+  # rollback) it stops the compose service.
+  local id=${1:-}
+  STOP_FAIL=""
+  if [ -n "$id" ]; then
+    echo "$(ts) stopping $LIVE_C ($id)"
+    act docker stop "$id" || { STOP_FAIL="docker stop failed"; return 1; }
+    [ "$DRY_RUN" = 1 ] || [ "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" = false ] \
+      || { STOP_FAIL="the verified container is still running"; return 1; }
+    if [ "$DRY_RUN" != 1 ]; then
+      case "$(running "$LIVE_C")" in
+        0) ;;
+        1) STOP_FAIL="a different container now runs as $LIVE_C (left untouched; its entries were not drained)"
+           echo "$(ts) $STOP_FAIL"; return 1 ;;
+        *) STOP_FAIL="Docker could not confirm that nothing else runs as $LIVE_C"
+           echo "$(ts) $STOP_FAIL"; return 1 ;;
+      esac
+    fi
   else
     echo "$(ts) stopping $LIVE_C"
     act compose stop app_spx_live

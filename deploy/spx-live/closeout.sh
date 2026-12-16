@@ -73,11 +73,11 @@ elif ! same_live_container; then
   rc=1
   echo "$(ts) REFUSED: the live container was replaced during the checks"
   notify "🚨 $LABEL $DATE close-out: the live container was replaced during the checks; REFUSED to stop it ($HALT_NOTE). Check Helios: $D/closeout.log$artifact_note" || rc=1
-elif stop_live; then
+elif stop_live "$LIVE_ID"; then
   notify "🏁 $LABEL $DATE closed: broker & $LIVE_DB flat, $ev, live container stopped, $paper_note.$artifact_note" || rc=1
 else
   rc=1
-  notify "🚨 $LABEL $DATE: flat but the live container did not stop. Check Helios: $D/closeout.log$artifact_note" || rc=1
+  notify "🚨 $LABEL $DATE: flat but the live container did not stop${STOP_FAIL:+: $STOP_FAIL}. Check Helios: $D/closeout.log$artifact_note" || rc=1
 fi
 echo "=== $(ts) close-out done"
 exit "$rc"

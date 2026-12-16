@@ -74,6 +74,7 @@ elif cmd == "stop":
         print(f"Error: No such container: {args[1]}", file=sys.stderr)
         sys.exit(1)
     state["running"][name] = False
+    state.update(state.pop("after_stop", {}))  # e.g. a replacement starts under the name
     save()
     print(args[1])
 elif cmd == "inspect":
@@ -1762,3 +1763,60 @@ def test_closeout_that_reads_an_open_position_waits_with_exit_0(session, failure
     assert result.returncode == 0, out
     assert session.state["running"]["butterfly_spx_live_app"] is True
     assert "not flat yet" in session.notifications().splitlines()[-1]
+
+
+# --- Review 2026-12-15 Phase 1D, finding 02: only a verified stop is bound to an id ----
+
+REPLACEMENT_RUNNING = {
+    "running": {"butterfly_spx_app": True, "butterfly_spx_live_app": True,
+                "butterfly_spx_live_app_old": False},
+    "ids": {"butterfly_spx_live_app_old": "butterfly_spx_live_app-id",
+            "butterfly_spx_live_app": "replacement-id"},
+}
+
+
+def test_forced_stop_ignores_an_inherited_live_id(session):
+    """Codex 02D: LIVE_ID from the caller's environment chose the FORCE=1 stop target."""
+    _running_live(session, _live_env())
+
+    result, out = session.run("stop-live.sh", FORCE="1", LIVE_ID="unrelated")
+
+    assert result.returncode == 0, out
+    assert not [c for c in session.calls() if c[0] == "stop"]
+    assert any(c[0] == "compose" and "stop" in c for c in session.calls())
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+
+
+def test_activation_rollback_ignores_an_inherited_live_id(session):
+    session.state["ready"] = {"status": "not_ready", "reason": "starting"}
+
+    result, out = session.run("activate.sh", LIVE_ID="unrelated")
+
+    assert result.returncode == 1, out
+    assert not [c for c in session.calls() if c[0] == "stop"]
+    assert session.state["running"]["butterfly_spx_live_app"] is False  # stopped by service
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+def test_guarded_stop_ignores_an_inherited_live_id(session, script):
+    _running_live(session, _live_env())
+
+    result, out = session.run(script, LIVE_ID="unrelated")
+
+    assert result.returncode == 0, out
+    assert [c for c in session.calls() if c[0] == "stop"] == [["stop", "butterfly_spx_live_app-id"]]
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+def test_stop_is_not_reported_while_a_replacement_runs_under_the_live_name(session, script):
+    """Codex 02E: the verified container stopped, but another now runs as the live bot."""
+    _running_live(session, _live_env())
+    session.state["after_stop"] = REPLACEMENT_RUNNING
+
+    result, out = session.run(script)
+
+    assert result.returncode == 1, out
+    assert session.state["running"]["butterfly_spx_live_app"] is True  # left untouched
+    assert [c for c in session.calls() if c[0] == "stop"] == [["stop", "butterfly_spx_live_app-id"]]
+    assert not (session.dir / "STOPPED").exists()  # health keeps watching
+    assert "different container" in session.notifications().splitlines()[-1]
