@@ -7,7 +7,7 @@ import datetime as dt
 import math
 import statistics
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from time import monotonic
 from typing import Any, NamedTuple
 
@@ -365,6 +365,10 @@ class OperatorExitTakeoverError(RuntimeError):
     """The operator acted on this fly in Schwab; the bot must not send exit orders."""
 
 
+class EntryWalkStoppedError(Exception):
+    """The admitted entry walk ended before a broker submission."""
+
+
 class EntryOrderReplacedError(RuntimeError):
     """The operator replaced the bot's entry order in Schwab; automated entries stop."""
 
@@ -577,14 +581,18 @@ class OrderManager:
             "upper_symbol": candidate.upper_symbol,
         }
 
-    async def _fetch_live_spread(self, candidate: ButterflyCandidate) -> LiveSpread | None:
+    async def _fetch_live_spread(
+        self, candidate: ButterflyCandidate, *, match_symbols: bool = False,
+    ) -> LiveSpread | None:
         """Fetch current butterfly bid/mark/ask from live chain, or None on failure."""
         self._spread_observation = None
-        spread, self._spread_observation = await self._load_spread_observation(candidate)
+        spread, self._spread_observation = await self._load_spread_observation(
+            candidate, match_symbols=match_symbols,
+        )
         return spread
 
     async def _load_spread_observation(
-        self, candidate: ButterflyCandidate,
+        self, candidate: ButterflyCandidate, *, match_symbols: bool = False,
     ) -> tuple[LiveSpread | None, dict[str, Any] | None]:
         requested_at = now_utc()
         try:
@@ -596,10 +604,10 @@ class OrderManager:
             )
             chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
 
-            target_strikes = {
-                candidate.lower_strike,
-                candidate.center_strike,
-                candidate.upper_strike,
+            target_symbols = {
+                candidate.lower_strike: candidate.lower_symbol,
+                candidate.center_strike: candidate.center_symbol,
+                candidate.upper_strike: candidate.upper_symbol,
             }
             bids: dict[float, float] = {}
             marks: dict[float, float] = {}
@@ -610,7 +618,9 @@ class OrderManager:
             for strike, _, opt in iter_chain_options(
                 chain_data, expiration, direction=candidate.direction
             ):
-                if strike in target_strikes:
+                if strike in target_symbols and (
+                    not match_symbols or opt.get("symbol") == target_symbols[strike]
+                ):
                     bid = opt.get("bid", 0)
                     mark = opt.get("mark", 0)
                     ask = opt.get("ask", 0)
@@ -1010,6 +1020,7 @@ class OrderManager:
         quantity: int = 1,
         intent_id: int | None = None,
         wait_seconds: float | None = None,
+        walk_can_submit: Callable[[], bool] | None = None,
     ) -> dict | None:
         """
         Place one butterfly order at limit_price. Wait for fill; cancel if unfilled.
@@ -1048,6 +1059,8 @@ class OrderManager:
             )
             return result
 
+        if walk_can_submit is not None and not walk_can_submit():
+            raise EntryWalkStoppedError("entry deadline or admission lock expired")
         if self.settings.live_test_date is not None:
             from butterfly_guy.core.time_utils import session_date
             if (
@@ -1056,22 +1069,35 @@ class OrderManager:
             ):
                 return None
         if await self._entry_blocked_by_working_orders(exclude_intent_id=intent_id):
+            if walk_can_submit is not None:
+                raise EntryWalkStoppedError("entry broker orders cannot be cleared")
             return None
 
         # A live order may only be submitted after a fresh authoritative chain
         # proves that the butterfly is currently priceable. The caller's
         # candidate cost is selection evidence, not a safe availability fallback.
         if not await self._assert_broker_flat_before_entry():
+            if walk_can_submit is not None:
+                raise EntryWalkStoppedError("entry broker positions cannot be verified")
             return None
-        if await self._fetch_live_spread(candidate) is None:
+        spread = (
+            await self._fetch_live_spread(candidate, match_symbols=True)
+            if walk_can_submit is not None else await self._fetch_live_spread(candidate)
+        )
+        if spread is None:
             log.error(
                 "live_entry_blocked_market_data_unavailable",
                 center=candidate.center_strike,
             )
+            if walk_can_submit is not None:
+                raise EntryWalkStoppedError("locked entry fly is unpriceable")
             return None
+        if walk_can_submit is not None and not walk_can_submit():
+            raise EntryWalkStoppedError("entry deadline or admission lock expired")
 
         order_spec = self.builder.build_butterfly_open(candidate, limit_price, quantity)
-        if intent_id is None and self.intent_queries is not None:
+        local_intent = intent_id is None and self.intent_queries is not None
+        if local_intent:
             try:
                 intent_id = await self._create_intent(
                     underlying=self.underlying,
@@ -1088,8 +1114,10 @@ class OrderManager:
                         self._candidate_snapshot(candidate), limit_price
                     ),
                 )
-            except UniqueViolationError:
+            except UniqueViolationError as exc:
                 log.error("entry_blocked_active_intent", underlying=self.underlying)
+                if walk_can_submit is not None:
+                    raise AmbiguousOrderError("an active entry intent already exists") from exc
                 raise
             # The INSERT passed the active-entry index: any earlier block has cleared.
             log.info("entry_intent_created", underlying=self.underlying)
@@ -1097,6 +1125,15 @@ class OrderManager:
             await self._record_execution_quote(
                 candidate, intent_id, "before_submit", limit_price=limit_price
             )
+        if walk_can_submit is not None and not walk_can_submit():
+            if local_intent:
+                try:
+                    await self.intent_queries.cancel_unsent_entry(intent_id)
+                except Exception as exc:
+                    raise IntentPersistenceError(
+                        f"entry not submitted; reconcile unsent intent {intent_id}"
+                    ) from exc
+            raise EntryWalkStoppedError("entry deadline or admission lock expired")
         orders_placed.labels(underlying=self.underlying, order_type="entry").inc()
         start_time = now_utc()
 

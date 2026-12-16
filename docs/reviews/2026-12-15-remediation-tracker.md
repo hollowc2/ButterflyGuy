@@ -18,7 +18,7 @@ an input, not an authority.
 | 02 | Critical | High (conditional) | Confirmed | 1–1D | **Fixed in 1D**; Codex PASS |
 | 03 | High | High (research) | Confirmed | 4 | Open (research-governance decision) |
 | 04 | High | High (research) | Confirmed | 5 | Open |
-| 05 | High | High | Confirmed | 2 | Open |
+| 05 | High | High | Confirmed | 2 | **Fixed locally in 2B** |
 | 06 | High | High | Confirmed | 2 | **Fixed locally in 2A** |
 | 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1F | **Fixed in 1E, verified against PostgreSQL in 1F**. |
 | 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Deferred to owner** |
@@ -1404,3 +1404,56 @@ metadata objects and the report treats a malformed record as missing timing.
 Explicit `bid_ladder` and `mid_capped_ladder` records remain outside the mid-walk
 cohort. A targeted test reproduced the draft classifying the latter as incomplete
 mid-walk evidence. Both historical alternatives now retain the prior exclusion.
+
+## Phase 2B — Finding 05
+
+**Confirmed.** The locked candidate, attempt counter and clock lived inside one
+`attempt_entry` call. An exhausted or unpriceable walk returned control to the outer
+loop, which admitted a new walk with its own butterfly and budget. Entry preparation
+could also finish after the cutoff and still submit.
+
+The owner approved one durably admitted live mid-walk per underlying and regular
+session date. A pre-admission candidate or data problem may retry. An invocation
+with a confirmed admission can continue on its original contracts until the earlier
+of the original walk timeout and the configured entry-window end. Exhaustion,
+unpriceable contracts, interruption and restart consume that session's admission.
+A switch to ask pricing during the same session also respects the consumed admission.
+An unresolved broker outcome continues through the existing halt and reconciliation
+path.
+
+The admitting process writes an autocommit `decision_log` event on the same connection
+that holds the existing entry advisory lock. The decision is checked again under that
+lock, including after a concurrent scan. The event is the durable fence, so a restart
+can read it even if the process never writes exhaustion telemetry. Both chain reads
+used for live mid-walk pricing must quote the admitted symbols. The final synchronous
+gate is after awaited preparation and before invoking broker placement. An intent
+created by that invocation can be finalized locally only while SUBMITTING and without
+a broker order ID. A failed or unconfirmed finalization takes the reconciliation halt.
+An order already submitted remains subject to the existing wait, cancel and fill
+checks. The change bounds when a new placement starts.
+
+All 12 targeted baseline tests failed against the original entry implementation.
+The production outer loop restarted after exhaustion, switched flies after a missing
+leg, retried after restart and ignored admission storage faults. The late-preparation
+cases reached synthetic broker placement after wall-clock expiry. Pre-admission
+control cases reached an order but had no durable admission record. The original
+broker-ambiguity halt worked in-process and a fresh process could still start a walk.
+
+Focused verification passed 211 cases across the entry orchestrator, order manager
+and new outer-loop reproductions. The existing live-entry fixtures now explicitly
+return an empty admission read. Their order, persistence and cleanup assertions are
+unchanged. Two new CI-gated database cases cover admission visibility and scope under
+the real advisory lock, and guarded terminalization of an unsent ENTRY. No migration,
+trading configuration, routing rule or deployment file is required. A database
+missing the existing decision or intent tables would block live entry.
+
+### Final Phase 2 verification
+
+The combined offline suite passed **2,647 tests**, with **81 skipped** and
+**3 warnings**. Skips were 44 CI database cases, 30 NDX PostgreSQL fixture cases,
+six private NDX snapshot cases and one Grafana database case. The new database
+cases were collected and skipped under the offline verification scope. Existing
+warnings concern websockets legacy support and multiprocessing's fork behavior.
+Ruff and Git diff integrity checks passed. The prior Phase 1F database run remains
+separate evidence. The Phase 2 branch is ready for independent review. The database
+cases remain a merge verification gate, and live activation remains an owner decision.

@@ -6,6 +6,7 @@ import dataclasses
 import datetime as dt
 from time import monotonic
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import asyncpg
 
@@ -64,6 +65,7 @@ from butterfly_guy.db.queries import (
 from butterfly_guy.execution.order_manager import (
     AmbiguousOrderError,
     BrokerFillError,
+    EntryWalkStoppedError,
     OrderManager,
 )
 from butterfly_guy.risk.risk_engine import RiskEngine
@@ -91,17 +93,24 @@ DB_SELECTION_PARITY_MAX_LAG_SECONDS = 60
 
 
 def _reprice_locked_fly(
-    locked: ButterflyCandidate, quotes: list[OptionQuote], spot: float
+    locked: ButterflyCandidate, quotes: list[OptionQuote], spot: float, *,
+    match_symbols: bool = False,
 ) -> ButterflyCandidate | None:
     """The locked entry fly priced from fresh quotes, or None if a leg is missing or crossed.
 
     Same cost (mark) and composite ask as ButterflyBuilder, so a mid-walk step prices the
     fly step 0 picked instead of re-picking it.
     """
+    expected = {
+        locked.lower_strike: locked.lower_symbol,
+        locked.center_strike: locked.center_symbol,
+        locked.upper_strike: locked.upper_symbol,
+    }
     by_strike = {
         q.strike: q for q in quotes
         if q.option_type == locked.direction
-        and q.strike in (locked.lower_strike, locked.center_strike, locked.upper_strike)
+        and q.strike in expected
+        and (not match_symbols or q.symbol == expected[q.strike])
     }
     try:
         lower_q = by_strike[locked.lower_strike]
@@ -292,6 +301,14 @@ class TradeService:
         ):
             return None
 
+        expiration = get_0dte_expiration()
+        underlying = self.config.strategy.underlying
+        execution = self.config.execution
+        live = not execution.paper_trading
+        live_walk = live and execution.entry_pricing == "mid_walk"
+        if live and await self.decision_queries.entry_walk_admitted(underlying, expiration):
+            return None
+
         # Fetch account balances for buying power checks (live trading only)
         buying_power: float | None = None
         if not self.config.execution.paper_trading:
@@ -323,8 +340,6 @@ class TradeService:
             log.info("entry_blocked", reason=reason)
             return None
 
-        expiration = get_0dte_expiration()
-        underlying = self.config.strategy.underlying
         spot_symbol = SCHWAB_SPOT_SYMBOLS.get(underlying, f"${underlying}")
         chain_symbol = SCHWAB_CHAIN_SYMBOLS.get(underlying, underlying)
 
@@ -456,7 +471,6 @@ class TradeService:
         # with price movement, starting at the fly's composite ask and adding price_step
         # each retry. `mid_walk` locks the fly step 0 picked and walks its limit from mid
         # to ask, then holds at the ask until entry_walk_timeout_seconds.
-        execution = self.config.execution
         max_steps = execution.price_ladder_steps
         price_step = execution.price_ladder_step
         entry_rule = execution.entry_pricing
@@ -467,6 +481,7 @@ class TradeService:
             if walk else max_steps
         )
         walk_started = monotonic()
+        walk_deadline: dt.datetime | None = None
         locked: ButterflyCandidate | None = None
         candidates_logged = False
         entry_attempts: list[dict[str, object]] = []
@@ -474,6 +489,7 @@ class TradeService:
         for step in range(max_attempts):
             if walk and step > 0 and (
                 monotonic() - walk_started >= execution.entry_walk_timeout_seconds
+                or (walk_deadline is not None and now_eastern() >= walk_deadline)
             ):
                 log.info("entry_walk_timeout", step=step)
                 break
@@ -583,7 +599,9 @@ class TradeService:
 
             if locked is not None:
                 # Mid walk: price the step-0 fly from this chain; never re-pick mid-walk.
-                best = _reprice_locked_fly(locked, quotes, spot_price)
+                best = _reprice_locked_fly(
+                    locked, quotes, spot_price, match_symbols=live_walk,
+                )
                 if best is None:
                     await self.decision_queries.log_event(
                         "entry_walk_fly_unpriceable",
@@ -714,9 +732,61 @@ class TradeService:
                     return None
 
             try:
-                if walk:
+                if entry_lock is not None and walk_deadline is None:
+                    conn = entry_lock[0]
+                    # The earlier read was advisory. Check again while holding the
+                    # same lock that serializes entry submission and guarded shutdown.
+                    if await self.decision_queries.entry_walk_admitted(
+                        underlying, expiration, connection=conn,
+                    ):
+                        lock, entry_lock = entry_lock, None
+                        await self._release_entry_lock(*lock)
+                        return None
+                    if live_walk:
+                        opened = now_eastern()
+                        zone = ZoneInfo(self.config.entry.timezone)
+                        end = dt.datetime.combine(
+                            opened.astimezone(zone).date(),
+                            dt.time.fromisoformat(self.config.entry.end_time),
+                            tzinfo=zone,
+                        )
+                        if opened >= end or opened.astimezone(EASTERN).date() != expiration:
+                            raise EntryWalkStoppedError("entry window expired before admission")
+                        walk_started = monotonic()
+                        duration = dt.timedelta(seconds=execution.entry_walk_timeout_seconds)
+                        walk_deadline = min(end, opened + duration)
+                        # This autocommit event is a one-way admission. No terminal
+                        # write is needed to keep a restarted process from starting over.
+                        await self.decision_queries.log_event(
+                            "entry_walk_admitted",
+                            {
+                                "trade_date": expiration.isoformat(),
+                                "admitted_at": opened.isoformat(),
+                                "deadline": walk_deadline.isoformat(),
+                                "symbols": [
+                                    best.lower_symbol, best.center_symbol, best.upper_symbol,
+                                ],
+                            },
+                            underlying=underlying, connection=conn,
+                        )
+                if live_walk:
+                    assert walk_deadline is not None and entry_lock is not None
+                    deadline, lease = walk_deadline, entry_lock[0]
+
+                    def walk_can_submit() -> bool:
+                        return (
+                            now_eastern() < deadline
+                            and monotonic() - walk_started < execution.entry_walk_timeout_seconds
+                            and not lease.is_closed()
+                        )
+
                     fill = await self.order_manager.execute_single_attempt(
-                        best, limit_price, wait_seconds=execution.entry_walk_interval_seconds
+                        best, limit_price, wait_seconds=execution.entry_walk_interval_seconds,
+                        walk_can_submit=walk_can_submit,
+                    )
+                elif walk:
+                    fill = await self.order_manager.execute_single_attempt(
+                        best, limit_price, wait_seconds=execution.entry_walk_interval_seconds,
                     )
                 else:
                     fill = await self.order_manager.execute_single_attempt(best, limit_price)
@@ -739,6 +809,13 @@ class TradeService:
                             f"Entry fill {fill_price:.4f} exceeds configured "
                             f"{best.wing_width}-wide maximum {max_entry_price:.4f}"
                         )
+            except EntryWalkStoppedError as stop:
+                if entry_lock is not None:
+                    await self._release_entry_lock(*entry_lock)
+                log.info("entry_walk_stopped", reason=str(stop), step=step)
+                if walk_deadline is None:
+                    return None
+                break
             except BaseException:  # cancellation too: a leaked lease keeps the lock
                 if entry_lock is not None:
                     await self._release_entry_lock_quietly(entry_lock)

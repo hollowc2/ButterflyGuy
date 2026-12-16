@@ -176,6 +176,7 @@ async def test_live_attempt_entry_blocks_stale_chain_snapshot_before_spot_fetch(
     chain_queries.get_latest_snapshot_time = AsyncMock(return_value=stale_snapshot)
     decision_queries = MagicMock()
     decision_queries.log_event = AsyncMock()
+    decision_queries.entry_walk_admitted = AsyncMock(return_value=False)
     service = TradeService(
         config=config,
         schwab=schwab,
@@ -318,7 +319,9 @@ async def test_live_entry_safety_error_releases_the_lock_without_another_step(er
         direction_filter=MagicMock(get_direction=MagicMock(return_value="CALL")),
         chain_queries=chain_queries, trade_queries=MagicMock(),
         candidate_queries=MagicMock(bulk_insert=AsyncMock()),
-        decision_queries=MagicMock(log_event=AsyncMock()),
+        decision_queries=MagicMock(
+            log_event=AsyncMock(), entry_walk_admitted=AsyncMock(return_value=False),
+        ),
     )
     service._live_chain_snapshot_fresh = AsyncMock(return_value=True)
     service._previous_close = AsyncMock(return_value=5990.0)
@@ -372,7 +375,9 @@ def _filled_live_entry() -> SimpleNamespace:
     chain_queries.db.pool.fetchrow = AsyncMock(return_value=None)
     trade_queries = MagicMock(insert_trade=AsyncMock(return_value=99))
     candidate_queries = MagicMock(bulk_insert=AsyncMock())
-    decision_queries = MagicMock(log_event=AsyncMock())
+    decision_queries = MagicMock(
+        log_event=AsyncMock(), entry_walk_admitted=AsyncMock(return_value=False),
+    )
     best = MagicMock(
         direction="CALL",
         wing_width=10,

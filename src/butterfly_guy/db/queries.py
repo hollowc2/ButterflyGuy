@@ -569,19 +569,25 @@ class OrderIntentQueries:
 
     async def cancel_unsent_exit(self, intent_id: int) -> None:
         """Release an expired local intent without claiming a broker cancellation."""
+        await self._cancel_unsent(intent_id, "EXIT")
+
+    async def cancel_unsent_entry(self, intent_id: int) -> None:
+        await self._cancel_unsent(intent_id, "ENTRY")
+
+    async def _cancel_unsent(self, intent_id: int, side: str) -> None:
         result = await self.db.pool.execute(
             """
             UPDATE broker_order_intents
             SET status = 'CANCELED', updated_at = NOW(),
                 candidate_snapshot = candidate_snapshot ||
                     '{"cancel_reason":"deadline_before_submit"}'::jsonb
-            WHERE id = $1 AND side = 'EXIT' AND status = 'SUBMITTING'
+            WHERE id = $1 AND side = $2 AND status = 'SUBMITTING'
               AND broker_order_id IS NULL
             """,
-            intent_id,
+            intent_id, side,
         )
         if result != "UPDATE 1":
-            raise RuntimeError("cannot confirm cancellation of unsent exit intent")
+            raise RuntimeError(f"cannot confirm cancellation of unsent {side.lower()} intent")
 
     async def mark_broker_order_id(self, intent_id: int, broker_order_id: str) -> None:
         await self.db.pool.execute(
@@ -804,13 +810,32 @@ class DecisionQueries:
     def __init__(self, db: DatabasePool) -> None:
         self.db = db
 
+    async def entry_walk_admitted(
+        self, underlying: str, trade_date: dt.date, *, connection=None,
+    ) -> bool:
+        """A durable admission consumes the session even if its process is interrupted."""
+        executor = self.db.pool if connection is None else connection
+        return await executor.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM decision_log
+                WHERE event_type = 'entry_walk_admitted' AND underlying = $1
+                  AND data->>'trade_date' = $2
+            )
+            """,
+            underlying, trade_date.isoformat(),
+        )
+
     async def log_event(
         self,
         event_type: str,
         data: dict[str, Any],
         underlying: str | None = None,
+        *,
+        connection=None,
     ) -> None:
-        await self.db.pool.execute(
+        executor = self.db.pool if connection is None else connection
+        await executor.execute(
             "INSERT INTO decision_log (event_type, data, underlying) VALUES ($1, $2::jsonb, $3)",
             event_type, json.dumps(data), underlying,
         )

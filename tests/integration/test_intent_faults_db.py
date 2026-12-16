@@ -17,7 +17,7 @@ from asyncpg.exceptions import QueryCanceledError, UniqueViolationError
 
 from butterfly_guy.db.connection import DatabasePool
 from butterfly_guy.db.migrations.run_migrations import run_migrations
-from butterfly_guy.db.queries import OrderIntentQueries
+from butterfly_guy.db.queries import DecisionQueries, OrderIntentQueries, entry_lock_key
 from butterfly_guy.execution.order_manager import AmbiguousOrderError, IntentPersistenceError
 from butterfly_guy.scripts import spx_live_db
 from tests.integration.test_spx_live_db import _settings
@@ -198,3 +198,48 @@ async def test_deadline_releases_only_a_definitively_unsent_exit():
         assert await db.pool.fetchval(
             "SELECT status FROM broker_order_intents WHERE id = $1", second,
         ) == "SUBMITTED"
+
+
+@pytest.mark.asyncio
+async def test_live_walk_admission_is_visible_after_unlock_and_scoped_by_asset_and_day():
+    async with scratch_db() as (_, _, db, other_connection):
+        decisions = DecisionQueries(db)
+        key = entry_lock_key("SPX", DAY)
+        lock = "SELECT pg_try_advisory_lock(hashtext($1)::bigint)"
+        async with db.pool.acquire() as conn:
+            assert await conn.fetchval(lock, key)
+            assert not await other_connection.fetchval(lock, key)
+            assert not await decisions.entry_walk_admitted("SPX", DAY, connection=conn)
+            await decisions.log_event(
+                "entry_walk_admitted", {"trade_date": DAY.isoformat()},
+                underlying="SPX", connection=conn,
+            )
+
+        assert await other_connection.fetchval(lock, key)
+        assert await decisions.entry_walk_admitted("SPX", DAY, connection=other_connection)
+        assert not await decisions.entry_walk_admitted("NDX", DAY)
+        assert not await decisions.entry_walk_admitted("SPX", DAY.replace(day=DAY.day - 1))
+
+
+@pytest.mark.asyncio
+async def test_unsent_entry_releases_slot_without_clearing_an_existing_broker_order():
+    async with scratch_db() as (_, _, db, _):
+        queries = OrderIntentQueries(db)
+        args = dict(
+            underlying="SPX", trade_date=DAY, side="ENTRY", limit_price=1.85,
+            quantity=1, order_spec={}, candidate_snapshot={},
+        )
+        first = await queries.create_intent(**args)
+        with pytest.raises(RuntimeError, match="unsent exit"):
+            await queries.cancel_unsent_exit(first)
+        await queries.cancel_unsent_entry(first)
+        second = await queries.create_intent(**args)
+        await queries.mark_broker_order_id(second, "ORD2")
+        with pytest.raises(RuntimeError, match="unsent entry"):
+            await queries.cancel_unsent_entry(second)
+        rows = await db.pool.fetch(
+            "SELECT status, broker_order_id FROM broker_order_intents ORDER BY id"
+        )
+        assert [(row["status"], row["broker_order_id"]) for row in rows] == [
+            ("CANCELED", None), ("SUBMITTED", "ORD2"),
+        ]
