@@ -120,6 +120,10 @@ schwab_api_errors = Counter(
 schwab_rate_limited = Counter(
     "butterfly_schwab_rate_limited_total", "Schwab HTTP 429 responses", ["endpoint"]
 )
+gateway_cooldown_retries_suppressed = Counter(
+    "butterfly_gateway_cooldown_retries_suppressed_total",
+    "Immediate gateway retries skipped after a Schwab rate-limit response",
+)
 
 # Gateway shadow reads — observation only; the direct read is always what callers get.
 # ``result`` is agree | discrepancy | direct_unavailable, so agreements are visible and

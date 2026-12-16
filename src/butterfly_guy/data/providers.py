@@ -13,12 +13,17 @@ from zoneinfo import ZoneInfo
 from schwab_gateway_sdk.client import (
     GatewayCapacityError,
     GatewayMarketDataClient,
+    GatewayRateLimitError,
     GatewayTimeoutError,
     GatewayUnavailableError,
 )
 from schwab_gateway_sdk.models import PartialQuoteResponseV1
 
-from butterfly_guy.core.metrics import clear_readiness, set_readiness
+from butterfly_guy.core.metrics import (
+    clear_readiness,
+    gateway_cooldown_retries_suppressed,
+    set_readiness,
+)
 from butterfly_guy.core.time_utils import MARKET_OPEN, market_close_time
 from butterfly_guy.data.schwab_client import SCHWAB_CHAIN_SYMBOLS, SchwabClientWrapper
 
@@ -299,6 +304,12 @@ class GatewayAuthoritativeMarketDataProvider:
         for attempt in range(1, self._max_attempts + 1):
             try:
                 return await operation()
+            except GatewayRateLimitError:
+                # The gateway owns the cooldown. Return control to the regular poll
+                # schedule so this read cannot block or rejoin the same burst.
+                if attempt < self._max_attempts:
+                    gateway_cooldown_retries_suppressed.inc()
+                raise
             except TRANSIENT_GATEWAY_ERRORS:
                 if attempt == self._max_attempts:
                     raise
