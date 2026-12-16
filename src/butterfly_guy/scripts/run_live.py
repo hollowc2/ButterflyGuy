@@ -365,6 +365,7 @@ async def _repair_filled_exit_intent(
         metadata={
             "broker_reconciled_exit_intent_id": intent["id"],
             "broker_fill_evidence": fill.evidence,
+            "exit_order_id": str(intent.get("broker_order_id") or ""),
         },
     )
     if not closed:
@@ -750,6 +751,19 @@ async def _reconcile_broker_state(
         if critical_notifier:
             await critical_notifier.notify_critical("reconciliation_failure")
         raise
+
+
+def _startup_realized_pnl(today_trades: list[dict]) -> float:
+    """The day's realized dollar P&L from its closed rows; startup SETs risk state to it.
+
+    So a close booked with its P&L (the guarded close) and one repaired at startup
+    without it both count exactly once, however many restarts follow.
+    """
+    return sum(
+        trade_pnl_dollars(t["pnl"], int(t.get("quantity") or 1))
+        for t in today_trades
+        if t.get("pnl") is not None
+    )
 
 
 async def _sync_startup_risk_pnl(
@@ -1411,11 +1425,7 @@ async def main() -> None:
         today_trades = await trade_q.get_trades_for_date(today, underlying)
         daily_trade_count.labels(underlying=underlying).set(len(today_trades))
         await risk_engine.sync_trade_count(len(today_trades), today)
-        realized_pnl = sum(
-            trade_pnl_dollars(t["pnl"], int(t.get("quantity") or 1))
-            for t in today_trades
-            if t.get("pnl") is not None
-        )
+        realized_pnl = _startup_realized_pnl(today_trades)
 
         await _sync_startup_risk_pnl(risk_engine, realized_pnl, recovered_trade, today)
 

@@ -122,7 +122,8 @@ def _row_holds_exit(
     if isinstance(metadata, str):
         metadata = json.loads(metadata)
     return (
-        row.get("status") == "CLOSED"
+        bool(order_id)  # no identity can never prove this execution saved the row
+        and row.get("status") == "CLOSED"
         and isinstance(metadata, dict)
         and metadata.get("exit_order_id") == order_id
         and row.get("exit_reason") == exit_reason
@@ -1508,9 +1509,13 @@ class PositionService:
                 f"legs are flat but {len(closes)} filled closing fly orders were found"
             ), operator_active
         try:
-            return parse_broker_fill(closes[0], trade.quantity), None, True
+            fill = parse_broker_fill(closes[0], trade.quantity)
         except BrokerFillError as e:
             return None, f"closing fly order has unusable fill evidence: {e}", True
+        if not fill.order_id:
+            # Its identity is what lets a lost DB reply be recovered without a false match.
+            return None, "closing fly order has no broker order id", True
+        return fill, None, True
 
     async def _close_filled_trade(
         self,

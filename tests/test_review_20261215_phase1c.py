@@ -1,4 +1,4 @@
-"""Independent review 2026-12-15, Phase 1C: Codex's review of Phase 1B (01D, 01E, 07B, 07D).
+"""Independent review 2026-12-15, Phase 1C: Codex's review of Phase 1B (01D, 01E, 02C, 07B, 07D).
 
 docs/reviews/2026-12-15-remediation-tracker.md records each verdict and reproduction. The
 ownership tests run the real position monitor against the real OrderManager on one
@@ -12,13 +12,17 @@ import pytest
 
 from butterfly_guy.core.metrics import set_readiness
 from butterfly_guy.data.schwab_client import BrokerStateUnknownError
+from butterfly_guy.services.position_service import ExitPersistenceError
 from tests.test_order_manager import make_order_manager, make_settings
 from tests.test_review_20261215_phase1b import (
+    FILL_TIME,
     _closing,
     _exit_reason,
     _handoffs,
+    _persisting,
     _reads,
     _run,
+    _TradeStore,
     real_exit_service,
 )
 from tests.test_spx_live_test import (
@@ -228,6 +232,86 @@ async def test_harmless_unclear_orders_leave_the_exit_with_the_bot(order):
 
     assert _handoffs(service) == []
     service.schwab.place_order.assert_awaited_once()
+
+
+# --- 07B: an execution without a broker order id is never "already saved" ----------
+
+
+@pytest.mark.asyncio
+async def test_exit_without_an_order_id_is_not_recovered_from_a_matching_row():
+    """Codex: an empty id on the fill and on the row matched each other."""
+    row = {
+        "id": 500, "status": "CLOSED", "exit_price": 0.50, "exit_time": FILL_TIME,
+        "exit_reason": "trailing_drawdown", "metadata": {"exit_order_id": ""},
+    }
+    store = _TradeStore(row=row)
+    service = _persisting(store)
+    service.schwab.get_order_status = AsyncMock(
+        return_value={**manual_close_order("FILLED", "ORD1"), "orderId": None}
+    )
+    service.schwab.place_order = AsyncMock(return_value="")
+
+    with pytest.raises(ExitPersistenceError):
+        await _run(service)
+
+    service.schwab.place_order.assert_awaited_once()
+    assert store.realized == 0.0
+
+
+@pytest.mark.asyncio
+async def test_operator_close_without_an_order_id_is_escalated_not_adopted():
+    set_readiness(None)
+    close = manual_close_order()
+    del close["orderId"]
+    service = real_exit_service(_reads(HELD, FLAT), _reads([_closing(status="WORKING")], [close]))
+
+    telegram = await _run(service, polls=12)
+
+    service.schwab.place_order.assert_not_awaited()
+    service.trade_queries.close_trade.assert_not_awaited()
+    assert any("no broker order id" in c.args[0] for c in telegram.await_args_list)
+    set_readiness(None)
+
+
+# --- 07D: a startup-repaired exit is counted once by startup P&L, every restart ------
+
+
+@pytest.mark.asyncio
+async def test_repaired_exit_is_counted_once_by_each_startup_pnl_sync():
+    from butterfly_guy.scripts.run_live import (
+        _repair_filled_exit_intent,
+        _startup_realized_pnl,
+    )
+
+    rows = {500: {
+        "id": 500, "status": "OPEN", "entry_price": 0.30, "peak_value": 0.60, "quantity": 1,
+        "pnl": None, "metadata": {},
+    }}
+
+    async def close_trade(trade_id, exit_price, exit_time, reason, pnl, peak, metadata=None,
+                          **kwargs):
+        assert not kwargs  # startup repair does not book risk P&L itself
+        row = rows[trade_id]
+        if row["status"] != "OPEN":
+            return False
+        row.update(status="CLOSED", pnl=pnl, metadata={**row["metadata"], **metadata})
+        return True
+
+    trade_queries = MagicMock(close_trade=AsyncMock(side_effect=close_trade))
+    intent = {
+        "id": 9, "quantity": 1, "broker_order_id": "ORD7",
+        "raw_broker_payload": manual_close_order("FILLED", "ORD7"),
+        "candidate_snapshot": {"exit_reason": "trailing_drawdown"},
+    }
+    await _repair_filled_exit_intent(intent, rows[500], trade_queries)
+
+    assert rows[500]["metadata"]["exit_order_id"] == "ORD7"
+    # Startup SETs realized P&L from the closed rows, so a second restart counts it again
+    # exactly once, and the repair cannot run twice on a CLOSED row.
+    assert _startup_realized_pnl(list(rows.values())) == pytest.approx(20.0)
+    assert _startup_realized_pnl(list(rows.values())) == pytest.approx(20.0)
+    with pytest.raises(RuntimeError, match="did not close exactly one OPEN trade"):
+        await _repair_filled_exit_intent(intent, rows[500], trade_queries)
 
 
 def test_order_identity_fixtures_name_the_fly_legs():

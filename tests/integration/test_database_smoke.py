@@ -268,9 +268,9 @@ async def test_exit_close_books_its_risk_pnl_once_in_the_same_statement():
         day = dt.date(2026, 11, 19)
         when = dt.datetime(2026, 11, 19, 15, tzinfo=dt.timezone.utc)
 
-        async def open_trade():
+        async def open_trade(trade_day=day):
             return await trades.insert_trade({
-                "underlying": "SPX", "trade_date": day, "direction": "PUT",
+                "underlying": "SPX", "trade_date": trade_day, "direction": "PUT",
                 "wing_width": 20, "center_strike": 6000, "lower_strike": 5980,
                 "upper_strike": 6020, "entry_price": 3.00, "entry_time": when,
             })
@@ -282,10 +282,10 @@ async def test_exit_close_books_its_risk_pnl_once_in_the_same_statement():
                 pnl_dollars=pnl_dollars, max_daily_loss=500.0,
             )
 
-        async def risk():
+        async def risk(risk_day=day):
             return await db.pool.fetchrow(
                 "SELECT realized_pnl, halted, max_loss_hit FROM daily_risk_state"
-                " WHERE trade_date = $1 AND underlying = 'SPX'", day,
+                " WHERE trade_date = $1 AND underlying = 'SPX'", risk_day,
             )
 
         first = await open_trade()
@@ -306,13 +306,30 @@ async def test_exit_close_books_its_risk_pnl_once_in_the_same_statement():
             -550.0, True, True,
         )
 
-        # If the risk write fails, the close rolls back with it.
-        third = await open_trade()
+        # If only the risk write fails, the valid close rolls back with it. The trade's own
+        # values fit NUMERIC(10,4); the day's running total is pushed past it instead.
+        day2 = dt.date(2026, 11, 20)
+        await db.pool.execute(
+            "INSERT INTO daily_risk_state (trade_date, underlying, realized_pnl)"
+            " VALUES ($1, 'SPX', 999000)", day2,
+        )
+        third = await open_trade(day2)
         with pytest.raises(asyncpg.exceptions.NumericValueOutOfRangeError):
-            await close(third, 1e12)  # past NUMERIC(10,4)
-        assert await db.pool.fetchval(
-            "SELECT status FROM butterfly_trades WHERE id = $1", third
-        ) == "OPEN"
+            await close(third, 2000.0)  # pnl 20.0 fits; 999000 + 2000 does not
+        row = await db.pool.fetchrow(
+            "SELECT status, exit_price, pnl, metadata FROM butterfly_trades WHERE id = $1",
+            third,
+        )
+        assert row["status"] == "OPEN" and row["exit_price"] is None and row["pnl"] is None
+        assert "exit_notification_status" not in json.loads(row["metadata"])
+        assert float((await risk(day2))["realized_pnl"]) == 999000.0
+        # Once the day has room, the same close succeeds exactly once.
+        await db.pool.execute(
+            "UPDATE daily_risk_state SET realized_pnl = 0 WHERE trade_date = $1", day2
+        )
+        assert await close(third, 2000.0) is True
+        assert await close(third, 2000.0) is False
+        assert float((await risk(day2))["realized_pnl"]) == 2000.0
     finally:
         await db.close()
         await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
