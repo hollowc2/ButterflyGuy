@@ -214,6 +214,22 @@ broker_flat() {
   docker exec -i "$PAPER_C" python - "$@" <"$REL/tools/deploy_broker_flat_check.py"
 }
 
+halt_entries() {
+  # Halt new entries (the risk gate's halted flag; exits are unaffected) and drain any
+  # entry already admitted, so no entry can start after the flatness reads that follow.
+  # Sets HALT_NOTE; returns halt-entries' status: 0 drained, 3 an admitted entry did not
+  # finish (it may be filling), anything else the halt itself failed.
+  act db_tool halt-entries --date "$DATE"
+  local rc=$?
+  case "$rc" in
+    0) HALT_NOTE="new entries halted" ;;
+    3) HALT_NOTE="new entries halted, but an admitted entry did not finish; it may be filling" ;;
+    *) HALT_NOTE="entry halt FAILED, new entries may still be ENABLED" ;;
+  esac
+  echo "$(ts) $HALT_NOTE"
+  return "$rc"
+}
+
 live_flat_for_stop() {
   # Schwab can still list expired 0DTE legs after the session ends.
   broker_flat --ignore-expired || { echo "$(ts) broker flatness check failed"; return 1; }
@@ -240,6 +256,11 @@ verify_live() {
   errs=$(grep -E '"level": "(error|critical)"|Traceback' <<<"$logs" | head -3)
   [ -z "$errs" ] || { echo "errors at startup: $errs"; return; }
   curl -sf "http://127.0.0.1:$LIVE_PORT/health" >/dev/null || { echo "metrics port $LIVE_PORT not answering"; return; }
+  # /health answers before the DB, startup reconcile and recovery; /ready only after them.
+  curl -sf --max-time 5 "http://127.0.0.1:$LIVE_PORT/ready" >/dev/null || {
+    echo "live bot not ready: $(curl -sS --max-time 5 "http://127.0.0.1:$LIVE_PORT/ready" 2>&1 | head -c 200)"
+    return
+  }
   [ "$(running "$PAPER_C")" = 1 ] && [ "$(running "$LIVE_C")" = 1 ] \
     || { echo "container count paper=$(running "$PAPER_C") live=$(running "$LIVE_C")"; return; }
   [ "$(paper_fingerprint)" = "$p0" ] || { echo "PAPER CONTAINER CHANGED"; return; }

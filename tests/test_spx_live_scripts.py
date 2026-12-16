@@ -778,6 +778,97 @@ def test_stop_live_refuses_when_not_flat_unless_forced(session):
     assert_paper_never_changed(session)
 
 
+def test_stop_live_halts_and_drains_entries_before_reading_flatness(session):
+    """Review 2026-12-15 finding 02: a stop could race an entry admitted after its reads."""
+    session.run("activate.sh")
+    before = len(session.calls())
+
+    result, out = session.run("stop-live.sh")
+
+    assert result.returncode == 0, out
+    calls = session.calls()[before:]
+    halts = [c for c in _db_tool_calls(session, "halt-entries") if c in calls]
+    assert len(halts) == 1 and halts[0][-2:] == ["--date", TODAY]
+    halt = calls.index(halts[0])
+    broker = next(i for i, c in enumerate(calls) if c[0] == "exec" and "--ignore-expired" in c)
+    check = next(i for i, c in enumerate(calls) if c in _db_tool_calls(session, "check"))
+    stop = next(i for i, c in enumerate(calls) if c[0] == "compose" and "stop" in c)
+    assert halt < broker < check < stop
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+    assert_paper_never_changed(session)
+
+
+@pytest.mark.parametrize(
+    "halt_rc,note",
+    [(3, "admitted entry did not finish"), (1, "entry halt FAILED")],
+    ids=["undrained", "halt-failed"],
+)
+def test_stop_live_refuses_until_entries_are_drained(session, halt_rc, note):
+    session.run("activate.sh")
+    session.state["halt_rc"] = halt_rc
+
+    result, out = session.run("stop-live.sh")
+
+    assert result.returncode == 1, out
+    assert note in out
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    assert not (session.dir / "STOPPED").exists()
+    assert note in session.notifications().splitlines()[-1]
+    assert_paper_never_changed(session)
+
+
+def test_forced_stop_skips_the_halt_and_stops_anyway(session):
+    session.run("activate.sh")
+    session.state.update(halt_rc=1, broker_rc=1)
+    before = len(_db_tool_calls(session, "halt-entries"))
+
+    result, out = session.run("stop-live.sh", FORCE="1")
+
+    assert result.returncode == 0, out
+    assert len(_db_tool_calls(session, "halt-entries")) == before
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+
+
+def test_closeout_halts_and_drains_entries_before_stopping(session):
+    session.run("activate.sh")
+    before = len(session.calls())
+
+    result, out = session.run("closeout.sh")
+
+    assert result.returncode == 0, out
+    calls = session.calls()[before:]
+    halt = next(i for i, c in enumerate(calls) if c in _db_tool_calls(session, "halt-entries"))
+    stop = next(i for i, c in enumerate(calls) if c[0] == "compose" and "stop" in c)
+    assert halt < stop
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+
+
+def test_closeout_with_an_undrained_entry_leaves_live_running(session):
+    session.run("activate.sh")
+    session.state["halt_rc"] = 3
+
+    result, out = session.run("closeout.sh")
+
+    assert result.returncode == 0, out
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    last = session.notifications().splitlines()[-1]
+    assert "not flat yet" in last and "admitted entry did not finish" in last
+
+
+def test_activation_requires_readiness_not_just_a_live_metrics_port(session):
+    """Review 2026-12-15 finding 16: /health answers before startup reconciliation ends."""
+    session.state["ready"] = {"status": "not_ready", "reason": "starting"}
+
+    result, out = session.run("activate.sh")
+
+    assert result.returncode == 1, out
+    assert "live bot not ready" in out and "starting" in out
+    assert len(_db_tool_calls(session, "halt-entries")) == 1
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+    assert not (session.dir / "VERIFIED").exists()
+    assert_paper_never_changed(session)
+
+
 def test_session_template_aborts_at_the_date_gate(session):
     session.env_file(DATE="YYYY-MM-DD")
     result, out = session.run("activate.sh")
@@ -1307,10 +1398,12 @@ def test_health_ready_ignores_lifecycle_reasons(session, reason):
 
 def test_health_ready_check_is_opt_in_and_disabling_it_breaks_the_streak(session):
     session.run("activate.sh")
+    activation_calls = len(session.curl_calls())  # activation itself requires /ready
     session.state["ready"] = {"status": "not_ready", "reason": "token_reload_unsafe"}
     assert session.run("health.sh")[0].returncode == 0
     assert session.run("health.sh")[0].returncode == 0
-    assert not any(call[-1].endswith("/ready") for call in session.curl_calls())
+    health_calls = session.curl_calls()[activation_calls:]
+    assert not any(call[-1].endswith("/ready") for call in health_calls)
     session.run("health.sh", CHECK_READY="1")
     session.run("health.sh")
     assert session.run("health.sh", CHECK_READY="1")[0].returncode == 0

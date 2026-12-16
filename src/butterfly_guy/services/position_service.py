@@ -44,6 +44,7 @@ from butterfly_guy.data.schemas import ButterflyCandidate, OptionQuote, TradeRec
 from butterfly_guy.data.schwab_client import (
     SCHWAB_CHAIN_SYMBOLS,
     SCHWAB_SPOT_SYMBOLS,
+    BrokerStateUnknownError,
     SchwabClientWrapper,
 )
 from butterfly_guy.db.queries import (
@@ -103,6 +104,9 @@ TELEMETRY_FAILURE_THRESHOLD = 5
 MANUAL_CLOSE_CHECK_POLLS = 5
 # Repeat the alert while an operator exit handoff is not yet saved on its trade.
 OPERATOR_EXIT_ALERT_REPEAT_SECONDS = 300.0
+# Saving a broker-filled exit: attempts of the guarded close, and the pause between them.
+EXIT_PERSIST_ATTEMPTS = 3
+EXIT_PERSIST_RETRY_SECONDS = 2.0
 ACTIVE_ORDER_STATUSES = (
     WORKING_ORDER_STATUSES | PARTIAL_FILL_STATUSES | CANCEL_PENDING_STATUSES
 )
@@ -110,6 +114,10 @@ ACTIVE_ORDER_STATUSES = (
 
 class SettlementEvidenceError(RuntimeError):
     """Raised when an open trade cannot be valued safely after market close."""
+
+
+class ExitPersistenceError(RuntimeError):
+    """A broker-filled exit could not be saved: the DB trade is still OPEN."""
 
 
 class BrokerCashSettlement(NamedTuple):
@@ -905,8 +913,8 @@ class PositionService:
                         # A broker fill is irreversible: never submit another exit,
                         # even if local persistence or secondary work fails.
                         exited = True
-                        closed = await self.trade_queries.close_trade(
-                            trade.trade_id,
+                        await self._close_filled_trade(
+                            trade,
                             exit_price,
                             exit_time,
                             signal.reason,
@@ -931,10 +939,6 @@ class PositionService:
                                 ),
                             },
                         )
-                        if not closed:
-                            raise RuntimeError(
-                                "broker exit fill did not close exactly one OPEN trade"
-                            )
 
                         await self._record_exit_metrics(pnl, trade)
 
@@ -1059,6 +1063,7 @@ class PositionService:
             except (
                 AmbiguousOrderError,
                 BrokerFillError,
+                ExitPersistenceError,
                 IntentPersistenceError,
                 PartialFillError,
                 TerminalOrderError,
@@ -1440,7 +1445,9 @@ class PositionService:
         """Return (closing fill, problem, operator active) for the fly in Schwab.
 
         Called only between bot exit attempts, so any working order on the legs
-        is the operator's.
+        is the operator's, and so is any filled closing order on them. Changed
+        positions alone are not operator evidence: Schwab can show a new fill's legs
+        late, and an incomplete read proves nothing, so either is only a problem.
         """
         expected = {
             trade.lower_symbol: trade.quantity,
@@ -1449,13 +1456,17 @@ class PositionService:
         }
         if len(expected) != 3 or not all(expected):
             return None, "trade has no broker leg symbols", False
-        snapshot = await self.schwab.get_account_snapshot()
-        positions = broker_option_positions(snapshot, self.config.strategy.underlying)
+        try:
+            snapshot = await self.schwab.get_account_snapshot()
+            positions = broker_option_positions(snapshot, self.config.strategy.underlying)
+            orders = await self.schwab.get_todays_orders()
+        except BrokerStateUnknownError as e:
+            return None, f"broker state unknown: {e}", False
         held = {symbol: positions.get(symbol, 0) for symbol in expected}
         flat = not any(held.values())
 
-        working, closes = False, []
-        for order in await self.schwab.get_todays_orders():
+        working, closed_legs, closes = False, False, []
+        for order in orders:
             legs = [
                 leg for node in walk_orders(order)
                 for leg in node.get("orderLegCollection") or []
@@ -1465,26 +1476,76 @@ class PositionService:
                 continue
             if order_statuses(order) & ACTIVE_ORDER_STATUSES:
                 working = True
-            if (
-                flat
-                and order.get("status") == "FILLED"
-                and symbols == set(expected)
-                and all(str(leg.get("instruction", "")).endswith("_TO_CLOSE") for leg in legs)
-            ):
-                closes.append(order)
+            closing = all(str(leg.get("instruction", "")).endswith("_TO_CLOSE") for leg in legs)
+            if order.get("status") == "FILLED" and closing:
+                closed_legs = True
+                if flat and symbols == set(expected):
+                    closes.append(order)
         if held == expected:
             return None, None, working
+        operator_active = working or closed_legs
         if not flat:
-            return None, f"held legs no longer match the fly: {held}", True
+            return None, f"held legs no longer match the fly: {held}", operator_active
         # The bot's own filled exit is adopted by its ladder, never here.
         if len(closes) != 1:
             return None, (
                 f"legs are flat but {len(closes)} filled closing fly orders were found"
-            ), True
+            ), operator_active
         try:
             return parse_broker_fill(closes[0], trade.quantity), None, True
         except BrokerFillError as e:
             return None, f"closing fly order has unusable fill evidence: {e}", True
+
+    async def _close_filled_trade(
+        self,
+        trade: TradeRecord,
+        exit_price: float,
+        exit_time: dt.datetime,
+        exit_reason: str,
+        pnl: float,
+        peak_value: float,
+        metadata: dict[str, Any],
+    ) -> None:
+        """Save a broker-filled exit with the guarded close, or raise ExitPersistenceError.
+
+        Only the idempotent DB close is retried, never the broker order. A close that
+        matches no OPEN row is accepted only when the row already holds this exit, as
+        it does when an earlier attempt committed but its reply was lost.
+        """
+        error = "the trade was not OPEN"
+        for attempt in range(EXIT_PERSIST_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(EXIT_PERSIST_RETRY_SECONDS)
+            try:
+                if await self.trade_queries.close_trade(
+                    trade.trade_id, exit_price, exit_time, exit_reason, pnl, peak_value,
+                    metadata=metadata,
+                ):
+                    return
+                rows = await self.trade_queries.get_trades_for_date(
+                    trade.trade_date, self.config.strategy.underlying
+                )
+            except Exception as e:
+                error = str(e)
+                log.error(
+                    "exit_fill_persist_failed",
+                    trade_id=trade.trade_id, attempt=attempt + 1, error=error,
+                )
+                continue
+            row = next((r for r in rows if r.get("id") == trade.trade_id), None)
+            if (
+                row is not None
+                and row.get("status") == "CLOSED"
+                and row.get("exit_price") is not None
+                # exit_price is NUMERIC(10,4): compare at the precision the row holds.
+                and math.isclose(float(row["exit_price"]), exit_price, abs_tol=1e-4)
+            ):
+                return
+            break  # The guarded close matched no OPEN row; retrying cannot help.
+        raise ExitPersistenceError(
+            f"broker exit fill for trade {trade.trade_id} at {exit_price:.2f} "
+            f"was not saved: {error}"
+        )
 
     async def _record_manual_close(
         self,
@@ -1494,8 +1555,8 @@ class PositionService:
     ) -> None:
         pnl = fill.net_fill_price - trade.entry_price
         peak = max(self._last_persisted_peak, trade.peak_value or 0.0)
-        closed = await self.trade_queries.close_trade(
-            trade.trade_id,
+        await self._close_filled_trade(
+            trade,
             fill.net_fill_price,
             fill.execution_time,
             "manual_close",
@@ -1507,8 +1568,6 @@ class PositionService:
                 "suppressed_exit_signal": suppressed_signal,
             },
         )
-        if not closed:
-            raise RuntimeError("manual close fill did not close exactly one OPEN trade")
         await self._record_exit_metrics(pnl, trade)
         await self._best_effort(
             "manual_close_event",

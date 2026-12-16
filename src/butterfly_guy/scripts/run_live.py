@@ -97,6 +97,7 @@ from butterfly_guy.services.notifier import (
     TelegramNotifier,
 )
 from butterfly_guy.services.position_service import (
+    ExitPersistenceError,
     PositionService,
     SettlementEvidenceError,
     broker_cash_settlement_from_transactions,
@@ -908,6 +909,7 @@ async def entry_loop(
                         (
                             BrokerFillError,
                             AmbiguousOrderError,
+                            ExitPersistenceError,
                             PartialFillError,
                             SettlementEvidenceError,
                             TerminalOrderError,
@@ -919,6 +921,8 @@ async def entry_loop(
                             condition = (
                                 "settlement_failure"
                                 if isinstance(exc, SettlementEvidenceError)
+                                else "reconciliation_failure"
+                                if isinstance(exc, ExitPersistenceError)
                                 else "broker_ambiguity"
                             )
                             await critical_notifier.notify_critical(condition)

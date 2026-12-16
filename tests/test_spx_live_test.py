@@ -515,16 +515,32 @@ async def test_bot_ladder_takeover_hands_off_and_adopts_operator_fill():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "orders", [[], [manual_close_order(), manual_close_order("FILLED", "TOS2")]]
+    "orders,operator_evidence",
+    [([], False), ([manual_close_order(), manual_close_order("FILLED", "TOS2")], True)],
+    ids=["positions-only", "two-operator-closes"],
 )
-async def test_unresolved_manual_close_alerts_once_and_never_trades(orders):
+async def test_unresolved_manual_close_alerts_once_and_never_trades(orders, operator_evidence):
+    """Flat legs alert either way; only order evidence hands the exit to the operator.
+
+    Review 2026-12-15 finding 01: flat legs with no closing order can be Schwab showing a
+    new fill late. The bot keeps its exit, and OrderManager re-reads the legs before any
+    exit order, so it never sends one against legs it does not hold.
+    """
     from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
 
     set_readiness(None)
     service = live_service([FLAT] * 6, [orders] * 6)
     telegram = await run_live_monitor(service, polls=25)
 
-    service.order_manager.execute_exit.assert_not_awaited()
+    if operator_evidence:
+        service.order_manager.execute_exit.assert_not_awaited()
+    else:
+        assert service.order_manager.execute_exit.await_count > 0
+    handoffs = [
+        c for c in service.trade_queries.merge_metadata.await_args_list
+        if "operator_exit" in c.args[1]
+    ]
+    assert len(handoffs) == int(operator_evidence)
     service.trade_queries.close_trade.assert_not_awaited()
     assert telegram.await_count == 1
     assert readiness_snapshot() == (False, "manual_close_unresolved")
@@ -692,7 +708,7 @@ def symbol_candidate():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "snapshot,orders",
-    [(HELD, [manual_close_order("WORKING")]), (FLAT, [manual_close_order()])],
+    [(HELD, [manual_close_order("WORKING")]), (FLAT, [manual_close_order()]), (FLAT, [])],
 )
 async def test_exit_ladder_never_submits_against_an_operator_close(snapshot, orders):
     from butterfly_guy.execution.order_manager import LiveSpread, OperatorExitTakeoverError
@@ -703,6 +719,22 @@ async def test_exit_ladder_never_submits_against_an_operator_close(snapshot, ord
     spread = LiveSpread(bid=0.4, mark=0.5, ask=0.6)
     with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=spread)):
         with pytest.raises(OperatorExitTakeoverError):
+            await om.execute_exit(symbol_candidate(), 0.5)
+    schwab.place_order.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_exit_ladder_sends_nothing_on_an_unknown_account():
+    """Review 2026-12-15 finding 01: unknown is neither a takeover nor permission to sell."""
+    from butterfly_guy.data.schwab_client import BrokerStateUnknownError
+    from butterfly_guy.execution.order_manager import LiveSpread
+
+    om, schwab = make_order_manager(make_settings())
+    schwab.get_account_snapshot.return_value = {}
+    schwab.get_todays_orders.return_value = []
+    spread = LiveSpread(bid=0.4, mark=0.5, ask=0.6)
+    with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=spread)):
+        with pytest.raises(BrokerStateUnknownError):
             await om.execute_exit(symbol_candidate(), 0.5)
     schwab.place_order.assert_not_called()
 

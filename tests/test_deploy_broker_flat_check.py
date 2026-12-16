@@ -21,7 +21,7 @@ def test_deploy_gate_checks_replacement_independently(replacement_status):
     client = Mock(
         initialize=AsyncMock(), close=AsyncMock(),
         _retry=AsyncMock(return_value=response),
-        get_account_snapshot=AsyncMock(return_value={}),
+        get_account_snapshot=AsyncMock(return_value={"securitiesAccount": {"positions": []}}),
     )
     with patch("butterfly_guy.data.schwab_client.SchwabClientWrapper", return_value=client):
         if replacement_status == "FILLED":
@@ -31,6 +31,25 @@ def test_deploy_gate_checks_replacement_independently(replacement_status):
                 RuntimeError, match="Broker has (active|unmapped|missing) SPX order"
             ):
                 runpy.run_path("tools/deploy_broker_flat_check.py")
+    client.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("snapshot", [{}, {"securitiesAccount": {}}])
+def test_deploy_gate_refuses_an_incomplete_account_snapshot(snapshot):
+    """Review 2026-12-15 finding 01: an unreadable account is not a flat one."""
+    from butterfly_guy.data.schwab_client import BrokerStateUnknownError
+
+    response = Mock()
+    response.json.return_value = []
+    client = Mock(
+        initialize=AsyncMock(), close=AsyncMock(),
+        _retry=AsyncMock(return_value=response),
+        get_account_snapshot=AsyncMock(return_value=snapshot),
+    )
+    with patch(
+        "butterfly_guy.data.schwab_client.SchwabClientWrapper", return_value=client
+    ), pytest.raises(BrokerStateUnknownError):
+        runpy.run_path("tools/deploy_broker_flat_check.py")
     client.close.assert_awaited_once()
 
 

@@ -230,10 +230,16 @@ class TradeService:
     ) -> tuple[Any, str] | None:
         conn = await self.trade_queries.db.pool.acquire()
         key = entry_lock_key(underlying, trade_date)
-        locked = await conn.fetchval(
-            "SELECT pg_try_advisory_lock(hashtext($1)::bigint)",
-            key,
-        )
+        try:
+            locked = await conn.fetchval(
+                "SELECT pg_try_advisory_lock(hashtext($1)::bigint)",
+                key,
+            )
+        except BaseException:
+            # The query may have taken the lock before failing; returning the
+            # connection to the pool resets it, which drops the lock.
+            await self._release_entry_lock_quietly((conn, key))
+            raise
         if locked:
             return conn, key
 
@@ -690,9 +696,13 @@ class TradeService:
                 if entry_lock is None:
                     return None
 
-                allowed, reason = await self.risk_engine.can_trade(
-                    buying_power=buying_power
-                )
+                try:
+                    allowed, reason = await self.risk_engine.can_trade(
+                        buying_power=buying_power
+                    )
+                except BaseException:
+                    await self._release_entry_lock_quietly(entry_lock)
+                    raise
                 if not allowed:
                     await self._release_entry_lock(*entry_lock)
                     await self.decision_queries.log_event(
@@ -729,61 +739,61 @@ class TradeService:
                             f"Entry fill {fill_price:.4f} exceeds configured "
                             f"{best.wing_width}-wide maximum {max_entry_price:.4f}"
                         )
-            except Exception:
+            except BaseException:  # cancellation too: a leaked lease keeps the lock
                 if entry_lock is not None:
                     await self._release_entry_lock_quietly(entry_lock)
                     entry_lock = None
                 raise
             if fill:
-                trade_data = {
-                    "underlying": underlying,
-                    "trade_date": expiration,
-                    "direction": direction,
-                    "wing_width": best.wing_width,
-                    "center_strike": best.center_strike,
-                    "lower_strike": best.lower_strike,
-                    "upper_strike": best.upper_strike,
-                    "entry_price": fill["fill_price"],
-                    "entry_time": fill["fill_time"],
-                    "lower_symbol": best.lower_symbol,
-                    "center_symbol": best.center_symbol,
-                    "upper_symbol": best.upper_symbol,
-                    "metadata": {
-                        "selection_method": selection_method,
-                        "entry_strategy": entry_strategy_snapshot(self.config),
-                        "entry_spot": spot_price,
-                        "entry_spot_timestamp": spot_fetched_at.isoformat(),
-                        "prev_close": previous_close,
-                        "vix": vix_price,
-                        "vix_timestamp": vix_ts.isoformat() if vix_ts else None,
-                        "selected_chain_snapshot_time": chain_fetched_at.isoformat(),
-                        "active_widths": effective_widths,
-                        "active_sigmas": list(sigmas),
-                        "per_width_bests": [
-                            {
-                                "width": c.wing_width,
-                                "center": c.center_strike,
-                                "cost": c.cost,
-                                "reward_risk": c.reward_risk,
-                            }
-                            for c in per_width_bests
-                        ],
-                        "entry_attempts": entry_attempts,
-                        "selection_parity": selection_parity_report,
-                        "broker_fill_evidence": fill.get("broker_fill_evidence"),
-                        **(
-                            {
-                                "paper_fill_model": fill["paper_fill_model"],
-                                "entry_execution_diagnostics": fill[
-                                    "execution_diagnostics"
-                                ],
-                            }
-                            if fill.get("paper_fill_model")
-                            else {}
-                        ),
-                    },
-                }
                 try:
+                    trade_data = {
+                        "underlying": underlying,
+                        "trade_date": expiration,
+                        "direction": direction,
+                        "wing_width": best.wing_width,
+                        "center_strike": best.center_strike,
+                        "lower_strike": best.lower_strike,
+                        "upper_strike": best.upper_strike,
+                        "entry_price": fill["fill_price"],
+                        "entry_time": fill["fill_time"],
+                        "lower_symbol": best.lower_symbol,
+                        "center_symbol": best.center_symbol,
+                        "upper_symbol": best.upper_symbol,
+                        "metadata": {
+                            "selection_method": selection_method,
+                            "entry_strategy": entry_strategy_snapshot(self.config),
+                            "entry_spot": spot_price,
+                            "entry_spot_timestamp": spot_fetched_at.isoformat(),
+                            "prev_close": previous_close,
+                            "vix": vix_price,
+                            "vix_timestamp": vix_ts.isoformat() if vix_ts else None,
+                            "selected_chain_snapshot_time": chain_fetched_at.isoformat(),
+                            "active_widths": effective_widths,
+                            "active_sigmas": list(sigmas),
+                            "per_width_bests": [
+                                {
+                                    "width": c.wing_width,
+                                    "center": c.center_strike,
+                                    "cost": c.cost,
+                                    "reward_risk": c.reward_risk,
+                                }
+                                for c in per_width_bests
+                            ],
+                            "entry_attempts": entry_attempts,
+                            "selection_parity": selection_parity_report,
+                            "broker_fill_evidence": fill.get("broker_fill_evidence"),
+                            **(
+                                {
+                                    "paper_fill_model": fill["paper_fill_model"],
+                                    "entry_execution_diagnostics": fill[
+                                        "execution_diagnostics"
+                                    ],
+                                }
+                                if fill.get("paper_fill_model")
+                                else {}
+                            ),
+                        },
+                    }
                     trade_id = await self.trade_queries.insert_trade(trade_data)
                     if (
                         not self.config.execution.paper_trading
@@ -802,6 +812,11 @@ class TradeService:
                     raise AmbiguousOrderError(
                         "broker fill was not fully persisted"
                     ) from exc
+                except BaseException:  # cancelled: startup reconciliation repairs the fill
+                    if entry_lock is not None:
+                        await self._release_entry_lock_quietly(entry_lock)
+                        entry_lock = None
+                    raise
                 record = TradeRecord(
                     trade_id=trade_id,
                     trade_date=expiration,

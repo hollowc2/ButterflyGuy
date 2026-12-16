@@ -43,7 +43,9 @@ p0=$(cat "$D/paper.fingerprint" 2>/dev/null)
 paper_note="paper untouched"
 [ -n "$p0" ] && [ "$(paper_fingerprint)" != "$p0" ] && paper_note="⚠️ PAPER CONTAINER CHANGED since activation"
 
-if live_flat_for_stop; then
+halt_entries
+halt_rc=$?
+if [ "$halt_rc" = 0 ] && live_flat_for_stop; then
   if stop_live; then
     notify "🏁 $LABEL $DATE closed: broker & $LIVE_DB flat, $ev, live container stopped, $paper_note.$artifact_note" || rc=1
   else
@@ -51,7 +53,7 @@ if live_flat_for_stop; then
     notify "🚨 $LABEL $DATE: flat but the live container did not stop. Check Helios: $D/closeout.log$artifact_note" || rc=1
   fi
 else
-  notify "⚠️ $LABEL $DATE: not flat yet (broker positions/orders or an open live trade, e.g. settlement not posted). Live container left running (no new entries after today). $ev. Stop it once flat: $D/stop-live.sh. $paper_note.$artifact_note" || rc=1
+  notify "⚠️ $LABEL $DATE: not flat yet (broker positions/orders or an open live trade, e.g. settlement not posted). Live container left running (no new entries after today; $HALT_NOTE). $ev. Stop it once flat: $D/stop-live.sh. $paper_note.$artifact_note" || rc=1
 fi
 echo "=== $(ts) close-out done"
 exit "$rc"

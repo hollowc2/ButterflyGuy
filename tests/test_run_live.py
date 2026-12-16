@@ -55,7 +55,10 @@ from butterfly_guy.scripts.run_live import (
     install_shutdown_handler,
     token_reload_loop,
 )
-from butterfly_guy.services.position_service import SettlementEvidenceError
+from butterfly_guy.services.position_service import (
+    ExitPersistenceError,
+    SettlementEvidenceError,
+)
 from butterfly_guy.strategy.regime_classifier import Regime
 
 LOWER = "SPXW  260625C06000000"
@@ -1232,6 +1235,10 @@ async def test_entry_loop_repeated_errors_degrade_and_recover(
         (
             SettlementEvidenceError("missing settlement evidence"),
             "settlement_failure",
+        ),
+        (
+            ExitPersistenceError("broker exit fill was not saved"),
+            "reconciliation_failure",
         ),
     ],
 )

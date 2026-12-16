@@ -60,6 +60,10 @@ class OrderRejectedError(RuntimeError):
         super().__init__(f"Schwab rejected order submit with HTTP {status_code}: {body}")
 
 
+class BrokerStateUnknownError(RuntimeError):
+    """A Schwab account or order read was incomplete: it proves neither flat nor changed."""
+
+
 class SchwabClientWrapper:
     """Async wrapper around schwab-py with retry and metrics."""
 
@@ -487,7 +491,9 @@ class SchwabClientWrapper:
             endpoint="get_orders_for_day",
         )
         data = resp.json()
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            raise BrokerStateUnknownError("Schwab order history response is not a list")
+        return data
 
     async def get_todays_orders(self) -> list[dict[str, Any]]:
         """Fetch all orders entered on the current Eastern session date."""

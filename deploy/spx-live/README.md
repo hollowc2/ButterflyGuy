@@ -7,10 +7,10 @@ is archived with the historical deployment records.
 
 | Script | When | Does |
 |---|---|---|
-| `activate.sh` | 06:35 PT, or by hand with Corey present | Runs the startup gates, tops up `daily_bars`, starts `butterfly_spx_live_app`, and verifies it and paper's fingerprint. Requires an image with `spx_live_db halt-entries`. On failed verification it tries to halt and drain new entries. It stops live only after a successful drain and flatness checks. Otherwise it keeps the bot running to manage any position. |
-| `closeout.sh` | 13:45 PT | Exports evidence and the paired paper/live report; stops live only when the broker and live DB are flat |
+| `activate.sh` | 06:35 PT, or by hand with Corey present | Runs the startup gates, tops up `daily_bars`, starts `butterfly_spx_live_app`, and verifies it and paper's fingerprint. Verification requires `/ready`, which answers only after startup reconciliation, not just `/health`. Requires an image with `spx_live_db halt-entries`. On failed verification it tries to halt and drain new entries. It stops live only after a successful drain and flatness checks. Otherwise it keeps the bot running to manage any position. |
+| `closeout.sh` | 13:45 PT | Exports evidence and the paired paper/live report; halts and drains new entries, then stops live only when the broker and live DB are flat |
 | `health.sh` | every 5 min | Watches from `ACTIVATED` through a confirmed `STOPPED`. Alerts if verification has no outcome after `WAIT_SECONDS` plus one minute. Also alerts on a stopped or halted bot, failed metrics or token checks, or a changed paper container. Alerts for a potentially unmanaged fly or an unresolved `ENTRY_HALT_FAILED` repeat every 15 min (`ALERT_REPEAT_MIN`). |
-| `stop-live.sh` | manual rollback | Stops live once flat. `FORCE=1` stops it anyway, which leaves any open position **unmanaged** |
+| `stop-live.sh` | manual rollback | Halts and drains new entries, then stops live once flat; otherwise refuses and alerts. `FORCE=1` skips both and stops it anyway, which leaves any open position **unmanaged** |
 
 None of them creates, recreates, restarts or stops `butterfly_spx_app`.
 `tests/test_spx_live_scripts.py` enforces this for every path.

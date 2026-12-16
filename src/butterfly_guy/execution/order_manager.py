@@ -28,6 +28,7 @@ from butterfly_guy.data.providers import OptionChainProvider
 from butterfly_guy.data.schemas import ButterflyCandidate
 from butterfly_guy.data.schwab_client import (
     SCHWAB_CHAIN_SYMBOLS,
+    BrokerStateUnknownError,
     OrderRejectedError,
     SchwabClientWrapper,
 )
@@ -100,20 +101,52 @@ def matches_underlying(symbol: str, underlying: str) -> bool:
     return normalized.startswith(underlying.upper())
 
 
+def _position_quantity(pos: dict, key: str) -> float:
+    value = pos.get(key, 0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise BrokerStateUnknownError(f"unreadable {key} in a Schwab position")
+    return float(value)
+
+
 def broker_option_positions(
     account_snapshot: dict[str, Any], underlying: str
 ) -> dict[str, float]:
-    acct = account_snapshot.get("securitiesAccount", account_snapshot)
+    """Net option quantity by symbol; raise BrokerStateUnknownError for an incomplete read.
+
+    Schwab leaves ``positions`` out of an account that holds none, so a missing list
+    means flat only on an otherwise complete account record (it has ``currentBalances``).
+    An entry that could be one of our legs but cannot be read is unknown, never zero.
+    """
+    acct = (
+        account_snapshot.get("securitiesAccount", account_snapshot)
+        if isinstance(account_snapshot, dict)
+        else None
+    )
+    if not isinstance(acct, dict):
+        raise BrokerStateUnknownError("Schwab account snapshot has no account")
+    raw_positions = acct.get("positions")
+    if raw_positions is None:
+        if "positions" in acct or not isinstance(acct.get("currentBalances"), dict):
+            raise BrokerStateUnknownError("Schwab account snapshot has no positions")
+        raw_positions = []
+    if not isinstance(raw_positions, list):
+        raise BrokerStateUnknownError("Schwab account positions are not a list")
     positions: dict[str, float] = {}
-    for pos in acct.get("positions") or []:
-        instrument = pos.get("instrument") or {}
-        if instrument.get("assetType") != "OPTION":
+    for pos in raw_positions:
+        instrument = pos.get("instrument") if isinstance(pos, dict) else None
+        if not isinstance(instrument, dict) or not instrument.get("assetType"):
+            raise BrokerStateUnknownError("Schwab position has no instrument type")
+        if instrument["assetType"] != "OPTION":
             continue
         symbol = str(instrument.get("symbol") or "")
+        if not symbol:
+            raise BrokerStateUnknownError("Schwab option position has no symbol")
         underlier = str(instrument.get("underlyingSymbol") or "")
         if matches_underlying(symbol, underlying) or matches_underlying(underlier, underlying):
-            quantity = float(pos.get("longQuantity") or 0) - float(
-                pos.get("shortQuantity") or 0
+            if "longQuantity" not in pos and "shortQuantity" not in pos:
+                raise BrokerStateUnknownError(f"Schwab position {symbol} has no quantity")
+            quantity = _position_quantity(pos, "longQuantity") - _position_quantity(
+                pos, "shortQuantity"
             )
             positions[symbol] = positions.get(symbol, 0) + quantity
     return {symbol: quantity for symbol, quantity in positions.items() if quantity}
@@ -663,11 +696,12 @@ class OrderManager:
         recorded, so submitting another entry could double the position.
         """
         try:
-            snapshot = await self.schwab.get_account_snapshot()
+            positions = broker_option_positions(
+                await self.schwab.get_account_snapshot(), self.underlying
+            )
         except Exception as e:
             log.warning("entry_position_check_failed", error=str(e))
             return False
-        positions = broker_option_positions(snapshot, self.underlying)
         if positions:
             log.error(
                 "entry_blocked_broker_positions_exist",

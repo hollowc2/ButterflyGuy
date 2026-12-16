@@ -52,16 +52,14 @@ container_env "$LIVE_C" | grep -E '^(BUTTERFLY_INSTANCE_ROLE|DATABASE__NAME|EXEC
 
 if [ -n "$fail" ]; then
   # The bot ran with orders enabled for WAIT_SECONDS and may hold a fly or be mid-entry.
-  # Halt new entries (the risk gate's halted flag; exits are unaffected) and drain any
-  # entry already admitted. Stop only once that is proven and the broker and the live DB
-  # are flat, checked after the drain. Anything uncertain keeps the bot managing.
-  db_tool halt-entries --date "$DATE"
+  # Halt and drain entries, then stop only once that is proven and the broker and the
+  # live DB are flat, checked after the drain. Anything uncertain keeps the bot managing.
+  halt_entries
   halt_rc=$?
+  entries=$HALT_NOTE
   case "$halt_rc" in
-    0) entries="new entries halted" ;;
-    3) entries="new entries halted, but an admitted entry did not finish; it may be filling" ;;
-    *) entries="entry halt FAILED, new entries may still be ENABLED"
-       act touch "$D/ENTRY_HALT_FAILED" ;;
+    0 | 3) ;;
+    *) act touch "$D/ENTRY_HALT_FAILED" ;;
   esac
   # Record the outcome after the halt attempt so health can detect an interruption before it.
   act touch "$D/VERIFY_FAILED"
