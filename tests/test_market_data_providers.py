@@ -4,12 +4,18 @@ import datetime as dt
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
+from prometheus_client import REGISTRY
 from schwab_gateway_sdk.client import (
     GatewayAuthenticationError,
+    GatewayConnectionTimeoutError,
+    GatewayMarketDataClient,
+    GatewayRateLimitError,
     GatewayResponseError,
     GatewayTimeoutError,
 )
+from schwab_gateway_sdk.models import OptionChainResponseV1
 
 from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
 from butterfly_guy.data.providers import (
@@ -216,10 +222,67 @@ async def test_gateway_provider_does_not_retry_deterministic_response_error() ->
 
 
 @pytest.mark.asyncio
-async def test_gateway_provider_retries_one_transient_timeout() -> None:
+async def test_gateway_provider_leaves_rate_limited_chain_for_next_poll() -> None:
+    expiration = dt.date(2026, 8, 24)
+    payload = OptionChainResponseV1.model_validate({
+        "option_chain": {
+            "symbol": "$XSP",
+            "expiration": expiration,
+            "underlying_price": 632.5,
+            "call_contract_count": 1,
+            "put_contract_count": 1,
+            "strike_count": 1,
+            "contracts": [
+                vars(_contract("CALL", "XSP CALL", 632.0)),
+                vars(_contract("PUT", "XSP PUT", 632.0)),
+            ],
+            "gateway_received_at": dt.datetime(2026, 8, 24, 15, tzinfo=dt.UTC),
+            "source": "schwab",
+            "stale": False,
+            "age_seconds": 0.2,
+        },
+    }).model_dump(mode="json")
+    responses = iter([
+        httpx.Response(
+            503, headers={"Retry-After": "1"}, json={"error": {"code": "upstream_rate_limited"}},
+        ),
+        httpx.Response(200, json=payload),
+    ])
+    requests = []
+    metric = "butterfly_gateway_cooldown_retries_suppressed_total"
+    suppressed_before = REGISTRY.get_sample_value(metric)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        return next(responses)
+
+    async with httpx.AsyncClient(
+        base_url="http://synthetic", transport=httpx.MockTransport(respond),
+    ) as http:
+        sdk = GatewayMarketDataClient("http://synthetic", "synthetic", client=http)
+        provider = GatewayAuthoritativeMarketDataProvider(sdk)
+
+        with patch("butterfly_guy.data.providers.asyncio.sleep", new=AsyncMock()) as sleep:
+            with pytest.raises(GatewayRateLimitError) as failure:
+                await provider.get_option_chain("XSP", expiration)
+            assert failure.value.retry_after_seconds == 1
+            assert requests == ["/v1/option-chain"]
+            sleep.assert_not_awaited()
+            assert REGISTRY.get_sample_value(metric) == suppressed_before + 1
+
+        chain, observation = await provider.get_option_chain_observed("XSP", expiration)
+
+    assert requests == ["/v1/option-chain"] * 2
+    assert chain["underlyingPrice"] == 632.5
+    assert observation.age_seconds == 0.2 and observation.stale is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout_type", [GatewayTimeoutError, GatewayConnectionTimeoutError])
+async def test_gateway_provider_retries_one_transient_timeout(timeout_type) -> None:
     gateway = AsyncMock()
     gateway.get_spot.side_effect = [
-        GatewayTimeoutError("upstream timed out"),
+        timeout_type("upstream timed out"),
         SimpleNamespace(spot=_observation(symbol="$SPX", price=6300.0)),
     ]
     provider = GatewayAuthoritativeMarketDataProvider(

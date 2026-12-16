@@ -281,7 +281,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.6.0" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "pyyaml", specifier = ">=6.0.0" },
-    { name = "schwab-gateway-sdk", git = "https://github.com/hollowc2/SchwabGateway.git?subdirectory=packages%2Fsdk&rev=0d0125e51266740de0f43c72b540002a4dcfc25d" },
+    { name = "schwab-gateway-sdk", git = "https://github.com/hollowc2/SchwabGateway.git?subdirectory=packages%2Fsdk&rev=0f3993d98aa25cb49278bbea49a12633ecb9ab72" },
     { name = "schwab-py", specifier = ">=1.4.0" },
     { name = "schwab-token-store", git = "https://github.com/hollowc2/SchwabGateway.git?subdirectory=packages%2Ftoken-store&tag=v0.1.0" },
     { name = "scipy", specifier = ">=1.14.0" },
@@ -1988,8 +1988,8 @@ wheels = [
 
 [[package]]
 name = "schwab-gateway-sdk"
-version = "0.8.0"
-source = { git = "https://github.com/hollowc2/SchwabGateway.git?subdirectory=packages%2Fsdk&rev=0d0125e51266740de0f43c72b540002a4dcfc25d#0d0125e51266740de0f43c72b540002a4dcfc25d" }
+version = "0.8.4"
+source = { git = "https://github.com/hollowc2/SchwabGateway.git?subdirectory=packages%2Fsdk&rev=0f3993d98aa25cb49278bbea49a12633ecb9ab72#0f3993d98aa25cb49278bbea49a12633ecb9ab72" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
