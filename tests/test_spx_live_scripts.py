@@ -54,14 +54,36 @@ def token():
     path = os.environ["FAKE_TOKEN"]
     return f"{os.stat(path).st_ino} {hashlib.sha256(open(path, 'rb').read()).hexdigest()}"
 
+def by_id(container_id):
+    """The container name a current container id belongs to, or None (removed/replaced)."""
+    ids = {state.get("ids", {}).get(n, n + "-id"): n for n in state["running"]}
+    return ids.get(container_id)
+
 cmd = args[0]
 if cmd == "ps":
+    if state.get("ps_rc", 0):
+        sys.exit(state["ps_rc"])  # the daemon is unreachable: no output at all
     name = args[args.index("--filter") + 1].split("^", 1)[1].rstrip("$")
     if state["running"].get(name):
         print(name)
+elif cmd == "stop":
+    if state.get("stop_rc", 0):
+        sys.exit(state["stop_rc"])
+    name = by_id(args[1])
+    if name is None:
+        print(f"Error: No such container: {args[1]}", file=sys.stderr)
+        sys.exit(1)
+    state["running"][name] = False
+    save()
+    print(args[1])
 elif cmd == "inspect":
     fmt, name = args[2], args[3]
-    if "Config.Env" in fmt:
+    if fmt == "{{.State.Running}}":
+        name = by_id(name) or name
+        if name not in state["running"]:
+            sys.exit(1)
+        print("true" if state["running"][name] else "false")
+    elif "Config.Env" in fmt:
         if "{{.Id}}" in fmt:
             print(state.get("ids", {}).get(name, name + "-id"))
         print("\n".join(state["env"][name]))
@@ -122,6 +144,8 @@ elif cmd == "logs":
     if state.get("logs_rc", 0):
         sys.exit(state["logs_rc"])
     print(state["logs"])
+    state.update(state.pop("after_logs", {}))  # e.g. the container is replaced meanwhile
+    save()
 elif cmd == "compose":
     if "up" in args:
         state["running"]["butterfly_spx_live_app"] = True
@@ -280,7 +304,9 @@ def assert_paper_never_changed(session):
     """The invariant: docker calls that change state only ever address the live service."""
     for call in session.calls():
         joined = " ".join(call)
-        assert call[0] in {"ps", "inspect", "image", "exec", "logs", "compose"}, joined
+        assert call[0] in {"ps", "inspect", "image", "exec", "logs", "compose", "stop"}, joined
+        if call[0] == "stop":  # a guarded stop, bound to the verified live container's id
+            assert call[1:] != ["butterfly_spx_app"] and "paperid" not in call[1], joined
         if call[0] == "compose":
             assert "-p" not in call and "infra" != call[call.index("--project-directory") + 1]
             files = [call[i + 1] for i, a in enumerate(call) if a == "-f"]
@@ -411,6 +437,11 @@ def test_failed_verification_stops_only_the_live_container(session, change, reas
     assert_paper_never_changed(session)
 
 
+def _is_stop(call):
+    """A stop of the live container: by compose service, or (guarded) by verified id."""
+    return (call[0] == "compose" and "stop" in call) or call[0] == "stop"
+
+
 def _db_tool_calls(session, sub):
     return [
         c for c in session.calls()
@@ -445,7 +476,7 @@ def test_failed_verification_halts_and_drains_entries_before_stopping_a_flat_bot
     # Flatness is read after the drain, then the stop.
     broker = max(i for i, c in enumerate(calls) if c[0] == "exec" and "--ignore-expired" in c)
     check = max(i for i, c in enumerate(calls) if c in _db_tool_calls(session, "check"))
-    stop = next(i for i, c in enumerate(calls) if c[0] == "compose" and "stop" in c)
+    stop = next(i for i, c in enumerate(calls) if _is_stop(c))
     assert halt < broker < check < stop
     assert session.state["running"]["butterfly_spx_live_app"] is False
     assert (session.dir / "STOPPED").exists()
@@ -619,11 +650,7 @@ def test_failed_activation_stop_leaves_health_watching(session):
 def test_failed_stop_keeps_health_monitoring_on(session):
     """Review 2026-11-20 finding 4: STOPPED is written only after a confirmed stop."""
     session.run("activate.sh")
-    fake = session.dir.parent / "bin" / "docker"
-    fake.write_text(fake.read_text().replace(
-        '    elif "stop" in args:\n',
-        '    elif "stop" in args:\n        sys.exit(1)\n',
-    ))
+    session.state["stop_rc"] = 1  # the (id-bound, Phase 1C) docker stop fails
 
     result, out = session.run("stop-live.sh")
 
@@ -760,7 +787,7 @@ def test_closeout_passes_each_containers_429_count_to_the_paired_report(session)
 
 def test_closeout_when_not_flat_leaves_live_running(session):
     session.run("activate.sh")
-    session.state["check_rc"] = 1
+    session.state["check_rc"] = 3  # read fine: an open trade (Phase 1C: 1 is a failure)
 
     result, out = session.run("closeout.sh")
 
@@ -798,7 +825,7 @@ def test_stop_live_halts_and_drains_entries_before_reading_flatness(session):
     halt = calls.index(halts[0])
     broker = next(i for i, c in enumerate(calls) if c[0] == "exec" and "--ignore-expired" in c)
     check = next(i for i, c in enumerate(calls) if c in _db_tool_calls(session, "check"))
-    stop = next(i for i, c in enumerate(calls) if c[0] == "compose" and "stop" in c)
+    stop = next(i for i, c in enumerate(calls) if _is_stop(c))
     assert halt < broker < check < stop
     assert session.state["running"]["butterfly_spx_live_app"] is False
     assert_paper_never_changed(session)
@@ -844,7 +871,7 @@ def test_closeout_halts_and_drains_entries_before_stopping(session):
     assert result.returncode == 0, out
     calls = session.calls()[before:]
     halt = next(i for i, c in enumerate(calls) if c in _db_tool_calls(session, "halt-entries"))
-    stop = next(i for i, c in enumerate(calls) if c[0] == "compose" and "stop" in c)
+    stop = next(i for i, c in enumerate(calls) if _is_stop(c))
     assert halt < stop
     assert session.state["running"]["butterfly_spx_live_app"] is False
 
@@ -1545,7 +1572,7 @@ def test_guarded_stop_refuses_another_sessions_container(
     assert result.returncode == 1, out
     assert missing in out
     assert _db_tool_calls(session, "halt-entries") == []  # never drains the wrong session
-    assert not [c for c in session.calls() if c[0] == "compose" and "stop" in c]
+    assert not [c for c in session.calls() if _is_stop(c)]
     assert session.state["running"]["butterfly_spx_live_app"] is True
     assert not (session.dir / "STOPPED").exists()
     last = session.notifications().splitlines()[-1]
@@ -1575,7 +1602,7 @@ def test_guarded_stop_refuses_a_container_replaced_during_its_checks(session, sc
     assert result.returncode == 1, out
     assert "replaced" in out
     assert len(_db_tool_calls(session, "halt-entries")) == 1
-    assert not [c for c in session.calls() if c[0] == "compose" and "stop" in c]
+    assert not [c for c in session.calls() if _is_stop(c)]
     assert session.state["running"]["butterfly_spx_live_app"] is True
     assert "REFUSED" in session.notifications().splitlines()[-1]
 
@@ -1655,7 +1682,7 @@ def test_closeout_with_a_failed_entry_halt_fails_and_leaves_live_running(session
 
 def test_closeout_drained_but_not_flat_stays_a_deliberate_hold(session):
     session.run("activate.sh")
-    session.state["check_rc"] = 1
+    session.state["check_rc"] = 3
 
     result, out = session.run("closeout.sh")
 
@@ -1663,3 +1690,75 @@ def test_closeout_drained_but_not_flat_stays_a_deliberate_hold(session):
     assert session.state["running"]["butterfly_spx_live_app"] is True
     last = session.notifications().splitlines()[-1]
     assert "not flat yet" in last and "new entries halted" in last
+
+
+# --- Review 2026-12-15 Phase 1C, finding 02: the stop acts on what was verified -------
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+def test_guarded_stop_stops_the_verified_container_by_id(session, script):
+    _running_live(session, _live_env())
+
+    result, out = session.run(script)
+
+    assert result.returncode == 0, out
+    stops = [c for c in session.calls() if _is_stop(c)]
+    assert stops == [["stop", "butterfly_spx_live_app-id"]]  # never by service name
+    assert session.state["running"]["butterfly_spx_live_app"] is False
+    assert (session.dir / "STOPPED").exists()
+    assert_paper_never_changed(session)
+
+
+def test_stop_live_never_stops_a_container_that_replaced_the_verified_one(session):
+    """Codex: replaced while the logs were saved, after the last identity check."""
+    _running_live(session, _live_env())
+    session.state["after_logs"] = {"ids": {"butterfly_spx_live_app": "replacement-id"}}
+
+    result, out = session.run("stop-live.sh")
+
+    assert result.returncode == 1, out
+    assert [c for c in session.calls() if _is_stop(c)] == [["stop", "butterfly_spx_live_app-id"]]
+    assert session.state["running"]["butterfly_spx_live_app"] is True  # B: never stopped
+    assert not (session.dir / "STOPPED").exists()
+    assert "did not stop" in session.notifications().splitlines()[-1]
+
+
+@pytest.mark.parametrize("script", GUARDED_STOPS)
+def test_guarded_stop_fails_when_docker_cannot_say_what_is_running(session, script):
+    """Codex: a failed `docker ps` read as 0 running containers, so exit 0."""
+    _running_live(session, _live_env())
+    session.state["ps_rc"] = 1
+
+    result, out = session.run(script)
+
+    assert result.returncode == 1, out
+    assert "nothing to close out" not in out and "live container not running" not in out
+    assert _db_tool_calls(session, "halt-entries") == []
+    assert not [c for c in session.calls() if _is_stop(c)]
+    assert "Docker" in session.notifications().splitlines()[-1]
+
+
+@pytest.mark.parametrize("failure", ["broker_rc", "check_rc"])
+def test_closeout_that_cannot_read_flatness_fails_instead_of_waiting(session, failure):
+    """Codex: an auth failure or DB outage read as "not flat yet" with exit 0."""
+    session.run("activate.sh")
+    session.state[failure] = 1
+
+    result, out = session.run("closeout.sh")
+
+    assert result.returncode == 1, out
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    last = session.notifications().splitlines()[-1]
+    assert "could not read" in last and "not flat yet" not in last
+
+
+@pytest.mark.parametrize("failure", ["broker_rc", "check_rc"])
+def test_closeout_that_reads_an_open_position_waits_with_exit_0(session, failure):
+    session.run("activate.sh")
+    session.state[failure] = 3
+
+    result, out = session.run("closeout.sh")
+
+    assert result.returncode == 0, out
+    assert session.state["running"]["butterfly_spx_live_app"] is True
+    assert "not flat yet" in session.notifications().splitlines()[-1]

@@ -191,7 +191,11 @@ db_tool() {
 }
 
 running() {
-  docker ps --filter "name=^$1\$" --filter status=running --format '{{.Names}}' | wc -l | tr -d ' '
+  # Prints 1 or 0. Prints nothing and fails when Docker cannot be asked: unknown is
+  # neither running nor stopped.
+  local names
+  names=$(docker ps --filter "name=^$1\$" --filter status=running --format '{{.Names}}') || return 1
+  if [ -n "$names" ]; then wc -l <<<"$names" | tr -d ' '; else echo 0; fi
 }
 
 container_env() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1"; }
@@ -274,9 +278,24 @@ same_live_container() {
 }
 
 live_flat_for_stop() {
+  # 0 flat; 3 read fine but not flat (a position, an active order or an open trade);
+  # 1 a check could not read or classify its state. Both checks exit 3 when not flat.
   # Schwab can still list expired 0DTE legs after the session ends.
-  broker_flat --ignore-expired || { echo "$(ts) broker flatness check failed"; return 1; }
-  db_tool check "${CHECK_ARGS[@]}" || { echo "$(ts) $LIVE_DB flatness check failed"; return 1; }
+  local rc
+  broker_flat --ignore-expired
+  rc=$?
+  if [ "$rc" != 0 ]; then
+    [ "$rc" = 3 ] && echo "$(ts) broker is not flat" && return 3
+    echo "$(ts) broker flatness check FAILED (exit $rc)"
+    return 1
+  fi
+  db_tool check "${CHECK_ARGS[@]}"
+  rc=$?
+  if [ "$rc" != 0 ]; then
+    [ "$rc" = 3 ] && echo "$(ts) $LIVE_DB is not flat" && return 3
+    echo "$(ts) $LIVE_DB flatness check FAILED (exit $rc)"
+    return 1
+  fi
 }
 
 verify_live() {
@@ -341,8 +360,17 @@ stop_live() {
   # The v2 rollback: stop (never rm) the live container so its logs survive; never paper.
   # STOPPED tells health.sh the stop was deliberate, so it is written only once the
   # container is confirmed down; a failed stop leaves health monitoring on.
-  echo "$(ts) stopping $LIVE_C"
-  act compose stop app_spx_live
-  [ "$DRY_RUN" = 1 ] || [ "$(running "$LIVE_C")" = 0 ] || return 1
+  # A guarded stop (check_live_session set LIVE_ID) stops exactly the container it
+  # verified and drained, by id: a replacement under the same name is never touched.
+  if [ -n "${LIVE_ID:-}" ]; then
+    echo "$(ts) stopping $LIVE_C ($LIVE_ID)"
+    act docker stop "$LIVE_ID" || return 1
+    [ "$DRY_RUN" = 1 ] \
+      || [ "$(docker inspect -f '{{.State.Running}}' "$LIVE_ID" 2>/dev/null)" = false ] || return 1
+  else
+    echo "$(ts) stopping $LIVE_C"
+    act compose stop app_spx_live
+    [ "$DRY_RUN" = 1 ] || [ "$(running "$LIVE_C")" = 0 ] || return 1
+  fi
   act touch "$D/STOPPED"
 }

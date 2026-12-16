@@ -1,4 +1,4 @@
-"""Independent review 2026-12-15, Phase 1C: Codex's review of Phase 1B (01D, 01E, 02C, 07B, 07D).
+"""Independent review 2026-12-15, Phase 1C: Codex's review of Phase 1B (01D, 01E, 07B, 07D).
 
 docs/reviews/2026-12-15-remediation-tracker.md records each verdict and reproduction. The
 ownership tests run the real position monitor against the real OrderManager on one
@@ -237,3 +237,34 @@ def test_order_identity_fixtures_name_the_fly_legs():
             LOWER, CENTER, UPPER,
         }
     assert dt.datetime.fromisoformat("2026-10-30T15:00:00+00:00") > ENTRY_TIME
+
+
+# --- 02C: the DB gate says "not flat" (3) apart from "could not check" (1) -----------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result,code",
+    [
+        ({"ok": True, "schema_at_head": True, "paper_trades": 0}, 0),
+        ({"ok": False, "schema_at_head": True, "open_spx_trades": 1, "paper_trades": 0}, 3),
+        ({"ok": False, "schema_at_head": True, "nonterminal_spx_intents": 1,
+          "paper_trades": 0}, 3),
+        ({"ok": False, "schema_at_head": False}, 1),  # not a flatness answer
+        ({"ok": False, "schema_at_head": True, "paper_trades": 2}, 1),
+    ],
+    ids=["flat", "open-trade", "open-intent", "schema", "paper-rows"],
+)
+async def test_live_db_check_exit_code_separates_not_flat_from_failure(
+    monkeypatch, result, code
+):
+    from butterfly_guy.core.config import AppConfig
+    from butterfly_guy.scripts import spx_live_db
+
+    monkeypatch.setattr(spx_live_db, "load_config", lambda _path: AppConfig())
+    monkeypatch.setattr(
+        spx_live_db, "connect_read_only", AsyncMock(return_value=MagicMock(close=AsyncMock()))
+    )
+    monkeypatch.setattr(spx_live_db, "check", AsyncMock(return_value=result))
+
+    assert await spx_live_db._main(["check", "--db", "butterfly_guy_spx_live"]) == code

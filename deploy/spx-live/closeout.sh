@@ -6,7 +6,12 @@ source "$(dirname "$0")/common.sh"
 open_log closeout
 echo "=== $(ts) close-out start: $LABEL $DATE"
 
-if [ "$(running "$LIVE_C")" = 0 ]; then
+if ! state=$(running "$LIVE_C"); then
+  echo "$(ts) FAILED: Docker could not list containers"
+  notify "🚨 $LABEL $DATE close-out FAILED: Docker could not say whether the live container is running; nothing was halted, exported or stopped. Check Helios: $D/closeout.log" || true
+  exit 1
+fi
+if [ "$state" = 0 ]; then
   echo "$(ts) live container not running; nothing to close out"
   exit 0
 fi
@@ -49,15 +54,20 @@ p0=$(cat "$D/paper.fingerprint" 2>/dev/null)
 paper_note="paper untouched"
 [ -n "$p0" ] && [ "$(paper_fingerprint)" != "$p0" ] && paper_note="⚠️ PAPER CONTAINER CHANGED since activation"
 
-# Exit status: 0 stopped, or deliberately left running because it is not flat yet (e.g.
-# settlement not posted); 1 a failure (halt, stop, identity, artifacts or notification);
-# 3 halted, but an admitted entry did not finish and may be filling.
+# Exit status: 0 stopped, or deliberately left running because it is read as not flat yet
+# (e.g. settlement not posted); 1 a failure (halt, a flatness read, stop, identity,
+# artifacts or notification); 3 halted, but an admitted entry did not finish.
 halt_entries
 halt_rc=$?
+flat_rc=
+[ "$halt_rc" = 0 ] && { live_flat_for_stop; flat_rc=$?; }
 if [ "$halt_rc" != 0 ]; then
   [ "$halt_rc" = 3 ] && rc=3 || rc=1
   notify "🚨 $LABEL $DATE close-out: $HALT_NOTE. Flatness was not checked; the live container was LEFT RUNNING to manage any position. Check ToS and Helios now; stop it once flat: $D/stop-live.sh. $ev. $paper_note.$artifact_note" || rc=1
-elif ! live_flat_for_stop; then
+elif [ "$flat_rc" != 0 ] && [ "$flat_rc" != 3 ]; then
+  rc=1
+  notify "🚨 $LABEL $DATE close-out: could not read whether the broker and $LIVE_DB are flat (a check failed: auth, broker response or DB). Live container LEFT RUNNING ($HALT_NOTE). Check Helios: $D/closeout.log. $ev. $paper_note.$artifact_note" || rc=1
+elif [ "$flat_rc" = 3 ]; then
   notify "⚠️ $LABEL $DATE: not flat yet (broker positions/orders or an open live trade, e.g. settlement not posted). Live container left running ($HALT_NOTE; none after today). $ev. Stop it once flat: $D/stop-live.sh. $paper_note.$artifact_note" || rc=1
 elif ! same_live_container; then
   rc=1

@@ -10,6 +10,9 @@ verbatim from the retired deploy.yml "Check runtime is flat" step.
 `python - --ignore-expired` (SPX live close-out and stop only) skips option positions that
 have already expired: Schwab lists a cash-settled 0DTE leg until its overnight posting.
 Active orders still fail, and so does any unexpired or unparseable position.
+
+Exit status: 0 flat; 3 read fine but not flat (a position or an active order); anything
+else (1, a traceback) means the account could not be read or classified.
 """
 import asyncio
 import datetime as dt
@@ -34,6 +37,10 @@ from butterfly_guy.scripts.run_live import (
 )
 
 OCC_EXPIRY = re.compile(r"(\d{2})(\d{2})(\d{2})[CP]\d{8}$")
+
+
+class NotFlatError(RuntimeError):
+    """Schwab was read and holds a position or an active order: exit 3, not a read failure."""
 
 
 def expired(symbol: str, now: dt.datetime) -> bool:
@@ -91,7 +98,7 @@ async def check() -> None:
                     print(f"ignoring {len(skipped)} expired {underlying} leg(s): {skipped}")
                 positions = {s: q for s, q in positions.items() if s not in skipped}
             if positions:
-                raise RuntimeError(
+                raise NotFlatError(
                     f"Broker has {len(positions)} {underlying} option "
                     "position(s) while the DB is flat"
                 )
@@ -120,11 +127,15 @@ async def check() -> None:
                     f"Broker has unmapped {underlying} order status(es)"
                 )
             if statuses & active_statuses:
-                raise RuntimeError(
+                raise NotFlatError(
                     f"Broker has active {underlying} order(s)"
                 )
     finally:
         await schwab.close()
 
 
-asyncio.run(check())
+try:
+    asyncio.run(check())
+except NotFlatError as e:
+    print(f"NOT FLAT: {e}", file=sys.stderr)
+    sys.exit(3)

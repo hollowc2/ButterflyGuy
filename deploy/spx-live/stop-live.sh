@@ -8,7 +8,12 @@ source "$(dirname "$0")/common.sh"
 open_log stop-live
 echo "=== $(ts) stop-live start: $LABEL $DATE"
 
-if [ "$(running "$LIVE_C")" = 0 ]; then
+if ! state=$(running "$LIVE_C"); then
+  echo "$(ts) FAILED: Docker could not list containers; nothing was stopped"
+  notify "🚨 $LABEL $DATE: stop-live FAILED: Docker could not say whether the live container is running; nothing was halted or stopped. Check Helios: $D/stop-live.log"
+  exit 1
+fi
+if [ "$state" = 0 ]; then
   echo "$(ts) live container not running"
   exit 0
 fi
@@ -23,7 +28,7 @@ if [ "${FORCE:-0}" != 1 ]; then
   # Without the drain an entry admitted after the flatness reads could fill unmanaged.
   halt_entries
   [ "$?" = 0 ] || refuse "$HALT_NOTE"
-  live_flat_for_stop || refuse "could not confirm flatness ($HALT_NOTE)"
+  live_flat_for_stop || refuse "could not confirm flatness ($HALT_NOTE)"  # 3 not flat, 1 unread
   same_live_container || refuse "the live container was replaced during the checks ($HALT_NOTE)"
 fi
 act save_logs "$D" || echo "$(ts) saving container logs FAILED"

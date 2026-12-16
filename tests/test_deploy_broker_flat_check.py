@@ -26,10 +26,12 @@ def test_deploy_gate_checks_replacement_independently(replacement_status):
     with patch("butterfly_guy.data.schwab_client.SchwabClientWrapper", return_value=client):
         if replacement_status == "FILLED":
             runpy.run_path("tools/deploy_broker_flat_check.py")
-        else:
-            with pytest.raises(
-                RuntimeError, match="Broker has (active|unmapped|missing) SPX order"
-            ):
+        elif replacement_status == "WORKING":  # read fine, not flat: exit 3 (Phase 1C)
+            with pytest.raises(SystemExit) as stopped:
+                runpy.run_path("tools/deploy_broker_flat_check.py")
+            assert stopped.value.code == 3
+        else:  # unknown is a failure to read, not "not flat"
+            with pytest.raises(RuntimeError, match="Broker has (unmapped|missing) SPX order"):
                 runpy.run_path("tools/deploy_broker_flat_check.py")
     client.close.assert_awaited_once()
 
@@ -94,5 +96,6 @@ def test_close_out_gate_ignores_only_expired_legs(argv, symbol, now, flat):
         if flat:
             runpy.run_path("tools/deploy_broker_flat_check.py")
         else:
-            with pytest.raises(RuntimeError, match="position"):
+            with pytest.raises(SystemExit) as stopped:
                 runpy.run_path("tools/deploy_broker_flat_check.py")
+            assert stopped.value.code == 3  # read fine, holds a position (Phase 1C)

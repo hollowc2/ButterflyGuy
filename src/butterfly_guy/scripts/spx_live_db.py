@@ -446,6 +446,12 @@ async def _main(argv: list[str] | None = None) -> int:
             finally:
                 await conn.close()
             ok = result["ok"]
+            # Read fine but not flat (an open trade or intent): 3, apart from a failure.
+            if not ok and result.get("schema_at_head") and not (
+                result.get("paper_trades") and not args.allow_paper_trades
+            ):
+                print(json.dumps(result, default=str, sort_keys=True))
+                return 3
     except LiveDbError as e:
         print(json.dumps({"ok": False, "refused": str(e)}))
         return 2
