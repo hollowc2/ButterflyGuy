@@ -3,12 +3,16 @@
 docs/reviews/2026-12-15-remediation-tracker.md records each verdict and reproduction.
 """
 
+import itertools
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
 from butterfly_guy.execution.order_manager import IntentPersistenceError, LiveSpread
 from tests.test_order_manager import make_order_manager, make_settings
+from tests.test_review_20261215_phase1b import _reads, _run, _trade, real_exit_service
 from tests.test_review_20261215_phase1d import ASK, BID, MARK, _Sim
 from tests.test_spx_live_test import ENTRY_TIME, HELD, symbol_candidate
 
@@ -136,3 +140,58 @@ async def test_quote_preparation_reaching_deadline_without_intents_skips_submiss
     om._record_execution_quote = slow_quote
     assert await _exit(om, sim) is None
     assert sim.limits == [0.50]
+
+
+# --- 01M: unknown broker state never hands the operator the exit --------------------
+
+
+@pytest.mark.asyncio
+async def test_unknown_broker_state_alert_keeps_the_exit_with_the_bot():
+    """Codex: two failed reads sent "close the DB row by hand"; then the bot exited itself."""
+    set_readiness(None)
+    service = real_exit_service(
+        [RuntimeError("API call failed after 3 retries: 503")] * 2 + [HELD] * 10,
+        _reads([]),
+    )
+    polls = itertools.count()
+    service.state_machine.evaluate.side_effect = lambda _state: (
+        SimpleNamespace(reason="trailing_drawdown", urgency="NORMAL")
+        if next(polls) >= 10 else None
+    )
+    telegram = await _run(service, polls=14)
+    seen = [call.args[0] for call in telegram.await_args_list]
+
+    assert len(seen) == 1
+    assert "close the DB row by hand" not in seen[0]
+    assert "still owns this exit" in seen[0]
+    assert readiness_snapshot() == (True, None)
+    assert service.schwab.place_order.await_count == 1  # the bot's own exit, after recovery
+    assert service.trade_queries.close_trade.await_args.args[3] == "trailing_drawdown"
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_unknown_broker_state_uses_its_own_readiness_reason():
+    set_readiness(None)
+    service = real_exit_service(RuntimeError("API call failed after 3 retries"), _reads([]))
+    service.state_machine.evaluate.side_effect = lambda _state: None  # no exit signal
+
+    await _run(service, polls=6)
+
+    assert readiness_snapshot() == (False, "broker_state_unknown")
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_restored_handoff_stays_with_operator_during_failed_reads():
+    set_readiness(None)
+    trade = _trade()
+    trade.operator_exit = True
+    service = real_exit_service(RuntimeError("broker unavailable"), _reads([]))
+    telegram = await _run(service, polls=6, trade=trade)
+
+    assert readiness_snapshot() == (False, "manual_close_unresolved")
+    assert "operator owns this exit" in telegram.await_args.args[0]
+    assert "close the DB row by hand" not in telegram.await_args.args[0]
+    service.schwab.place_order.assert_not_awaited()
+    set_readiness(None)

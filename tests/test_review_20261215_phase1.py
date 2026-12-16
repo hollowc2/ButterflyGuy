@@ -135,7 +135,7 @@ async def test_unknown_broker_state_keeps_bot_exit_ownership_and_alerts(snapshot
     assert service.order_manager.execute_exit.await_count > 0
     service.trade_queries.close_trade.assert_not_awaited()
     assert telegram.await_count == 1  # reconciliation alert on the repeated problem
-    assert readiness_snapshot() == (False, "manual_close_unresolved")
+    assert readiness_snapshot() == (False, "broker_state_unknown")
     set_readiness(None)
 
 

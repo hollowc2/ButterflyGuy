@@ -523,12 +523,16 @@ class PositionService:
                     manual_fill, problem, operator_active = await self._manual_close_fill(trade)
                     if operator_active and not operator_exit:
                         operator_exit = True
-                        reason = "Schwab order or leg change"
+                        manual_close_alerted = exit_stall_alerted = False
+                        clear_readiness("broker_state_unknown")
+                        clear_readiness("exit_blocked")
+                        reason = "operator order on the fly's legs"
                         if not await self._announce_operator_exit(trade, reason):
                             unpersisted_operator_exit = reason
                     if manual_fill is not None:
                         # A broker fill is irreversible: never resubmit or re-adopt.
                         exited = True
+                        clear_readiness("broker_state_unknown")
                         clear_readiness("manual_close_unresolved")
                         clear_readiness("exit_blocked")
                         await self._record_manual_close(trade, manual_fill, manual_exit_signal)
@@ -537,9 +541,10 @@ class PositionService:
                     if problem is not None and problem == manual_close_problem:
                         if not manual_close_alerted and not exit_stall_alerted:
                             manual_close_alerted = True
-                            await self._alert_manual_close_unresolved(trade, problem)
+                            await self._alert_exit_reconciliation(trade, problem, operator_exit)
                     elif problem is None and manual_close_alerted:
                         manual_close_alerted = False
+                        clear_readiness("broker_state_unknown")
                         clear_readiness("manual_close_unresolved")
                     manual_close_problem = problem
 
@@ -840,8 +845,7 @@ class PositionService:
                             entry_time=trade.entry_time,
                         )
                     except BrokerStateUnknownError as unknown:
-                        # Nothing is working and nothing is safe to send until Schwab
-                        # agrees; the bot keeps the exit, and the next signal resumes the
+                        # Order state is uncertain. The bot keeps the exit and resumes the
                         # same walk. A stall the broker check can miss between attempts is
                         # escalated here once.
                         await pending_exit_task
@@ -865,6 +869,8 @@ class PositionService:
                             exit_stall_alerted = False
                             clear_readiness("exit_blocked")
                         operator_exit = True
+                        manual_close_alerted = False
+                        clear_readiness("broker_state_unknown")
                         manual_exit_signal = {
                             "reason": signal.reason,
                             "urgency": signal.urgency,
@@ -959,6 +965,7 @@ class PositionService:
                         # A broker fill is irreversible: never submit another exit,
                         # even if local persistence or secondary work fails.
                         exited = True
+                        clear_readiness("broker_state_unknown")
                         clear_readiness("manual_close_unresolved")
                         clear_readiness("exit_blocked")
                         await self._close_filled_trade(
@@ -1724,18 +1731,28 @@ class PositionService:
             await self._best_effort("exit_stalled_notify", self.notifier.notify_text(text))
         await self._best_effort("exit_stalled_telegram", notify_telegram(text))
 
-    async def _alert_manual_close_unresolved(self, trade: TradeRecord, problem: str) -> None:
-        set_readiness("manual_close_unresolved")
-        log.error("manual_close_unresolved", trade_id=trade.trade_id, problem=problem)
-        text = (
-            f"WARNING: trade {trade.trade_id} manual close unresolved: {problem}. "
-            "The bot sends no exit orders; check Schwab and close the DB row by hand."
-        )
-        if self.notifier:
-            await self._best_effort(
-                "manual_close_unresolved_notify", self.notifier.notify_text(text)
+    async def _alert_exit_reconciliation(
+        self, trade: TradeRecord, problem: str, operator_exit: bool
+    ) -> None:
+        # The handoff is sticky, including after restart or a failed handoff write.
+        if operator_exit:
+            reason = "manual_close_unresolved"
+            action = (
+                "The operator owns this exit. The bot sends no further exit orders. "
+                "Verify positions, working orders and fills in Schwab before reconciliation."
             )
-        await self._best_effort("manual_close_unresolved_telegram", notify_telegram(text))
+        else:
+            reason = "broker_state_unknown"
+            action = (
+                "The bot still owns this exit and may submit once checks pass. "
+                "Verify positions and working orders in Schwab before intervening."
+            )
+        set_readiness(reason)
+        log.error(reason, trade_id=trade.trade_id, problem=problem)
+        text = f"WARNING: trade {trade.trade_id} exit check: {problem}. {action}"
+        if self.notifier:
+            await self._best_effort(f"{reason}_notify", self.notifier.notify_text(text))
+        await self._best_effort(f"{reason}_telegram", notify_telegram(text))
 
     async def _record_exit_metrics(self, pnl: float, trade: TradeRecord) -> None:
         """Record trade exit metrics; the close itself already recorded the risk P&L."""

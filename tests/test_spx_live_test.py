@@ -555,7 +555,8 @@ async def test_unresolved_manual_close_alerts_once_and_never_trades(orders, oper
     assert len(handoffs) == int(operator_evidence)
     service.trade_queries.close_trade.assert_not_awaited()
     assert telegram.await_count == 1
-    assert readiness_snapshot() == (False, "manual_close_unresolved")
+    reason = "manual_close_unresolved" if operator_evidence else "broker_state_unknown"
+    assert readiness_snapshot() == (False, reason)
     set_readiness(None)
 
 
