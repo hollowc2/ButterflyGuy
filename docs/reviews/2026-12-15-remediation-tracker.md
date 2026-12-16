@@ -14,13 +14,13 @@ an input, not an authority.
 
 | ID | Review priority | Our severity | Classification | Phase | Status |
 |---|---|---|---|---|---|
-| 01 | Critical | High | Confirmed (one claim overstated) | 1–1E | **Fixed in 1E** (1–1D incomplete); 01F needs owner evidence |
+| 01 | Critical | High | Confirmed (one claim overstated) | 1–1F | **01L–01N fixed in 1F**. 01F still needs flat-account evidence before deployment. |
 | 02 | Critical | High (conditional) | Confirmed | 1–1D | **Fixed in 1D**; Codex PASS |
 | 03 | High | High (research) | Confirmed | 4 | Open (research-governance decision) |
 | 04 | High | High (research) | Confirmed | 5 | Open |
 | 05 | High | High | Confirmed | 2 | Open |
 | 06 | High | High | Confirmed | 2 | Open |
-| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1E | **Fixed in 1E** (1–1D incomplete); real-DB tests not yet run |
+| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1F | **Fixed in 1E, verified against PostgreSQL in 1F**. |
 | 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Deferred to owner** |
 | 09 | High | Medium | Confirmed mechanism, magnitude unmeasured | 3 | Open |
 | 10 | High | Medium | Partially confirmed | 2 | Open |
@@ -1262,3 +1262,82 @@ Everything else is out of scope. I checked each claim against the code; all repr
 - `ruff check .`: clean.
 - **Not run:** the PostgreSQL integration tests, and anything against Schwab, Helios,
   Docker or a database.
+
+## Phase 1F (2026-12-16, local only)
+
+Codex took over at `e2eedac` with a draft test file from Claude Code. All seven draft
+cases failed. The account-read mocks needed a correction because returning an exception
+as data exercises the malformed-account path. The revised tests raise the exceptions.
+The three groups below failed before their respective fixes and passed afterwards.
+
+### 01L — Exit deadline after preparation · PASS · `4244827`
+
+The ladder now checks the clock after the final awaited preparation, before counting,
+tracing or placing the order. In the simulated 300-second episode, the second intent
+started at 299 seconds and returned at 302. Only the initial 0.50 order went out.
+The 0.45 order was never sent. The same guard works at exact expiry after quote recording
+without an intent store.
+
+The local cancellation only matches a SUBMITTING exit with no broker order ID. It records
+`deadline_before_submit` and leaves the broker status empty. A write error or unexpected
+row count raises `IntentPersistenceError` for reconciliation. The real database test
+confirmed the next exit can take the active slot and a submitted order cannot be canceled
+through this path. The terminal-order test clock now advances on submission instead of
+counting clock reads.
+
+The deadline bounds one exit episode. The existing monitor can start a fresh episode
+on a later signal. The replay did so at 304 seconds.
+
+### 01M — Exit ownership in periodic alerts · PASS · `cd87013`
+
+Two failed reads with no handoff now set `broker_state_unknown` and warn that the bot
+can resume. After recovery the simulated bot submitted once, booked the exit and cleared
+the warning. A persisted operator takeover still suppresses orders and uses
+`manual_close_unresolved`. Neither message instructs a manual database close.
+The Phase 1 and SPX tests now distinguish these two readiness reasons.
+
+### 01N — Broker read errors in exit notifications · PASS · `6b9fa04`
+
+The monitor and ladder share the account and order-history read path. Alerts carry
+the operation, trade ID, exception type and recognized HTTP status. A synthetic HTTP 403
+previously exposed the account URL and response body. Neither appeared in the captured
+Telegram or Discord messages after the fix. This change covers periodic and stalled-exit
+notifications. The underlying API client's internal retry logging remains unchanged.
+
+With exhausted retries after each cancellation, the simulated exit still walked
+0.50 → 0.45 → 0.40 → 0.30 and filled in 72 seconds. A persistent outage produced one
+order, one stall alert, no booked exit and `exit_blocked`.
+
+### 07 and 01L — Disposable database verification · PASS
+
+The [CI database test selection](../../.github/workflows/database-smoke.yml) ran against
+the committed code at `6b9fa04`. **44 passed, 0 failed, 0 skipped**. This includes
+`test_exit_close_books_its_risk_pnl_once_in_the_same_statement`, the cash settlement
+transaction test, intent fault tests and the new unsent-exit test. The risk overflow
+rolled back the close and notification together. A subsequent successful close and
+duplicate retry booked P&L once. The loss threshold still halted the risk day.
+
+Docker was inactive. An isolated rootless Bubblewrap container ran the CI image
+`timescale/timescaledb:2.30.1-pg16` (PostgreSQL 16.15, TimescaleDB 2.30.1). The tests
+and database shared a private loopback network. The harness verified a random cluster
+identifier, server address and port, database, user and versions before running pytest.
+Only synthetic data and temporary credentials were used. The container exited cleanly
+and the in-memory cluster was discarded. No existing database or trading service was used.
+
+### Phase 1F verification
+
+- A Git archive lacked history, so 15 offline tests failed at `git rev-parse HEAD`.
+  Repeating the full suite in a clean local clone of `6b9fa04` resolved all 15 without
+  changing the tests. **2,568 passed, 109 skipped, 3 warnings**.
+- All 30 SPX research cases skipped for a missing cache passed with the offline cache
+  mounted read-only. The 44 database passes cover 42 additional skips and two cases
+  already counted in the full run.
+- **2,640 distinct tests passed, 0 failed, 37 skipped** across the runs. The remaining
+  30 NDX PostgreSQL cases require a separate binary fixture, six require private NDX
+  snapshots and one requires the Grafana test database setting.
+- Ruff and `git diff --check` passed. Graphify ran in a separate snapshot to preserve
+  unrelated graph edits. Its optional SQL parser was unavailable.
+- No strategy parameters, trading limits, deployment scripts or original review text
+  changed. No push, merge or deployment. The previous Phase 1 merge blockers have
+  passed their checks. Before a live session, resolve 01F and review the outstanding
+  pilot findings, including 05, 06 and 08.
