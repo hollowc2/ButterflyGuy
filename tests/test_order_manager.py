@@ -1555,10 +1555,18 @@ async def test_paper_exit_live_rule_fields_are_empty_without_a_quote():
 
 def live_1119_canceled_exit() -> dict:
     """Schwab's final read of live exit 100001: CANCELED, 0 filled, plus an
-    EXECUTION activity of executionType CANCELED at price 0 (not a fill)."""
-    return json.loads(
+    EXECUTION activity of executionType CANCELED at price 0 (not a fill).
+
+    Redaction replaced its orderId with "REDACTED"; Schwab's real read named the order
+    that was polled, which these tests call ORD1 (review 2026-12-15 Phase 1E: a response
+    naming a different order is rejected).
+    """
+    order = json.loads(
         (Path(__file__).parent / "fixtures/live_20261119_exit_cancel_redacted.json").read_text()
     )
+    assert order["orderId"] == "REDACTED"
+    order["orderId"] = "ORD1"
+    return order
 
 
 def live_1119_status(status: str, **fields) -> dict:

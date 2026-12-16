@@ -372,12 +372,27 @@ def _broker_time(value: object) -> dt.datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
+def _check_response_order_id(response: dict, order_id: str | None) -> None:
+    """Raise BrokerFillError if a response for *order_id* names a different order.
+
+    An omitted or blank response id keeps the requested one (a known compatibility case);
+    an explicit different id means the response is not this order's evidence.
+    """
+    requested = str(order_id or "").strip()
+    returned = str(response.get("orderId") or "").strip()
+    if requested and returned and returned != requested:
+        raise BrokerFillError(
+            f"broker response order id {returned} does not match requested order {requested}"
+        )
+
+
 def parse_broker_fill(
     order: dict,
     requested_quantity: int | float,
     order_id: str | None = None,
 ) -> BrokerFill:
     """Return a validated net butterfly fill derived only from broker executions."""
+    _check_response_order_id(order, order_id)
     if order.get("status") != "FILLED":
         raise BrokerFillError("order is not FILLED")
 
@@ -1466,6 +1481,7 @@ class OrderManager:
                     log.warning("post_cancel_status_read_failed", order_id=order_id, error=str(e))
                     await asyncio.sleep(POST_CANCEL_POLL_SECONDS)
                     continue
+                _check_response_order_id(status, order_id)
                 order_status = status.get("status")
                 statuses = order_statuses(status)
                 missing_status = _has_missing_status(status)
@@ -1564,6 +1580,7 @@ class OrderManager:
         while monotonic() < deadline:
             try:
                 status = await self.schwab.get_order_status(order_id)
+                _check_response_order_id(status, order_id)
                 if _has_missing_status(status):
                     # No authoritative status for the whole tree, even with a FILLED
                     # parent. Preserve the last real intent status and the same deadline.

@@ -5,13 +5,13 @@ The exit experiments reuse Phase 1D's simulated clock and Schwab account (real m
 OrderManager and mid_walk pricing); here the broker *request* fails instead of lagging.
 """
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
 from butterfly_guy.data.schwab_client import BrokerStateUnknownError
-from butterfly_guy.execution.order_manager import LiveSpread
+from butterfly_guy.execution.order_manager import BrokerFillError, LiveSpread, parse_broker_fill
 from tests.test_order_manager import make_order_manager, make_settings
 from tests.test_review_20261215_phase1b import _handoffs, _reads, _run, real_exit_service
 from tests.test_review_20261215_phase1d import (
@@ -22,7 +22,7 @@ from tests.test_review_20261215_phase1d import (
     _Sim,
     _sim_service,
 )
-from tests.test_spx_live_test import ENTRY_TIME, HELD, symbol_candidate
+from tests.test_spx_live_test import ENTRY_TIME, HELD, manual_close_order, symbol_candidate
 
 # What SchwabClientWrapper._retry raises once its attempts are exhausted.
 EXHAUSTED = "API call failed after 3 retries: 503 Service Unavailable"
@@ -182,4 +182,60 @@ async def test_stall_alert_does_not_claim_that_no_order_is_working():
     text = next(c.args[0] for c in telegram.await_args_list if "exit blocked" in c.args[0])
     assert "No exit order is working" not in text
     assert "uncertain" in text and "Verify" in text and "working orders" in text
+    set_readiness(None)
+
+
+# --- 07E: a broker response for another order is never this order's fill ------------
+
+
+def test_fill_naming_a_different_order_than_requested_is_rejected():
+    with pytest.raises(BrokerFillError, match="does not match"):
+        parse_broker_fill(manual_close_order("FILLED", "DIFFERENT"), 1, "ORD1")
+    with pytest.raises(BrokerFillError, match="does not match"):
+        parse_broker_fill(manual_close_order("FILLED", " DIFFERENT "), 1, " ORD1 ")
+
+
+@pytest.mark.parametrize("response_id", [None, "", " ORD1 "], ids=["omitted", "blank", "padded"])
+def test_fill_without_a_contradicting_id_keeps_the_requested_one(response_id):
+    order = manual_close_order("FILLED", "ORD1")
+    if response_id is None:
+        del order["orderId"]
+    else:
+        order["orderId"] = response_id
+    assert parse_broker_fill(order, 1, "ORD1").order_id == "ORD1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["fill-poll", "post-cancel"])
+async def test_contradicting_status_response_is_rejected_before_the_intent_is_updated(path):
+    om, schwab = make_order_manager(make_settings())
+    om.intent_queries = MagicMock(update_broker_status=AsyncMock())
+    schwab.get_order_status = AsyncMock(
+        return_value=manual_close_order("FILLED", "DIFFERENT")
+    )
+    with pytest.raises(BrokerFillError, match="does not match"):
+        if path == "fill-poll":
+            await om._wait_for_fill("ORD1", 5, intent_id=7)
+        else:
+            await om._check_post_cancel_fill("ORD1", 1, order_type="exit", intent_id=7)
+    om.intent_queries.update_broker_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bot_exit_whose_fill_names_another_order_stops_without_booking_it():
+    """Codex: requested ORD1, the response said DIFFERENT; the close was booked at +$20."""
+    from butterfly_guy.execution.order_manager import BrokerFillError as Halt
+
+    set_readiness(None)
+    service = real_exit_service(_reads(HELD), _reads([]))
+    service.schwab.get_order_status = AsyncMock(
+        return_value=manual_close_order("FILLED", "DIFFERENT")
+    )
+
+    with pytest.raises(Halt):
+        await _run(service)
+
+    service.schwab.place_order.assert_awaited_once()
+    service.trade_queries.close_trade.assert_not_awaited()
+    assert readiness_snapshot() == (False, "broker_order_state_unsafe")
     set_readiness(None)
