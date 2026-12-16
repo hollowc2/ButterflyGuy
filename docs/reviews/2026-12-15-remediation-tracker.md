@@ -1388,3 +1388,9 @@ Warnings are the existing websockets deprecation and two multiprocessing fork
 warnings. Ruff and diff integrity passed. Existing schema and closing accounting
 are compatible. Historic records whose first decision is already lost may stay
 under review unless the remaining evidence establishes that the exit was late.
+
+Follow-up verification found one historical operator-only timing case: a later
+suppressed-signal timestamp copied into the close row masked an earlier durable
+decision event after restart. The reproduction reported 5 seconds for a 90-second
+interval. The report now takes the earlier timestamp and still requires operator
+review for an exit without an applicable bot walk.

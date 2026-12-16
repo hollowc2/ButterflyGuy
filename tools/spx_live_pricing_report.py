@@ -128,9 +128,11 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
         issues.append("execution evidence predates recorded signal")
     if not bot_signal and (suppressed or events):
         issues.append("no bot execution after operator handoff")
-        signal = _timestamp(suppressed.get("signal_time")) or next(
-            (t for _, data in event_data if (t := _timestamp(data.get("signal_time")))), None
-        )
+        suppressed_times = [
+            _timestamp(record.get("signal_time"))
+            for record in (suppressed, *(data for _, data in event_data))
+        ]
+        signal = min((t for t in suppressed_times if t is not None), default=None)
         if signal is None:
             issues.append("missing or invalid suppressed signal timestamp")
     elif not bot_signal:

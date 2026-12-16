@@ -244,3 +244,17 @@ def test_conflicting_ledger_and_broker_fill_times_require_review():
     row = REPORT["exit_row"](trade)
     assert "recorded fill time disagrees with broker executions" in row["evidence_issues"]
     assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+def test_restarted_operator_monitor_cannot_understate_suppressed_signal_timing():
+    trade = _exit_trade(90)
+    first = trade["metadata"]["pending_exit"]
+    original = dt.datetime.fromisoformat(first["signal_time"])
+    last = {"signal_time": (original + dt.timedelta(seconds=85)).isoformat()}
+    trade.update(exit_reason="manual_close", metadata={"suppressed_exit_signal": last})
+    events = [{"event_type": "manual_exit_signal_suppressed", "ts": original, "data": first}]
+
+    row = REPORT["exit_row"](trade, events)
+
+    assert row["signal_to_resolution_s"] == 90
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
