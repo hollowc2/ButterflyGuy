@@ -7,13 +7,16 @@ import itertools
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
 from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
+from butterfly_guy.data.schwab_client import BrokerStateUnknownError
 from butterfly_guy.execution.order_manager import IntentPersistenceError, LiveSpread
 from tests.test_order_manager import make_order_manager, make_settings
 from tests.test_review_20261215_phase1b import _reads, _run, _trade, real_exit_service
-from tests.test_review_20261215_phase1d import ASK, BID, MARK, _Sim
+from tests.test_review_20261215_phase1d import ASK, BID, MARK, _run_sim, _Sim
+from tests.test_review_20261215_phase1e import _failing_service, _FailingSim
 from tests.test_spx_live_test import ENTRY_TIME, HELD, symbol_candidate
 
 
@@ -195,3 +198,84 @@ async def test_restored_handoff_stays_with_operator_during_failed_reads():
     assert "close the DB row by hand" not in telegram.await_args.args[0]
     service.schwab.place_order.assert_not_awaited()
     set_readiness(None)
+
+
+# --- 01N: outbound alerts carry no URL, account id or response body -----------------
+
+LEAKY = (
+    "API call failed with non-retryable HTTP 403: Client error '403 Forbidden' for url "
+    "'https://api.schwabapi.com/trader/v1/accounts/MOCKHASH0123456789/orders?maxResults=50'"
+    ' | response_body: {"accountNumber": "MOCK98765", "message": "mock private detail"}'
+)
+SECRETS = ("MOCKHASH0123456789", "MOCK98765", "mock private detail", "https://", "response_body")
+
+
+def _assert_shareable(texts):
+    assert texts
+    for text in texts:
+        assert not [s for s in SECRETS if s in text], text
+        assert "HTTP 403" in text and "500" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError(LEAKY), BrokerStateUnknownError(LEAKY)])
+async def test_periodic_check_alert_never_carries_raw_broker_errors(error):
+    set_readiness(None)
+    service = real_exit_service(error, _reads([]))
+    service.state_machine.evaluate.side_effect = lambda _state: None
+    service.notifier = AsyncMock()
+
+    telegram = await _run(service, polls=6)
+
+    assert "account" in telegram.await_args.args[0]
+    _assert_shareable([c.args[0] for c in telegram.await_args_list])
+    _assert_shareable([c.args[0] for c in service.notifier.notify_text.await_args_list])
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_stalled_exit_alert_never_carries_raw_broker_errors():
+    class _Leaky(_FailingSim):
+        async def get_todays_orders(self):
+            if self.pending_failures:
+                self.pending_failures -= 1
+                raise RuntimeError(LEAKY)
+            return await _Sim.get_todays_orders(self)
+
+    set_readiness(None)
+    sim = _Leaky(failures=10**6, max_sleeps=400)
+    service = _failing_service(sim)
+    service.notifier = AsyncMock()
+
+    telegram = await _run_sim(service, sim)
+
+    stalls = [c.args[0] for c in telegram.await_args_list if "exit blocked" in c.args[0]]
+    assert len(stalls) == 1
+    assert "order history" in stalls[0]
+    _assert_shareable(stalls)
+    _assert_shareable([
+        c.args[0] for c in service.notifier.notify_text.await_args_list
+        if "exit blocked" in c.args[0]
+    ])
+    set_readiness(None)
+
+
+def test_broker_error_summary_keeps_only_kind_and_status():
+    from butterfly_guy.data.schwab_client import broker_error_summary
+
+    assert broker_error_summary(RuntimeError(LEAKY)) == "RuntimeError, HTTP 403"
+    assert broker_error_summary(RuntimeError(
+        "API call failed after 3 retries: Server error '503 Service Unavailable' for url "
+        "'https://api.schwabapi.com/trader/v1/accounts/MOCKHASH/orders'"
+    )) == "RuntimeError, HTTP 503"
+    assert broker_error_summary(ConnectionError("host=db.internal password=x")) == (
+        "ConnectionError"
+    )
+    response = httpx.Response(429, request=httpx.Request("GET", "https://example.invalid"))
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        response.raise_for_status()
+    assert broker_error_summary(caught.value) == "HTTPStatusError, HTTP 429"
+    assert broker_error_summary(RuntimeError("body HTTP 401")) == "RuntimeError"
+    assert broker_error_summary(RuntimeError(
+        "API call failed after 3 retries: HTTP 429 rate limited on get_orders_for_day"
+    )) == "RuntimeError, HTTP 429"

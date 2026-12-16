@@ -46,6 +46,7 @@ from butterfly_guy.data.schwab_client import (
     SCHWAB_SPOT_SYMBOLS,
     BrokerStateUnknownError,
     SchwabClientWrapper,
+    broker_error_summary,
 )
 from butterfly_guy.db.queries import (
     ChainQueries,
@@ -63,10 +64,10 @@ from butterfly_guy.execution.order_manager import (
     OrderManager,
     PartialFillError,
     TerminalOrderError,
-    broker_option_positions,
     closes_exactly,
     operator_exit_evidence,
     parse_broker_fill,
+    read_exit_broker_state,
 )
 from butterfly_guy.gateway_client.shadow import ShadowComparingMarketDataProvider
 from butterfly_guy.notify import send_async as notify_telegram
@@ -1516,16 +1517,18 @@ class PositionService:
         if len(expected) != 3 or not all(expected):
             return None, "trade has no broker leg symbols", False
         try:
-            snapshot = await self.schwab.get_account_snapshot()
-            positions = broker_option_positions(snapshot, self.config.strategy.underlying)
+            positions, orders = await read_exit_broker_state(
+                self.schwab, self.config.strategy.underlying
+            )
             reason, closes = operator_exit_evidence(
-                await self.schwab.get_todays_orders(), set(expected), trade.entry_time,
+                orders, set(expected), trade.entry_time,
                 set(await self.order_manager.bot_order_ids()),
             )
         except BrokerStateUnknownError as e:
             return None, f"broker state unknown: {e}", False
         except Exception as e:  # a failed read proves nothing either; keep monitoring
-            return None, f"broker state unknown: broker read failed: {e}", False
+            problem = f"broker state unknown: exit check failed ({broker_error_summary(e)})"
+            return None, problem, False
         operator_active = reason is not None
         held = {symbol: positions.get(symbol, 0) for symbol in expected}
         if held == expected:

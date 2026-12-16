@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -62,6 +63,21 @@ class OrderRejectedError(RuntimeError):
 
 class BrokerStateUnknownError(RuntimeError):
     """A Schwab account or order read was incomplete: it proves neither flat nor changed."""
+
+
+def broker_error_summary(error: Exception) -> str:
+    """Only share the exception type and HTTP status, never the URL or response text."""
+    kind = type(error).__name__
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"{kind}, HTTP {error.response.status_code}"
+    # _retry wraps HTTP errors in RuntimeError. Match only its known prefixes so a
+    # status-like string from a URL or response body cannot supply the status.
+    match = re.match(
+        r"API call failed (?:with non-retryable HTTP |after [0-9]+ retries: "
+        r"(?:HTTP |(?:Client|Server) error '))([45][0-9]{2})\b",
+        str(error),
+    )
+    return f"{kind}, HTTP {match[1]}" if match else kind
 
 
 class SchwabClientWrapper:

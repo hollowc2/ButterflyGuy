@@ -31,6 +31,7 @@ from butterfly_guy.data.schwab_client import (
     BrokerStateUnknownError,
     OrderRejectedError,
     SchwabClientWrapper,
+    broker_error_summary,
 )
 from butterfly_guy.db.queries import OrderIntentQueries
 from butterfly_guy.execution.order_builder import ButterflyOrderBuilder
@@ -311,12 +312,32 @@ def broker_option_positions(
         underlier = str(instrument.get("underlyingSymbol") or "")
         if matches_underlying(symbol, underlying) or matches_underlying(underlier, underlying):
             if "longQuantity" not in pos and "shortQuantity" not in pos:
-                raise BrokerStateUnknownError(f"Schwab position {symbol} has no quantity")
+                raise BrokerStateUnknownError("Schwab option position has no quantity")
             quantity = _position_quantity(pos, "longQuantity") - _position_quantity(
                 pos, "shortQuantity"
             )
             positions[symbol] = positions.get(symbol, 0) + quantity
     return {symbol: quantity for symbol, quantity in positions.items() if quantity}
+
+
+async def read_exit_broker_state(
+    schwab: SchwabClientWrapper, underlying: str,
+) -> tuple[dict[str, float], list[dict]]:
+    """Read-only exit checks shared by the monitor and ladder, before any submission."""
+    try:
+        snapshot = await schwab.get_account_snapshot()
+    except Exception as exc:
+        raise BrokerStateUnknownError(
+            f"broker read failed for account positions ({broker_error_summary(exc)})"
+        ) from exc
+    positions = broker_option_positions(snapshot, underlying)
+    try:
+        orders = await schwab.get_todays_orders()
+    except Exception as exc:
+        raise BrokerStateUnknownError(
+            f"broker read failed for order history ({broker_error_summary(exc)})"
+        ) from exc
+    return positions, orders
 
 
 class PartialFillError(RuntimeError):
@@ -855,7 +876,7 @@ class OrderManager:
                     self.underlying, session_date()
                 )
             except Exception as e:
-                raise BrokerStateUnknownError(f"bot order intents are unreadable: {e}") from e
+                raise BrokerStateUnknownError("bot order intents are unreadable") from e
             ids |= {str(i.get("broker_order_id") or "").strip() for i in intents}
         return ids - {""}
 
@@ -877,16 +898,7 @@ class OrderManager:
         }
         if len(expected) != 3 or not all(expected):
             return None  # No leg symbols to compare; keep the pre-existing behavior.
-        try:
-            snapshot = await self.schwab.get_account_snapshot()
-            orders = await self.schwab.get_todays_orders()
-        except BrokerStateUnknownError:
-            raise
-        except Exception as e:
-            # Read-only, before any order: a failed read is unknown state like a stale one
-            # (no order, no handoff, the exit resumes), never a reason to start over.
-            raise BrokerStateUnknownError(f"broker read failed: {e}") from e
-        positions = broker_option_positions(snapshot, self.underlying)
+        positions, orders = await read_exit_broker_state(self.schwab, self.underlying)
         reason, _ = operator_exit_evidence(
             orders, set(expected), entry_time, await self.bot_order_ids(),
         )
