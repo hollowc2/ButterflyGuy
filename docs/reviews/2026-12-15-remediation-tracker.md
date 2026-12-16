@@ -14,13 +14,13 @@ an input, not an authority.
 
 | ID | Review priority | Our severity | Classification | Phase | Status |
 |---|---|---|---|---|---|
-| 01 | Critical | High | Confirmed (one claim overstated) | 1 | **Fixed** |
-| 02 | Critical | High (conditional) | Confirmed | 1 | **Fixed** |
+| 01 | Critical | High | Confirmed (one claim overstated) | 1, 1B | **Fixed** (Phase 1 incomplete; corrected in 1B) |
+| 02 | Critical | High (conditional) | Confirmed | 1, 1B | **Fixed** (Phase 1 incomplete; corrected in 1B) |
 | 03 | High | High (research) | Confirmed | 4 | Open (research-governance decision) |
 | 04 | High | High (research) | Confirmed | 5 | Open |
 | 05 | High | High | Confirmed | 2 | Open |
 | 06 | High | High | Confirmed | 2 | Open |
-| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1 | **Fixed** |
+| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1, 1B | **Fixed** (Phase 1 incomplete; corrected in 1B) |
 | 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Deferred to owner** |
 | 09 | High | Medium | Confirmed mechanism, magnitude unmeasured | 3 | Open |
 | 10 | High | Medium | Partially confirmed | 2 | Open |
@@ -124,7 +124,8 @@ an input, not an authority.
   - Not changed: the exit-time takeover is still permanent when positions alone disagree.
     Deferring the handoff to exit time gives a lagging account read minutes to catch up, and
     the conflict check never sends an order. The owner may still want to revisit it.
-- **Status:** Fixed.
+    **Superseded in Phase 1B:** that was the remaining defect; see below.
+- **Status:** Fixed in Phase 1B. Phase 1 was incomplete (Codex re-review: FAIL).
 
 ### 02. Manual shutdown can race a live entry
 
@@ -161,7 +162,7 @@ an input, not an authority.
   - A rehearsal (paper mode) takes no entry lock, so its "drain" is trivially immediate.
   - Scripts are copied per session release, so this applies to sessions prepared from this
     commit.
-- **Status:** Fixed.
+- **Status:** Fixed in Phase 1B. Phase 1 was incomplete (Codex re-review: PARTIAL).
 
 ### 07. A confirmed exit fill followed by a database failure can be swallowed
 
@@ -209,7 +210,8 @@ an input, not an authority.
 - **Residual (Phase 5):** `_record_exit_metrics` → `risk_engine.record_pnl` after a committed
   close is still in the generic handler. A failure there leaves in-process daily risk short
   until restart, when startup resyncs it from closed trades. This belongs with finding 14.
-- **Status:** Fixed.
+  **Resolved in Phase 1B:** the P&L now commits in the close statement itself.
+- **Status:** Fixed in Phase 1B. Phase 1 was incomplete (Codex re-review: PARTIAL).
 
 ### 08. The live account confirmation is not independent
 
@@ -463,3 +465,290 @@ an input, not an authority.
 - **Not run:**
   - `graphify update .`: the binary is not installed on this workstation.
   - Anything against Schwab, Helios, Docker or a database.
+
+## Phase 1B: corrections after Codex's review of Phase 1 (2026-12-15, local only)
+
+Codex reviewed `117f73a` with the real components and simulated broker and DB responses.
+Its verdicts were 01 FAIL, 02 PARTIAL, 07 PARTIAL, 08 DEFERRED, 15 PASS and 16 PASS, and it
+asked for changes. I checked each claim against the code before changing anything. Every
+reproduction it reported was real. One commit per finding, on the same branch:
+
+| Commit | Finding |
+|---|---|
+| `60151c8` | 01: exit ownership needs operator order evidence |
+| `996b90c` | 02: guarded stops drain only their own session |
+| `906d4a9` | 07: an exit fill is saved once, with its P&L, by identity |
+
+### 01. Phase 1B: confirmed, all three sub-findings
+
+- **01A, confirmed.** Phase 1 moved "positions alone are not operator evidence" into the
+  monitor's periodic check only. The exit ladder's pre-submit check
+  (`OrderManager._operator_exit_conflict`) still returned "held legs no longer match" and
+  raised `OperatorExitTakeoverError`. So one transient flat read at exit time made a
+  permanent, persisted handoff. Phase 1's visibility-delay test mocked `execute_exit`, so it
+  could not see this. Phase 1 also added a `(FLAT, [])` takeover case to
+  `test_exit_ladder_never_submits_against_an_operator_close`, which encoded the defect.
+- **01B, confirmed.** The ladder's check looked only for *working* orders. The monitor's
+  `held == expected` branch returned before it considered filled closing orders. So an
+  operator's FILLED close that Schwab's positions did not show yet let a bot exit through.
+- **01C, confirmed:**
+  - `{"securitiesAccount": {"currentBalances": {}}}` parsed as flat.
+  - The entry guard ignored partial fills, missing statuses and unmapped statuses.
+  - The exit guard ignored missing and unmapped statuses.
+  - Startup reconciliation and the deploy gate already refused both. The live guards were
+    the inconsistent ones.
+- **Root cause:** two copies of the ownership decision with different rules, and no shared
+  status vocabulary between reconciliation and the live guards.
+- **Correction (`execution/order_manager.py`, `services/position_service.py`):**
+  - New `operator_exit_evidence()`, used by both the monitor and the ladder. Ownership
+    transfers only on:
+    - a non-bot order on the legs with an active status, or
+    - a closing order on the legs that executed after this trade's entry fill.
+
+    A closing order that executed before the entry closed an earlier fly and is ignored.
+    Positions are never evidence.
+  - A missing or unmapped status on an order on the legs raises `BrokerStateUnknownError`,
+    and so does a closing fill whose execution time cannot be read or placed after the entry.
+    "Unmapped" uses `KNOWN_ORDER_STATUSES`, the same set reconciliation maps.
+  - The ladder: if legs differ with no operator evidence, it raises `BrokerStateUnknownError`.
+    No order is sent and nothing is persisted. The monitor catches it, keeps the exit and
+    retries on the next signal.
+  - Its periodic check alerts once if the mismatch repeats (`manual_close_unresolved`). A
+    successful bot exit clears that readiness flag.
+  - `execute_exit` takes the trade's `entry_time`, which the monitor passes.
+  - Entry guard: blocks on any order (not the bot's) that is active, including partial fills,
+    or whose status is missing or unmapped.
+  - Account snapshots with no `positions` list are flat only if the account has a non-empty
+    `type` and a finite numeric `currentBalances.equity` or `liquidationValue`.
+- **Evidence for the account rule:**
+  - **Verified in this repository:** live reads of this same endpoint (`fields=positions`)
+    carry `securitiesAccount.type` and a numeric `currentBalances.equity`.
+    `AccountMonitor.parse_margin_equity` requires both, and it would have alerted without them.
+  - **Assumption, not verified here:** that Schwab leaves out `positions` for an account with
+    none rather than sending `[]`. No recorded or sanitized flat-account snapshot exists in
+    the repository. The data-source samples always show the list.
+  - If Schwab sends `[]`, the fallback is never used. If the assumption is wrong, a truly flat
+    account reads as unknown: entries are blocked and the deploy gate refuses. Nothing is ever
+    sent.
+  - **Owner action:** capture the key names only (no values) of one flat-account snapshot to
+    settle it.
+- **Ownership across restarts:** unchanged. The handoff is persisted as `operator_exit`
+  metadata and restored by `_recovered_trade_record`.
+- **Regression tests:** `tests/test_review_20261215_phase1b.py`, 47 tests. The ownership
+  tests run the real monitor against a real `OrderManager` sharing one simulated Schwab
+  account; only the exit quote is stubbed.
+  - Codex's 01A reproduction: held, then a transient flat read, then held. No handoff, one bot
+    exit order after recovery, no alert.
+  - A persistent leg mismatch: one alert, no order while it lasts, then the bot exits once
+    Schwab agrees and the alert clears.
+  - Codex's 01B reproduction: a filled operator close with stale held legs. No bot order, a
+    handoff, and the fill is adopted once the legs clear. The monitor-side variant is tested
+    too.
+  - Genuine operator evidence: a working order, a pending cancel, and an edited order whose
+    replacement filled.
+  - A closing order from before the entry, or on other legs, leaves the exit with the bot. A
+    historical close cannot explain flat legs.
+  - Six missing or unmapped status shapes (top level and child): no exit order, no handoff,
+    one "broker state unknown" alert. Entry blocks on the same shapes and on partial fills,
+    but not on final statuses.
+  - Account snapshots: nine incomplete ones (including Codex's) are unknown; three complete
+    ones are flat. Entry and exit both block on an incomplete one.
+  - A closing fill with no execution time, or a trade with no entry time, is unknown.
+  - A legitimate handoff survives a restart with the real ladder.
+  - The ladder ignores the bot's own orders.
+  - `tests/test_deploy_broker_flat_check.py`: the deploy gate refuses Codex's account.
+- **Tests revised deliberately:**
+  - `test_exit_ladder_never_submits_against_an_operator_close`: the `(FLAT, [])` case now
+    expects `BrokerStateUnknownError`, not a takeover. The operator-close cases pass an entry
+    time.
+  - `run_live_monitor` and `_restarted_trade` fixtures: trade 500 now has a real entry fill
+    time, as every live trade does.
+  - One Phase 1 test passes the new `entry_time` argument.
+- **Red evidence:** against `117f73a`, 31 of the 47 new tests failed for the expected
+  reasons:
+  - a handoff with reason "held legs no longer match";
+  - a bot `place_order` after an operator fill;
+  - an unknown status that let an order through;
+  - a historical close that handed off;
+  - an account parsed as flat.
+
+  The other 16 are guards and pass on both versions. The deploy-gate case also failed on
+  `117f73a`.
+- **Unintended consequences considered:**
+  - While an exit is blocked as unknown, each poll's exit signal repeats the ladder's chain,
+    account and order reads. That is one extra chain read per poll for as long as the
+    mismatch lasts.
+  - A real operator order in a Schwab status reconciliation does not map (for example
+    `AWAITING_MANUAL_REVIEW`, `PENDING_REPLACE`) now blocks bot exits and alerts instead of
+    handing off. That is conservative: no duplicate order and no silent transfer. The operator
+    resolves it.
+  - The entry guard can now block on an unrelated order with an unmapped status anywhere in
+    the account. That is consistent with startup reconciliation, which already refused it.
+- **Residual risk:**
+  - If positions stay wrong with no order evidence (for example the operator closed by
+    phone), the bot keeps the exit, sends nothing and alerts. The operator must resolve it.
+    Settlement then needs broker evidence, as before.
+  - An edited operator order whose replacement filled hands off, but is not adopted
+    automatically: adoption still needs a top-level FILLED fly order. The existing
+    "unresolved" alert covers it.
+- **Status:** Fixed. Codex's three reproductions now pass.
+
+### 02. Phase 1B: confirmed, plus the close-out exit status
+
+- **Verification, confirmed:**
+  - `stop-live.sh` and `closeout.sh` read `DATE` and `LIVE_DB` from `session.env`, but
+    `compose stop app_spx_live` stops whatever live container is running.
+  - With a stale `session.env`, the halt drained the wrong date's advisory lock, read
+    flatness and stopped the other session's bot with exit 0.
+  - `closeout.sh` also exited 0 when the halt itself failed.
+- **Root cause:** the scripts never checked that the running container was the session they
+  were configured for. Activation checks this, but only at start.
+- **Correction (`deploy/spx-live/common.sh`, `stop-live.sh`, `closeout.sh`, `README.md`):**
+  - `IDENTITY_ENV` comes from the session's own `EXPECT_ENV`: role, database, paper/live
+    mode, and the live-test date, or the observe date for `OBSERVE=1`.
+  - `check_live_session` reads the running container's ID and environment in one `docker
+    inspect`. It refuses on any mismatch or an unreadable container. For a rehearsal, which
+    has no live-test date, the session date must also be today (UTC, as activation uses).
+  - Both scripts call it before halting anything. `same_live_container` re-checks the ID just
+    before the stop, so a container replaced during the checks is not stopped.
+  - The advisory-lock mechanism is unchanged. `FORCE=1` still skips every check.
+  - `activate.sh`'s failure path is unchanged: it stops only the container it just started
+    and verified.
+- **close-out outcomes:**
+
+  | Case | Exit | Notification |
+  |---|---|---|
+  | Halted, drained and flat | 0 | Stopped |
+  | Halted and drained, not flat (e.g. settlement not posted) | 0 (unchanged) | "not flat yet" |
+  | Halt failed | 1 (was 0) | "entry halt FAILED, new entries may still be ENABLED" |
+  | Halted, but an admitted entry did not drain | 3 | "admitted entry did not finish" |
+
+  - Identity mismatch, a replaced container, a failed stop, artifact or notification
+    failure: exit 1.
+  - Flatness is read only after a successful drain.
+  - stop-live refuses with exit 1 and names the reason in its alert.
+- **Late-session and observe sessions still work:**
+  - A live bot left running past its session is stoppable when `session.env` names the same
+    date: identity matches, and the date need not be today.
+  - Observe and rehearsal sessions stop normally with matching identities.
+- **Regression tests (`tests/test_spx_live_scripts.py`):** 29 new tests and one revised.
+  Both scripts are tested under each mismatch:
+  - Codex's stale session date;
+  - a stale container;
+  - a wrong role;
+  - a wrong database;
+  - the wrong paper/live mode;
+  - an `observe` session.
+
+  In each, nothing is halted or stopped, and the alert says REFUSED. Also tested:
+  - an unreadable container;
+  - a container replaced mid-check;
+  - a rehearsal whose date is not today;
+  - the normal live, late-session, observe and rehearsal paths, each draining its own date
+    and database;
+  - `FORCE=1` against a mismatched container;
+  - a close-out whose halt failed, or that is drained but not flat.
+
+  Revised: `test_closeout_with_an_undrained_entry_leaves_live_running` now expects exit 3 and
+  the undrained message, not "not flat yet".
+- **Red evidence:** against `117f73a`, 20 of the 30 new or revised tests failed. Every
+  mismatch case stopped the wrong container with exit 0, and the failed halt exited 0.
+  - Two tests first failed for a test-side reason (a duplicate `REHEARSAL` argument). Two more
+    over-counted activation's `check` calls. After those fixes, all four were re-run against
+    the original scripts and failed for the expected reasons.
+  - The other 10 are guards and pass on both versions.
+- **Operational compatibility:**
+  - The scripts are copied into each session's release, so this applies to sessions
+    prepared from this branch.
+  - A close-out that refuses on identity exports no evidence. The container keeps running
+    and its logs are preserved.
+  - Nothing touches `app_spx`.
+- **Status:** Fixed.
+
+### 07. Phase 1B: confirmed
+
+- **Verification, confirmed:**
+  - `_close_filled_trade` accepted any CLOSED row for the trade whose `exit_price` matched.
+    A bot fill at 0.50 (15:00, trailing drawdown) was therefore "recovered" onto an operator
+    close at 0.50 (15:05), and `record_pnl(20.0)` ran again.
+  - `record_pnl` ran as a separate statement after the close. A committed close followed by
+    a failed P&L write left the day's risk P&L short until restart.
+- **Root cause:** a filled exit had no stored execution identity, and its risk P&L was not
+  in the same transaction as the close.
+- **Correction (`db/queries.py`, `risk/risk_engine.py`, `services/position_service.py`):**
+  - `TradeQueries.close_trade(..., pnl_dollars=, max_daily_loss=)` runs one statement: the
+    guarded `UPDATE butterfly_trades ... WHERE status = 'OPEN'` in a CTE, plus the
+    `daily_risk_state` upsert. Its halt rule matches `RiskEngine.record_pnl`: halted and
+    `max_loss_hit` at `-max_daily_loss`, never cleared.
+  - This follows the repository's own `finalize_provisional_settlement`. Without
+    `pnl_dollars`, the old statement runs unchanged (startup repair, the settle tool, other
+    callers).
+  - Every filled exit stores `exit_order_id`: the bot's broker order ID, the operator's
+    order ID, or `PAPER`.
+  - On a close that matches no OPEN row, the read-back accepts the row only if its
+    `exit_order_id`, `exit_reason`, `exit_time` and `exit_price` match this execution
+    (`exit_price` at `NUMERIC(10,4)` precision). Anything else raises
+    `ExitPersistenceError`, the existing stop-for-reconciliation path.
+  - Bot, operator, paper and cash-settlement closes all book P&L this way.
+    `_record_exit_metrics` now only clears the committed exposure (new
+    `RiskEngine.clear_committed_exposure`) and updates the gauges.
+  - Only the DB statement is retried; the broker order never is.
+- **Why no migration:** the `(trade_date, underlying)` primary key that `ON CONFLICT` needs
+  exists since migration 003. `exit_order_id` is a metadata key. Startup still rebuilds
+  `realized_pnl` from closed trades, after the startup repair.
+- **Policy preserved:**
+  - The dollar amount is the same `trade_pnl_dollars(pnl, quantity)` that `record_pnl`
+    received.
+  - The loss limit is `config.risk.max_daily_loss`, the object `RiskEngine` uses.
+  - No fee, limit or gross/net change (finding 14 is untouched).
+- **Regression tests (`tests/test_review_20261215_phase1b.py`, 16 tests):** a fake store
+  models the single statement, including commit-then-lost-reply. The broker side is the real
+  `OrderManager`. Tested:
+  - A transient failure, a commit with a lost reply, or both, record the P&L exactly once
+    with one broker order.
+  - A row already closed by this execution is accepted with no further P&L.
+  - Six different closes are rejected with no P&L and an unsafe readiness flag: Codex's
+    reproduction, then a different order ID, reason, time or price, and a legacy row with no
+    identity.
+  - A persistent DB failure makes three attempts, books no P&L, and stops.
+  - A committed close whose replies are all lost still holds its P&L exactly once.
+  - Duplicate recovery calls book the P&L once.
+  - Operator and paper exits after a lost reply book it once.
+  - The SQL is one guarded statement carrying `pnl_dollars` and `max_daily_loss`.
+
+  Also added `tests/integration/test_database_smoke.py::test_exit_close_books_its_risk_pnl_once_in_the_same_statement`
+  for the real DB: it creates the risk row, a retry adds nothing, the halt triggers at the
+  limit, and a failed risk write rolls back the close. It is skipped locally without
+  `CI_DATABASE_URL` and **has not been run**.
+- **Tests revised deliberately:**
+  - Tests that asserted `record_pnl` after an exit now assert `pnl_dollars` on the close and
+    that `record_pnl` is not called: `assert_manual_close_recorded`, two Phase 1 tests, and
+    `tests/integration/test_exit_notifications_db.py`.
+  - `test_record_exit_metrics_converts_contract_pnl_to_dollars` became
+    `test_exit_close_records_contract_pnl_in_dollars`. It checks the same dollar conversion
+    (−1.25 × 2 lots = −$250), now where it happens.
+  - The Phase 1 lost-reply row now carries the execution identity.
+- **Red evidence:** against `117f73a`, 14 of the 16 new tests failed. Codex's case did not
+  raise; the P&L was not in the close; there was no stored identity. The 2 that pass on both
+  versions are guards.
+- **Residual risk:**
+  - `RiskEngine.record_pnl` has no production caller left, but is kept for its unit tests.
+  - The new SQL has been read against the schema and `finalize_provisional_settlement`, but
+    not executed: no database was used.
+  - A close row written before this branch has no `exit_order_id`, so it is never adopted as
+    "this exit". That fails closed.
+- **Status:** Fixed.
+
+### Phase 1B verification
+
+- `uv run pytest`: **2514 passed, 78 skipped** (Phase 1 baseline 2421 passed, 77 skipped).
+  - The 93 new passing tests: 63 in `test_review_20261215_phase1b.py`, 29 script tests and
+    one deploy-gate case.
+  - The one new skip is the real-DB close test above, which needs `CI_DATABASE_URL`.
+  - The 3 warnings are the pre-existing `fork()` deprecation warnings.
+- `uv run ruff check .`: clean.
+- **Not run:**
+  - any DB-backed integration test;
+  - `shellcheck` (not installed; `bash -n` passed);
+  - `graphify update .`;
+  - anything against Schwab, Helios, Docker or a database.
