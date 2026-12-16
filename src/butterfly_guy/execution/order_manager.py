@@ -50,6 +50,10 @@ TERMINAL_FAILURE_STATUSES = {"REJECTED", "EXPIRED"}
 # DELETE, CANCELED by the next second). Wait this long for the order to settle.
 POST_CANCEL_SETTLE_SECONDS = 15.0
 POST_CANCEL_POLL_SECONDS = 1.0
+# An exit step waits this long for broker state to settle (a cancel Schwab confirmed but
+# order history still lists as working) before it gives up for now; the same exit then
+# resumes its walk on the next signal. Never longer than the post-cancel settle budget.
+EXIT_STATE_SETTLE_SECONDS = POST_CANCEL_SETTLE_SECONDS
 # Live test exits never submit on a stale quote; re-fetch this long before halting.
 EXIT_QUOTE_WAIT_SECONDS = 20.0
 EXIT_QUOTE_RETRY_SECONDS = 1.0
@@ -67,10 +71,11 @@ def walk_orders(order: dict) -> Iterator[dict]:
 
 
 def order_ids(order: dict) -> set[str]:
+    """Every node's broker order id; a missing or blank id is no id at all."""
     return {
-        str(order_id)
+        order_id
         for node in walk_orders(order)
-        if (order_id := node.get("orderId") or node.get("order_id"))
+        if (order_id := str(node.get("orderId") or node.get("order_id") or "").strip())
     }
 
 
@@ -152,8 +157,9 @@ def operator_exit_evidence(
     order on the legs; a bot order on the legs that is not final, or that closed
     something the ladder never adopted; and an operator order that executed on the legs
     after the entry without being a readable close (a roll, an opening leg, an
-    unreadable instruction). The evidence that blocks a bot order is weaker than the
-    evidence that adopts a fill: only a FILLED order closing exactly the fly is adopted.
+    unreadable instruction); and an order on the legs that has no broker order id (it may be
+    the bot's) or mixes bot and other ids. The evidence that blocks a bot order is weaker
+    than the evidence that adopts a fill: see closes_exactly.
     """
     reason: str | None = None
     closes: list[dict] = []
@@ -161,7 +167,12 @@ def operator_exit_evidence(
         symbols, instructions, readable = _order_legs(order)
         if readable and not symbols & legs:
             continue  # provably not on the fly's legs
-        bot = not order_ids(order).isdisjoint(bot_order_ids)
+        ids = order_ids(order)
+        bot = bool(ids & bot_order_ids)
+        if bot and ids - bot_order_ids:
+            raise BrokerStateUnknownError(
+                "an order on the fly's legs mixes bot and other order ids"
+            )
         what = (
             "a bot order" if bot
             else "an order on the fly's legs" if readable
@@ -170,12 +181,16 @@ def operator_exit_evidence(
         if order_status_unknown(order):
             raise BrokerStateUnknownError(f"{what} has no known status")
         statuses = order_statuses(order)
+        executed = "FILLED" in statuses or _has_filled_quantity(order)
+        if not ids and (executed or statuses & ACTIVE_ORDER_STATUSES):
+            # Without an id it may be the bot's own order: ownership is unknown.
+            raise BrokerStateUnknownError(f"{what} has no broker order id")
         if statuses & ACTIVE_ORDER_STATUSES:
             if bot or not readable:
                 raise BrokerStateUnknownError(f"{what} on the fly's legs is not final")
             reason = reason or "an operator order is working on the fly's legs"
             continue
-        if not ("FILLED" in statuses or _has_filled_quantity(order)):
+        if not executed:
             continue  # final and never executed: it changed nothing
         if bot and readable and all(i.endswith("_TO_OPEN") for i in instructions):
             continue  # the bot's own entry
@@ -196,6 +211,43 @@ def operator_exit_evidence(
         if order.get("status") == "FILLED" and symbols == legs:
             closes.append(order)
     return reason, closes
+
+
+def closes_exactly(order: dict, held: dict[str, float]) -> bool:
+    """True if *order* closes exactly *held* (symbol -> signed quantity) and nothing else.
+
+    Each contract must be closed on its own side for its own quantity (sell a long leg,
+    buy back a short one), and a long butterfly closes for a credit. Operator evidence
+    can block a bot order without this; adopting the fill and its P&L needs it.
+    """
+    closing: dict[str, float] = {}
+    seen: dict[int, tuple[str, str, float]] = {}
+    for node in walk_orders(order):
+        for leg in node.get("orderLegCollection") or []:
+            try:
+                leg_id = int(leg["legId"])
+                symbol = str(leg["instrument"]["symbol"])
+                instruction = str(leg["instruction"])
+                quantity = float(leg["quantity"])
+            except (KeyError, TypeError, ValueError):
+                return False
+            if seen.setdefault(leg_id, (symbol, instruction, quantity)) != (
+                symbol, instruction, quantity
+            ):
+                return False
+    for symbol, instruction, quantity in seen.values():
+        if instruction == "SELL_TO_CLOSE":
+            closing[symbol] = closing.get(symbol, 0) - quantity
+        elif instruction == "BUY_TO_CLOSE":
+            closing[symbol] = closing.get(symbol, 0) + quantity
+        else:
+            return False
+    if closing != {symbol: -quantity for symbol, quantity in held.items()}:
+        return False
+    long_fly = sorted(held.values())[0] < 0 < sorted(held.values())[-1] and sum(
+        held.values()
+    ) == 0
+    return not long_fly or order.get("orderType") == "NET_CREDIT"
 
 
 def matches_underlying(symbol: str, underlying: str) -> bool:
@@ -407,7 +459,7 @@ def parse_broker_fill(
         raise BrokerFillError("filled order executions contradict its net order type")
 
     return BrokerFill(
-        order_id=str(order_id or order.get("orderId") or ""),
+        order_id=str(order_id or order.get("orderId") or "").strip(),
         net_fill_price=round(net_fill, 4),
         execution_time=max(execution_times),
         requested_quantity=requested,
@@ -472,6 +524,8 @@ class OrderManager:
         self._cancel_quote_tasks: set[asyncio.Task[None]] = set()
         # Every order this process sent, so a later ladder never mistakes one for the operator's.
         self._sent_order_ids: set[str] = set()
+        # Each trade's unfinished exit: its walk, deadline and trace survive interruptions.
+        self._exit_episodes: dict[int | None, dict[str, Any]] = {}
 
     def _candidate_snapshot(self, candidate: ButterflyCandidate) -> dict[str, object]:
         return {
@@ -787,8 +841,8 @@ class OrderManager:
                 )
             except Exception as e:
                 raise BrokerStateUnknownError(f"bot order intents are unreadable: {e}") from e
-            ids |= {str(i["broker_order_id"]) for i in intents if i.get("broker_order_id")}
-        return ids
+            ids |= {str(i.get("broker_order_id") or "").strip() for i in intents}
+        return ids - {""}
 
     async def _operator_exit_conflict(
         self,
@@ -1015,7 +1069,7 @@ class OrderManager:
 
         try:
             order_id = await self.schwab.place_order(order_spec)
-            self._sent_order_ids.add(str(order_id))
+            self._sent_order_ids.add(str(order_id).strip())
             if intent_id is not None and self.intent_queries is not None:
                 await self.intent_queries.mark_broker_order_id(intent_id, order_id)
             await self._record_execution_quote(candidate, intent_id, "broker_acknowledged")
@@ -1086,11 +1140,59 @@ class OrderManager:
 
         *entry_time* (the trade's entry fill) tells the operator's closes of this fly
         from closes of an earlier fly on the same legs.
+
+        One exit is one episode: if broker state stays unknown past the step's settle
+        budget, BrokerStateUnknownError ends this call but keeps the episode, and the
+        next call for the trade resumes its price walk, trace and original deadline.
+        Any other outcome (a fill, the deadline, a takeover, a halt) ends the episode.
         """
+        episode = self._exit_episodes.get(trade_id)
+        if episode is None:
+            now = monotonic()
+            episode = self._exit_episodes[trade_id] = {
+                "deadline": now_utc()
+                + dt.timedelta(seconds=self.settings.order_timeout_seconds),
+                # counts across ladder cycles; the pricing rule decides restarts
+                "submissions": 0,
+                "recent_bids": deque(maxlen=EXIT_BID_ANCHOR_WINDOW),
+                "recent_mids": deque(maxlen=EXIT_BID_ANCHOR_WINDOW),
+                "step_trace": [],
+                "progress_at": now,
+            }
+        else:
+            log.warning(
+                "exit_ladder_resumed", trade_id=trade_id, submissions=episode["submissions"]
+            )
+        try:
+            result = await self._exit_ladder(
+                candidate, current_value, quantity, exit_reason, trade_id, entry_time, episode
+            )
+        except BrokerStateUnknownError:
+            raise  # the same exit resumes from here on the next signal
+        except BaseException:
+            self._exit_episodes.pop(trade_id, None)
+            raise
+        self._exit_episodes.pop(trade_id, None)
+        return result
+
+    def exit_stalled_seconds(self, trade_id: int | None) -> float:
+        """How long an unfinished exit has gone without a step; 0 when none is open."""
+        episode = self._exit_episodes.get(trade_id)
+        return 0.0 if episode is None else monotonic() - episode["progress_at"]
+
+    async def _exit_ladder(
+        self,
+        candidate: ButterflyCandidate,
+        current_value: float,
+        quantity: int,
+        exit_reason: str | None,
+        trade_id: int | None,
+        entry_time: dt.datetime | None,
+        episode: dict[str, Any],
+    ) -> dict | None:
         step = self.settings.price_ladder_step
         max_steps = self.settings.price_ladder_steps
         retry_interval = self.settings.retry_interval_seconds
-        timeout = self.settings.order_timeout_seconds
 
         if self.settings.paper_trading:
             spread = await self._fetch_live_spread(candidate)
@@ -1109,13 +1211,12 @@ class OrderManager:
                 "ladder_steps": [],
             }
 
-        deadline = now_utc() + dt.timedelta(seconds=timeout)
+        deadline = episode["deadline"]
         # Anchor on the median of the last few bids (and mids): a single bad low tick must
         # not pin every later ladder step lower, while a sustained decline still does.
-        recent_bids: deque[float] = deque(maxlen=EXIT_BID_ANCHOR_WINDOW)
-        recent_mids: deque[float] = deque(maxlen=EXIT_BID_ANCHOR_WINDOW)
-        submissions = 0  # counts across ladder cycles; the pricing rule decides restarts
-        step_trace: list[dict[str, float | int | bool | str | None]] = []
+        recent_bids: deque[float] = episode["recent_bids"]
+        recent_mids: deque[float] = episode["recent_mids"]
+        step_trace: list[dict[str, float | int | bool | str | None]] = episode["step_trace"]
 
         while True:
             if now_utc() >= deadline:
@@ -1127,15 +1228,37 @@ class OrderManager:
                     log.warning("exit_timeout")
                     return None
 
-                spread = await self._fetch_live_spread(candidate)
-                if self.settings.live_test_date is not None and spread is None:
-                    # No closing order based on a stale signal or earlier ladder quote, but
-                    # one stale leg or a 429 burst is not a reason to stop managing the fly.
-                    spread = await self._refetch_live_spread(candidate)
-                    if spread is None:
-                        raise BrokerFillError(
-                            "live test exit requires fresh leg quotes; supervise broker"
+                # Read the broker before pricing the step. A cancel Schwab confirmed can
+                # still be listed working: wait (bounded) for the history to agree,
+                # re-quoting each time, rather than send beside it or lose the walk.
+                settle_until = monotonic() + EXIT_STATE_SETTLE_SECONDS
+                while True:
+                    spread = await self._fetch_live_spread(candidate)
+                    if self.settings.live_test_date is not None and spread is None:
+                        # No closing order based on a stale signal or earlier ladder quote,
+                        # but one stale leg or a 429 burst is not a reason to stop
+                        # managing the fly.
+                        spread = await self._refetch_live_spread(candidate)
+                        if spread is None:
+                            raise BrokerFillError(
+                                "live test exit requires fresh leg quotes; supervise broker"
+                            )
+                    try:
+                        # Never race a close the operator started in Schwab, or resubmit
+                        # after the operator closed the fly.
+                        conflict = await self._operator_exit_conflict(
+                            candidate, quantity, entry_time
                         )
+                        break
+                    except BrokerStateUnknownError as unknown:
+                        if monotonic() >= settle_until or now_utc() >= deadline:
+                            raise
+                        log.warning("exit_waiting_for_broker_state", step=i, error=str(unknown))
+                        await asyncio.sleep(POST_CANCEL_POLL_SECONDS)
+                if conflict is not None:
+                    log.warning("exit_handed_to_operator", step=i, reason=conflict)
+                    raise OperatorExitTakeoverError(conflict)
+
                 if spread is not None:
                     recent_bids.append(spread.bid)
                     recent_mids.append((spread.bid + spread.ask) / 2)
@@ -1143,10 +1266,10 @@ class OrderManager:
                 mid_anchor = statistics.median(recent_mids) if recent_mids else current_value
 
                 limit_price = exit_limit(
-                    self.settings.exit_pricing, submissions, bid_anchor, mid_anchor,
+                    self.settings.exit_pricing, episode["submissions"], bid_anchor, mid_anchor,
                     ladder_step=step, ladder_steps=max_steps, underlying=self.underlying,
                 )
-                submissions += 1
+                episode["submissions"] += 1
                 log.debug(
                     "exit_ladder_step", step=i, price=limit_price, rule=self.settings.exit_pricing,
                     bid_anchor=bid_anchor, mid_anchor=mid_anchor,
@@ -1160,13 +1283,6 @@ class OrderManager:
                     "ask": spread.ask if spread is not None else None,
                     "filled": False,
                 })
-
-                # Never race a close the operator started in Schwab, or resubmit
-                # after the operator closed the fly.
-                conflict = await self._operator_exit_conflict(candidate, quantity, entry_time)
-                if conflict is not None:
-                    log.warning("exit_handed_to_operator", step=i, reason=conflict)
-                    raise OperatorExitTakeoverError(conflict)
 
                 order_spec = self.builder.build_butterfly_close(candidate, limit_price, quantity)
                 intent_id: int | None = None
@@ -1203,7 +1319,7 @@ class OrderManager:
 
                 try:
                     order_id = await self.schwab.place_order(order_spec)
-                    self._sent_order_ids.add(str(order_id))
+                    self._sent_order_ids.add(str(order_id).strip())
                     if intent_id is not None and self.intent_queries is not None:
                         await self.intent_queries.mark_broker_order_id(intent_id, order_id)
                     await self._record_execution_quote(candidate, intent_id, "broker_acknowledged")
@@ -1266,6 +1382,7 @@ class OrderManager:
                                 {**step_trace[-1], "filled": True},
                             ],
                         }
+                    episode["progress_at"] = monotonic()  # this step is settled
 
                 except (
                     AmbiguousOrderError, BrokerFillError, PartialFillError,

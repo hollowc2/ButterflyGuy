@@ -437,6 +437,10 @@ async def run_live_monitor(service, polls=12, trade=None, candidate=None):
     ), patch(
         "butterfly_guy.services.position_service.get_0dte_expiration", return_value=EXPIRATION
     ), patch("butterfly_guy.services.position_service.asyncio.sleep", new=sleeps), patch(
+        # These polls take no time: a real OrderManager gets no in-ladder settle wait here.
+        # tests/test_review_20261215_phase1d.py runs that wait on a simulated clock.
+        "butterfly_guy.execution.order_manager.EXIT_STATE_SETTLE_SECONDS", 0.0
+    ), patch(
         "butterfly_guy.services.position_service.notify_telegram",
         new=AsyncMock(return_value=True),
     ) as telegram:
@@ -772,7 +776,8 @@ async def test_exit_ladder_never_resubmits_beside_its_own_order_still_listed_wor
     waits = AsyncMock(side_effect=[False, False])
     with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=spread)), \
          patch.object(om, "_wait_for_fill", new=waits), \
-         patch.object(om, "_check_post_cancel_fill", new=AsyncMock(return_value=None)):
+         patch.object(om, "_check_post_cancel_fill", new=AsyncMock(return_value=None)), \
+         patch("butterfly_guy.execution.order_manager.EXIT_STATE_SETTLE_SECONDS", 0.0):
         schwab.get_todays_orders.side_effect = [[], [manual_close_order("WORKING", "ORD1")]]
         with pytest.raises(BrokerStateUnknownError, match="bot order"):
             await om.execute_exit(symbol_candidate(), 0.5, entry_time=ENTRY_TIME)

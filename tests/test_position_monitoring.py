@@ -135,7 +135,8 @@ def _service(observations: list[dict[float, OptionQuote]]) -> PositionService:
         merge_metadata=AsyncMock(),
     )
     service.order_manager = MagicMock(
-        execute_exit=AsyncMock(), bot_order_ids=AsyncMock(return_value=set())
+        execute_exit=AsyncMock(), bot_order_ids=AsyncMock(return_value=set()),
+        exit_stalled_seconds=MagicMock(return_value=0.0),
     )
     service.order_manager.execute_exit.return_value = None
     service.schwab = AsyncMock()

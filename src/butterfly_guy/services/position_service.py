@@ -64,6 +64,7 @@ from butterfly_guy.execution.order_manager import (
     PartialFillError,
     TerminalOrderError,
     broker_option_positions,
+    closes_exactly,
     operator_exit_evidence,
     parse_broker_fill,
 )
@@ -100,6 +101,8 @@ TELEMETRY_FAILURE_THRESHOLD = 5
 MANUAL_CLOSE_CHECK_POLLS = 5
 # Repeat the alert while an operator exit handoff is not yet saved on its trade.
 OPERATOR_EXIT_ALERT_REPEAT_SECONDS = 300.0
+# Alert once when an exit has gone this long without a step because broker state is unknown.
+EXIT_STALL_ALERT_SECONDS = 30.0
 # Saving a broker-filled exit: attempts of the guarded close, and the pause between them.
 EXIT_PERSIST_ATTEMPTS = 3
 EXIT_PERSIST_RETRY_SECONDS = 2.0
@@ -503,6 +506,10 @@ class PositionService:
         manual_exit_signal: dict[str, object] | None = None
         manual_close_problem: str | None = None
         manual_close_alerted = False
+        # One exit attempt across interruptions: its first signal, and whether its stall
+        # (broker state unknown, no step for EXIT_STALL_ALERT_SECONDS) was escalated.
+        exit_attempt: dict[str, object] | None = None
+        exit_stall_alerted = False
         polls = 0
         while is_market_open() and trade.trade_date == session_date() and not exited:
             manual_close_due = live and polls % MANUAL_CLOSE_CHECK_POLLS == 0
@@ -523,11 +530,12 @@ class PositionService:
                         # A broker fill is irreversible: never resubmit or re-adopt.
                         exited = True
                         clear_readiness("manual_close_unresolved")
+                        clear_readiness("exit_blocked")
                         await self._record_manual_close(trade, manual_fill, manual_exit_signal)
                         continue
                     # Positions and orders update separately; alert only on a repeat.
                     if problem is not None and problem == manual_close_problem:
-                        if not manual_close_alerted:
+                        if not manual_close_alerted and not exit_stall_alerted:
                             manual_close_alerted = True
                             await self._alert_manual_close_unresolved(trade, problem)
                     elif problem is None and manual_close_alerted:
@@ -802,20 +810,19 @@ class PositionService:
                     )
 
                     # Persist the pending exit while the exit order works, so a slow
-                    # or failing DB cannot delay the broker write.
+                    # or failing DB cannot delay the broker write. An interrupted exit keeps
+                    # its first signal: that is when the decision to exit was made.
+                    exit_attempt = exit_attempt or {
+                        "reason": signal.reason,
+                        "urgency": signal.urgency,
+                        "signal_time": now_eastern().isoformat(),
+                        "mark_at_signal": pos_state.current_value,
+                    }
                     pending_exit_task = asyncio.create_task(
                         self._best_effort(
                             "pending_exit_metadata",
                             self.trade_queries.merge_metadata(
-                                trade.trade_id,
-                                {
-                                    "pending_exit": {
-                                        "reason": signal.reason,
-                                        "urgency": signal.urgency,
-                                        "signal_time": now_eastern().isoformat(),
-                                        "mark_at_signal": pos_state.current_value,
-                                    }
-                                },
+                                trade.trade_id, {"pending_exit": exit_attempt},
                             ),
                         )
                     )
@@ -833,18 +840,30 @@ class PositionService:
                             entry_time=trade.entry_time,
                         )
                     except BrokerStateUnknownError as unknown:
-                        # No order was sent, and none is safe until Schwab agrees with the
-                        # fly again; the bot keeps the exit. The broker check above alerts
-                        # if it persists, and the next signal retries.
+                        # Nothing is working and nothing is safe to send until Schwab
+                        # agrees; the bot keeps the exit, and the next signal resumes the
+                        # same walk. A stall the broker check can miss between attempts is
+                        # escalated here once.
                         await pending_exit_task
                         log.warning(
                             "exit_blocked_broker_state_unknown",
                             trade_id=trade.trade_id, error=str(unknown),
                         )
+                        if (
+                            not exit_stall_alerted
+                            and self.order_manager.exit_stalled_seconds(trade.trade_id)
+                            >= EXIT_STALL_ALERT_SECONDS
+                        ):
+                            exit_stall_alerted = True
+                            await self._alert_exit_stalled(trade, str(unknown))
                         await asyncio.sleep(poll_interval)
                         continue
                     except OperatorExitTakeoverError as takeover:
                         await pending_exit_task
+                        exit_attempt = None
+                        if exit_stall_alerted:
+                            exit_stall_alerted = False
+                            clear_readiness("exit_blocked")
                         operator_exit = True
                         manual_exit_signal = {
                             "reason": signal.reason,
@@ -870,6 +889,7 @@ class PositionService:
                         )
                         continue
                     await pending_exit_task
+                    exit_attempt = None  # this attempt ended: filled, or failed by its deadline
 
                     parity_ok, exit_mark_parity = await self._best_effort(
                         "exit_mark_parity_report",
@@ -940,6 +960,7 @@ class PositionService:
                         # even if local persistence or secondary work fails.
                         exited = True
                         clear_readiness("manual_close_unresolved")
+                        clear_readiness("exit_blocked")
                         await self._close_filled_trade(
                             trade,
                             exit_price,
@@ -1508,6 +1529,12 @@ class PositionService:
             return None, (
                 f"legs are flat but {len(closes)} filled closing fly orders were found"
             ), operator_active
+        if not closes_exactly(closes[0], expected):
+            # Enough to keep the bot's orders away, not to book a fill and its P&L.
+            return None, (
+                "the closing fly order does not close the held fly exactly "
+                "(each contract's side and quantity, for a credit)"
+            ), True
         try:
             fill = parse_broker_fill(closes[0], trade.quantity)
         except BrokerFillError as e:
@@ -1680,6 +1707,19 @@ class PositionService:
                 ),
             )
         return persisted
+
+    async def _alert_exit_stalled(self, trade: TradeRecord, problem: str) -> None:
+        set_readiness("exit_blocked")
+        log.error("exit_stalled", trade_id=trade.trade_id, problem=problem)
+        text = (
+            f"WARNING: trade {trade.trade_id}: the bot's exit is blocked "
+            f"(broker state unknown for {EXIT_STALL_ALERT_SECONDS:g}s+: {problem}). No exit "
+            "order is working; the bot keeps the exit and resumes its walk once Schwab "
+            "agrees. Check Schwab."
+        )
+        if self.notifier:
+            await self._best_effort("exit_stalled_notify", self.notifier.notify_text(text))
+        await self._best_effort("exit_stalled_telegram", notify_telegram(text))
 
     async def _alert_manual_close_unresolved(self, trade: TradeRecord, problem: str) -> None:
         set_readiness("manual_close_unresolved")
