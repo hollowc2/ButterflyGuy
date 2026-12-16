@@ -14,13 +14,13 @@ an input, not an authority.
 
 | ID | Review priority | Our severity | Classification | Phase | Status |
 |---|---|---|---|---|---|
-| 01 | Critical | High | Confirmed (one claim overstated) | 1, 1B | **Fixed** (Phase 1 incomplete; corrected in 1B) |
-| 02 | Critical | High (conditional) | Confirmed | 1, 1B | **Fixed** (Phase 1 incomplete; corrected in 1B) |
+| 01 | Critical | High | Confirmed (one claim overstated) | 1, 1B, 1C | **Fixed in 1C** (1 and 1B incomplete); 01F needs owner evidence |
+| 02 | Critical | High (conditional) | Confirmed | 1, 1B, 1C | **Fixed in 1C** (1 and 1B incomplete) |
 | 03 | High | High (research) | Confirmed | 4 | Open (research-governance decision) |
 | 04 | High | High (research) | Confirmed | 5 | Open |
 | 05 | High | High | Confirmed | 2 | Open |
 | 06 | High | High | Confirmed | 2 | Open |
-| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1, 1B | **Fixed** (Phase 1 incomplete; corrected in 1B) |
+| 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1, 1B, 1C | **Fixed in 1C** (1 and 1B incomplete); real-DB test not yet run |
 | 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Deferred to owner** |
 | 09 | High | Medium | Confirmed mechanism, magnitude unmeasured | 3 | Open |
 | 10 | High | Medium | Partially confirmed | 2 | Open |
@@ -530,6 +530,11 @@ reproduction it reported was real. One commit per finding, on the same branch:
   - If Schwab sends `[]`, the fallback is never used. If the assumption is wrong, a truly flat
     account reads as unknown: entries are blocked and the deploy gate refuses. Nothing is ever
     sent.
+    **Corrected in Phase 1C (Codex 01F):** that is only half the case. If Schwab *always*
+    sends `[]`, the fallback is reached only by incomplete responses, and one that kept `type`
+    and a balance would be accepted as flat. The two cases cannot be told apart from the
+    response, so the fallback is an unverified operational assumption, not a fail-closed
+    one. See Phase 1C.
   - **Owner action:** capture the key names only (no values) of one flat-account snapshot to
     settle it.
 - **Ownership across restarts:** unchanged. The handoff is persisted as `operator_exit`
@@ -749,6 +754,242 @@ reproduction it reported was real. One commit per finding, on the same branch:
 - `uv run ruff check .`: clean.
 - **Not run:**
   - any DB-backed integration test;
+  - `shellcheck` (not installed; `bash -n` passed);
+  - `graphify update .`;
+  - anything against Schwab, Helios, Docker or a database.
+
+
+## Phase 1C: corrections after Codex's review of Phase 1B (2026-12-16, local only)
+
+Codex reviewed `e0f8442`. Its verdicts: 01 PARTIAL, 02 PARTIAL, 07 PARTIAL; 08 still
+deferred; 15 and 16 PASS. It asked for changes and repeated all ten of its earlier
+reproductions; all now pass. I checked each new claim against the code before changing it.
+Every claim reproduced or was confirmed by reading.
+
+| Commit | Finding |
+|---|---|
+| `bfe6a57` | 01: the bot's own orders and unclear orders never hand off |
+| `811c4dc` | 02: stop the verified container; unknown is not "absent" |
+| `5208c74` | 07: no empty execution identity; a sound rollback test |
+
+### 01. Phase 1C
+
+- **01D, confirmed (merge blocker).** `execute_exit` created `own_order_ids` fresh on each
+  call, and the monitor passed `set()`.
+  - Codex's reproduction: the bot sent ORD1, cancelled it, and Schwab confirmed CANCELED.
+    A transient flat read interrupted the ladder. The next ladder run saw order history still
+    list ORD1 as WORKING, took it for the operator's order, and handed the exit off for good.
+  - The same held for the bot's entry order listed as working.
+  - Phase 1B's own-order test passed the ids in by hand, so it never exercised the callers.
+  - **Root cause:** the identity of bot orders lived in a local variable, while the durable
+    copy (each intent's `broker_order_id`) was never consulted.
+- **01E, confirmed.** `operator_exit_evidence` skipped any filled order that was not purely
+  `*_TO_CLOSE`, so the bot could send an exit beside it. That covered a missing instruction,
+  a roll that closes and opens, a closing order with an opening child, and an opening fill.
+  An order whose legs could not be read never intersected the fly, so it was skipped too.
+  - **Root cause:** one test ("is this a complete close?") served both to block a bot order
+    and to adopt a fill. The second needs strong evidence; the first should not.
+- **Correction (`execution/order_manager.py`, `services/position_service.py`):**
+  - `OrderManager.bot_order_ids()` returns every order id this process sent plus every
+    durable intent's `broker_order_id` for the session. The ladder (each step) and the
+    monitor pass it in.
+    - Unreadable intents raise `BrokerStateUnknownError`.
+    - Live exits already need the intent DB to submit, so this adds no new dependency.
+  - Bot orders are never operator evidence:
+    - final and never executed, or the bot's own entry: ignored;
+    - still working, with an unknown status, or a closing fill after the entry that the
+      ladder never adopted: `BrokerStateUnknownError`, meaning no order, no handoff, and an
+      alert if it persists.
+  - Ownership moves only on a readable operator order on the legs that is working, or an
+    all-closing fill after the entry. These block the bot's order without a handoff:
+    - any other operator fill on the legs after the entry (mixed, opening, or with an
+      unreadable instruction);
+    - any active order whose legs cannot be read;
+    - any order with an unknown status.
+
+    Adoption still requires a FILLED order that closes exactly the fly.
+  - The decision table Codex asked for:
+
+    | Evidence | Decision |
+    |---|---|
+    | Readable operator order: working, or a clean close after entry | Hand off |
+    | Bot order not final, unknown, or an unadopted fill | Block, keep, alert |
+    | Bot order final and unexecuted, or the bot's entry | Continue |
+    | Positions only, or an unclear order on the legs | Block, keep, alert |
+- **Regression tests (`tests/test_review_20261215_phase1c.py`, real monitor and real ladder
+  on one simulated broker):**
+  - Codex's exact 01D sequence: no handoff, and a second bot order (ORD2) only once history
+    agreed.
+  - A previous process's bot orders, known from intents, in four states: exit working,
+    entry working, unadopted fill, unmapped status. Each blocks with an alert and never
+    hands off.
+  - Final bot orders let the bot exit.
+  - Unreadable intents are unknown.
+  - Six unclear operator orders block without a handoff, with an alert.
+  - Two harmless unclear orders (never executed, or executed before the entry) let the bot
+    exit.
+- **Tests revised deliberately:**
+  - `test_exit_ladder_ignores_its_own_unsettled_order` expected a *second* exit order while
+    history still listed the bot's first as WORKING. That is Codex's duplicate-submission
+    risk. It is now `test_exit_ladder_never_resubmits_beside_its_own_order_still_listed_working`:
+    one order, then `BrokerStateUnknownError`.
+  - The Phase 1B own-order test now expects a block, not `None`.
+  - Callers use the new `_operator_exit_conflict(candidate, quantity, entry_time)` signature.
+  - The `_service` fixture's mock order manager gained `bot_order_ids`.
+- **Red evidence:** against `e0f8442`, 12 of the 16 new tests for this finding failed. The
+  01D test showed the handoff reason "an operator order is working on the fly's legs" for
+  ORD1. The other 4 are guards and pass on both versions.
+- **Trade-off for review:** if order history lags a cancel the per-order endpoint has
+  already confirmed, the ladder now stops instead of sending the next step. The next exit
+  signal starts a new ladder at step 0, so for `mid_walk` exits a persistent lag would keep
+  re-pricing at the first step. The alternative is to trust the bot's own per-order
+  confirmation over the history. That is what Phase 1 effectively did, and it is the
+  duplicate-submission risk Codex objected to, so I chose the block. If live data shows
+  history lagging, the narrow fix is to wait inside the ladder for history to agree, within
+  the existing post-cancel settle budget.
+- **01F (flat-account fallback), corrected documentation, no code change:** see the
+  correction under Phase 1B's 01. The response cannot distinguish "Schwab omits `positions`
+  when flat" from "an incomplete response that kept `type` and a balance".
+  - **Owner action before deployment:** capture the key names only (no values) of one flat
+    live-account snapshot.
+  - If it shows `positions: []`, remove the fallback so that a missing list is always
+    unknown.
+  - If it shows the list omitted, keep the fallback and record that incomplete responses
+    are an accepted, documented risk.
+- **01G:** Codex agrees with blocking and alerting on unmapped operator statuses. Unchanged.
+- **Status:** Fixed, pending Codex re-review. 01F awaits owner evidence.
+
+### 02. Phase 1C
+
+- **02A, confirmed.** `stop_live` ran `compose stop app_spx_live`, which acts by service
+  name. A container replaced after `same_live_container` (Codex: while logs were saved) was
+  stopped without being drained, with exit 0.
+- **02B, confirmed.** `running()` piped `docker ps | wc -l`, so a failed listing printed
+  `0`. stop-live and close-out then exited 0 as "nothing to close out". This predates
+  Phase 1B.
+- **02C, confirmed.** Both flatness checks exit 1 for "not flat" and for "could not read",
+  so close-out reported an auth failure or DB outage as "not flat yet", with exit 0.
+- **Correction (`deploy/spx-live/*`, `tools/deploy_broker_flat_check.py`,
+  `scripts/spx_live_db.py`):**
+  - A guarded stop runs `docker stop <LIVE_ID>` on the container `check_live_session`
+    verified. It then confirms that container's `State.Running` is false. A replacement
+    under the same name is never touched: the stop fails and alerts. `FORCE=1` and the
+    activation rollback still stop by service (no identity was verified there).
+  - `running()` prints nothing and fails when `docker ps` fails. stop-live and close-out
+    exit 1 with an alert. `health.sh` (`!= 1`) and `activate.sh` already treated anything
+    but the expected value as a problem.
+  - Both checks now exit 3 for "read fine, not flat":
+    - the broker check: a position or an active order (`NotFlatError`); unknown statuses
+      stay a failure;
+    - `spx_live_db check`: an open trade or intent, with the schema at head and no
+      disallowed paper rows.
+
+    Any other failure stays non-3.
+  - `live_flat_for_stop` returns 0, 3 or 1 accordingly. close-out maps them:
+    - 3: "not flat yet", exit 0;
+    - 1: "could not read whether ... flat", exit 1, with its own alert.
+
+    stop-live refuses on either.
+- **close-out exit statuses now:**
+
+  | Outcome | Exit |
+  |---|---|
+  | Stopped, or read as not flat yet | 0 |
+  | Docker, identity, halt, flatness-read, stop, artifact or notification failure | 1 |
+  | An admitted entry did not drain | 3 |
+
+- **Regression tests (`tests/test_spx_live_scripts.py`, `tests/test_deploy_broker_flat_check.py`,
+  `tests/test_review_20261215_phase1c.py`):**
+  - Both guarded stops stop exactly `["stop", "<verified id>"]`.
+  - Codex's replaced-during-logs sequence: the replacement keeps running, exit 1, "did not
+    stop".
+  - A failed `docker ps` gives exit 1 with a Docker alert, nothing halted or stopped, for
+    both scripts.
+  - An unreadable broker or DB check gives close-out exit 1, "could not read".
+  - A read non-flat broker or DB gives exit 0, "not flat yet".
+  - The deploy gate exits 3 for positions and active orders, and still raises for
+    unmapped or missing statuses.
+  - `spx_live_db check` returns 0, 3, 3, 1, 1 for flat, open trade, open intent, schema not
+    at head, and paper rows.
+- **Harness and tests revised deliberately:**
+  - The fake `docker` gained `stop <id>`, `inspect {{.State.Running}}` by id, a failing
+    `ps`, and a container replacement while logs are saved. Its stop honors `stop_rc` for
+    both kinds of stop.
+  - The paper-untouched invariant allows `stop` only on a non-paper id.
+  - The two drained-but-not-flat close-out tests now use exit 3 for "not flat", since 1 now
+    means a read failure.
+  - `test_failed_stop_keeps_health_monitoring_on` fails the stop through `stop_rc`.
+  - The two deploy-gate tests expect `SystemExit(3)` where they expected a `RuntimeError`
+    for confirmed positions and active orders.
+- **Red evidence:** against `e0f8442`, 14 of the 21 new or revised tests failed: 7 script
+  tests, 5 deploy-gate tests and 2 exit-code tests. The other 7 are guards and pass on both
+  versions.
+- **Compatibility:**
+  - `spx_live_db` runs from the candidate image (`compose run spx_live_db_tool`). With an
+    image built before this commit, a non-flat live DB still exits 1, so close-out would
+    report "could not read" (exit 1) instead of "not flat yet". That is conservative: the
+    bot keeps running, but the alert is louder. Sessions on an image built from this branch
+    behave as tested.
+  - The broker check is read from `$REL/tools`, so it follows the session's release.
+- **Status:** Fixed, pending Codex re-review.
+
+### 07. Phase 1C
+
+- **07B, confirmed.** `parse_broker_fill` substitutes `""` for a missing order id, and
+  `_row_holds_exit` matched an empty id against an empty stored id.
+- **07C, confirmed by reading.** The rollback case's `close(third, 1e12)` set the trade's
+  own `pnl` to 1e10, past `NUMERIC(10,4)`. The UPDATE could fail before the risk write was
+  ever reached, so the test did not prove that a risk-write failure rolls back the close.
+- **07D, accepted.** The startup exit repair is a separate accounting path. The startup
+  `SET` compensates for it, but it was untested, and Phase 1B's "every filled exit stores
+  an identity" overstated it: the repair stored none.
+- **Correction (`services/position_service.py`, `scripts/run_live.py`,
+  `tests/integration/test_database_smoke.py`):**
+  - `_row_holds_exit` requires a non-empty order id.
+  - The monitor does not adopt an operator closing fill that has no broker order id. It
+    reports "closing fly order has no broker order id" as an unresolved manual close (alert
+    and readiness), and the bot sends no order. The fill evidence stays in the broker's
+    order history.
+  - A live bot exit's id always comes from `place_order`.
+  - Paper keeps `PAPER`.
+  - `_repair_filled_exit_intent` stores `exit_order_id` from its intent's
+    `broker_order_id`.
+  - The startup realized-P&L sum is now `_startup_realized_pnl` (same expression).
+  - Rollback test: the day's risk row starts at 999000, then a close of $2,000 runs (trade
+    `pnl` 20.0, valid). Only the risk total (1,001,000) overflows `NUMERIC(10,4)`. It
+    asserts that:
+    - the trade stays OPEN with no `exit_price`, `pnl` or queued notification;
+    - the risk row is unchanged;
+    - after the risk total is reset, the same close succeeds once and a retry adds nothing.
+- **Regression tests:**
+  - An empty-id fill with a matching empty-id row raises `ExitPersistenceError` with no
+    P&L.
+  - An operator close with no order id is escalated, not adopted.
+  - A repaired exit is counted once by each startup sum, stores `exit_order_id`, and a
+    second repair refuses.
+- **Red evidence:** against `e0f8442`, all 3 new tests failed. The integration test cannot
+  run here.
+- **Still not verified:** the new SQL and both real-DB tests (`test_exit_close_books_*`,
+  `test_exit_notifications_db`) have **never run against PostgreSQL**. Run them under
+  `CI_DATABASE_URL` on a disposable database before merge.
+- **Status:** Fixed in code, pending the real-DB run and Codex re-review.
+
+### Phase 1C verification
+
+- The full suite and ruff ran in a clean worktree at `5208c74`, with that worktree's
+  `src/` first on `PYTHONPATH`.
+  - Another session is editing this checkout in parallel and left uncommitted changes in
+    `src/butterfly_guy/services/trade_service.py`, `src/butterfly_guy/strategy/entry_selection.py`,
+    `tests/test_trade_service.py` and `graphify-out/`. They are not part of this work and
+    were neither staged nor run.
+- `pytest`: **2547 passed, 78 skipped**, 3 pre-existing `fork()` warnings (Phase 1B: 2514
+  passed, 78 skipped).
+  - The 33 new passing tests: 24 in `test_review_20261215_phase1c.py`, plus 9 script tests.
+    The revised tests replace earlier ones one for one.
+  - The skips are unchanged: DB-backed integration tests.
+- `ruff check .`: clean.
+- **Not run:**
+  - DB-backed integration tests;
   - `shellcheck` (not installed; `bash -n` passed);
   - `graphify update .`;
   - anything against Schwab, Helios, Docker or a database.
