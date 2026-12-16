@@ -509,7 +509,7 @@ class PositionService:
         manual_close_alerted = False
         # One exit attempt across interruptions: its first signal, and whether its stall
         # (broker state unknown, no step for EXIT_STALL_ALERT_SECONDS) was escalated.
-        exit_attempt: dict[str, object] | None = None
+        exit_attempt = trade.pending_exit
         exit_stall_alerted = False
         polls = 0
         while is_market_open() and trade.trade_date == session_date() and not exited:
@@ -536,7 +536,9 @@ class PositionService:
                         clear_readiness("broker_state_unknown")
                         clear_readiness("manual_close_unresolved")
                         clear_readiness("exit_blocked")
-                        await self._record_manual_close(trade, manual_fill, manual_exit_signal)
+                        await self._record_manual_close(
+                            trade, manual_fill, manual_exit_signal, exit_attempt
+                        )
                         continue
                     # Positions and orders update separately; alert only on a repeat.
                     if problem is not None and problem == manual_close_problem:
@@ -823,6 +825,7 @@ class PositionService:
                         "urgency": signal.urgency,
                         "signal_time": now_eastern().isoformat(),
                         "mark_at_signal": pos_state.current_value,
+                        "pricing_rule": self.config.execution.exit_pricing,
                     }
                     pending_exit_task = asyncio.create_task(
                         self._best_effort(
@@ -865,7 +868,6 @@ class PositionService:
                         continue
                     except OperatorExitTakeoverError as takeover:
                         await pending_exit_task
-                        exit_attempt = None
                         if exit_stall_alerted:
                             exit_stall_alerted = False
                             clear_readiness("exit_blocked")
@@ -896,7 +898,6 @@ class PositionService:
                         )
                         continue
                     await pending_exit_task
-                    exit_attempt = None  # this attempt ended: filled, or failed by its deadline
 
                     parity_ok, exit_mark_parity = await self._best_effort(
                         "exit_mark_parity_report",
@@ -932,6 +933,7 @@ class PositionService:
                             "regime": pos_state.time_regime,
                             "entry_price": pos_state.entry_price,
                             "exit_mark_parity": exit_mark_parity,
+                            "signal_time": exit_attempt.get("signal_time"),
                         }, underlying=self.config.strategy.underlying),
                     )
 
@@ -978,6 +980,7 @@ class PositionService:
                             pos_state.peak_value,
                             order_id=str(fill.get("order_id") or ""),
                             metadata={
+                                "pending_exit": exit_attempt,
                                 "exit_ladder_steps": exit_ladder_steps,
                                 "exit_signal_reason": signal.reason,
                                 "exit_mark_at_signal": pos_state.current_value,
@@ -1254,6 +1257,7 @@ class PositionService:
                 "settlement_source": settlement_source,
                 "settlement_spot": settlement_spot,
                 "settlement_spot_time": settlement_ts.isoformat() if settlement_ts else None,
+                **({"pending_exit": exit_attempt} if exit_attempt else {}),
                 **settlement_metadata,
             },
             pnl_dollars=trade_pnl_dollars(pnl, trade.quantity),
@@ -1617,6 +1621,7 @@ class PositionService:
         trade: TradeRecord,
         fill: BrokerFill,
         suppressed_signal: dict[str, object] | None,
+        pending_exit: dict[str, object] | None = None,
     ) -> None:
         pnl = fill.net_fill_price - trade.entry_price
         peak = max(self._last_persisted_peak, trade.peak_value or 0.0)
@@ -1632,6 +1637,7 @@ class PositionService:
                 "manual_close_order_id": fill.order_id,
                 "broker_fill_evidence": fill.evidence,
                 "suppressed_exit_signal": suppressed_signal,
+                **({"pending_exit": pending_exit} if pending_exit else {}),
             },
         )
         await self._record_exit_metrics(pnl, trade)

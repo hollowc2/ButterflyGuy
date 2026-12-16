@@ -19,7 +19,7 @@ an input, not an authority.
 | 03 | High | High (research) | Confirmed | 4 | Open (research-governance decision) |
 | 04 | High | High (research) | Confirmed | 5 | Open |
 | 05 | High | High | Confirmed | 2 | Open |
-| 06 | High | High | Confirmed | 2 | Open |
+| 06 | High | High | Confirmed | 2 | **Fixed locally in 2A** |
 | 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1F | **Fixed in 1E, verified against PostgreSQL in 1F**. |
 | 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Deferred to owner** |
 | 09 | High | Medium | Confirmed mechanism, magnitude unmeasured | 3 | Open |
@@ -1341,3 +1341,50 @@ and the in-memory cluster was discarded. No existing database or trading service
   changed. No push, merge or deployment. The previous Phase 1 merge blockers have
   passed their checks. Before a live session, resolve 01F and review the outstanding
   pilot findings, including 05, 06 and 08.
+
+## Phase 2 handoff review of Phase 1F
+
+Reviewed `e2eedac..72b153f` and followed the exit ladder, broker-read and monitor
+paths against the committed implementation. The original checkout matched the expected
+baseline. Phase 2 uses a separate worktree based on that commit.
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| 01L | PASS | An expired preparation can finalize only the locally owned SUBMITTING exit with no broker ID. A failed guarded update halts for reconciliation. Existing active-intent uniqueness and broker cancellation checks prevent a new submission beside an unresolved order. Submission counts and the mid-to-bid walk advance on actual sends. |
+| 01M | PASS | Unknown reads retain bot ownership and degrade readiness. Healthy checks clear the periodic warning and a fill or an actual handoff clears the stalled-exit block. Persisted operator ownership remains sticky through an outage or restart. |
+| 01N | PASS | Periodic and stalled read notifications share the sanitized read path. Neither a synthetic broker URL nor its response body reached Telegram or Discord. Internal retry logs are outside the notification change. |
+
+The 1D–1F focused run passed 45 tests. Phase 1F's earlier disposable database
+verification remains the PostgreSQL evidence for 01L. Finding 01F remains open.
+
+## Phase 2A — Finding 06
+
+**Confirmed.** The report excluded trades without a completed ladder and credit,
+and missing signal timing suppressed the late flag without blocking CONTINUE. The
+monitor preserved the first decision during an interrupted ladder, but reset it
+after an exhausted ladder and when reconstructing a trade at startup.
+
+The original implementation failed 19 of 36 targeted tests. The failures covered
+the ignored or incomplete rows, historic retry evidence, the rounded comparison
+immediately above 60 seconds, and real monitor paths that rewrote the decision
+time on retry and restart. Timely, boundary, late and adverse-priority controls
+passed where the baseline had enough evidence.
+
+The monitor now retains and restores the first decision through retries, restart,
+an operator close and settlement. Persistence remains concurrent with execution.
+The report reads exit decisions, ledger rows and intent states in one read-only
+snapshot. It uses the original decision through broker fill or expiration, with
+historical decision and intent creation times available as lower bounds only.
+Incomplete timing or execution goes to REVIEW, and a proven greater-than-60-second
+exit takes precedence. Operator-owned signals with no bot walk require review.
+A session with no applicable exit signal has its own result. The hand-checked
+FM-touch rule and the existing pricing and sample thresholds are unchanged.
+
+Verification: 39 focused tests passed, including the read-only report entry point,
+the production monitor and persisted startup recovery. Full offline suite:
+**2,624 passed, 79 skipped, 3 warnings**. Skips require CI database fixtures,
+NDX PostgreSQL binaries or private snapshots, or the Grafana test database.
+Warnings are the existing websockets deprecation and two multiprocessing fork
+warnings. Ruff and diff integrity passed. Existing schema and closing accounting
+are compatible. Historic records whose first decision is already lost may stay
+under review unless the remaining evidence establishes that the exit was late.

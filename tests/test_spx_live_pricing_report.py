@@ -94,10 +94,10 @@ def test_completed_exits_report_the_worst_delay_and_first_attempt_by_spread_and_
 @pytest.mark.parametrize(
     ("entries", "missed", "exits", "entry", "exit_"),
     [
-        ([{"saving_usd": -1.0}] * 4, [], [], "CONTINUE", "CONTINUE"),
-        ([{"saving_usd": -1.0}] * 5, [], [], "REVERT: mean saving", "CONTINUE"),
-        ([{"saving_usd": 5.0}] * 10, [], [], "REVIEW", "CONTINUE"),
-        ([], [{"ask": 3.8}], [], "REVERT: a walk missed", "CONTINUE"),
+        ([{"saving_usd": -1.0}] * 4, [], [], "CONTINUE", "NO_APPLICABLE_EXITS"),
+        ([{"saving_usd": -1.0}] * 5, [], [], "REVERT: mean saving", "NO_APPLICABLE_EXITS"),
+        ([{"saving_usd": 5.0}] * 10, [], [], "REVIEW", "NO_APPLICABLE_EXITS"),
+        ([], [{"ask": 3.8}], [], "REVERT: a walk missed", "NO_APPLICABLE_EXITS"),
         ([], [], [{"late": True}], "CONTINUE", "REVERT: an exit"),
         ([], [], [{"late": False}] * 10, "CONTINUE", "REFIT"),
     ],
@@ -106,3 +106,141 @@ def test_verdicts_apply_the_preregistered_stop_rules(entries, missed, exits, ent
     v = REPORT["verdicts"](entries, missed, exits)
     assert v["entry"].startswith(entry)
     assert v["exit"].startswith(exit_)
+
+
+@pytest.mark.parametrize(("seconds", "expected"), [(2.8, "CONTINUE"), (60, "CONTINUE"),
+                                                    (60.001, "REVERT"), (61, "REVERT")])
+def test_exit_verdict_uses_unrounded_elapsed_time(seconds, expected):
+    row = REPORT["exit_row"](_exit_trade(seconds))
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith(expected)
+
+
+@pytest.mark.parametrize("missing", ["signal", "fill", "ladder", "inconsistent"])
+def test_incomplete_exit_cannot_continue(missing):
+    trade = _exit_trade(-1 if missing == "inconsistent" else 10)
+    if missing == "signal":
+        trade["metadata"].pop("pending_exit")
+    elif missing == "fill":
+        trade["exit_time"] = None
+    elif missing == "ladder":
+        trade["metadata"].pop("exit_ladder_steps")
+    row = REPORT["exit_row"](trade)
+    assert row is not None
+    assert row["evidence_issues"]
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_outstanding_and_failed_exits_are_retained(failed):
+    trade = _exit_trade(0)
+    pending = trade["metadata"]["pending_exit"]
+    trade.update(exit_price=None, exit_time=None, exit_reason=None,
+                 metadata={"pending_exit": pending})
+    events = [{"event_type": "exit_order_failed", "ts": dt.datetime.fromisoformat(
+        pending["signal_time"]
+    ) + dt.timedelta(seconds=50), "data": {}}] if failed else []
+    row = REPORT["exit_row"](trade, events)
+    assert row["outcome"] == ("failed" if failed else "outstanding")
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+@pytest.mark.parametrize(("reason", "seconds", "outcome", "verdict"), [
+    ("manual_close", 15, "operator_completed", "REVIEW"),
+    ("manual_close", 70, "operator_completed", "REVERT"),
+    ("cash_settled", 80, "cash_settled", "REVERT"),
+    ("broker_reconciled_exit", 70, "recovered", "REVERT"),
+    ("broker_reconciled_exit", 15, "recovered", "REVIEW"),
+])
+def test_alternate_exit_resolutions_are_visible(reason, seconds, outcome, verdict):
+    trade = _exit_trade(seconds)
+    trade["exit_reason"] = reason
+    trade["metadata"].pop("exit_ladder_steps")
+    row = REPORT["exit_row"](trade)
+    assert row["outcome"] == outcome
+    assert row["signal_to_resolution_s"] == seconds
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith(verdict)
+
+
+@pytest.mark.parametrize("seconds", [10, 90])
+def test_late_evidence_takes_priority_in_a_mixed_session(seconds):
+    incomplete = _exit_trade(10)
+    incomplete["metadata"].pop("exit_ladder_steps")
+    rows = [REPORT["exit_row"](trade) for trade in (_exit_trade(seconds), incomplete)]
+    expected = "REVERT" if seconds > 60 else "REVIEW"
+    assert REPORT["verdicts"]([], [], rows)["exit"].startswith(expected)
+
+
+def test_cash_settlement_without_exit_signal_is_not_missing_evidence():
+    trade = _trade(exit_price=0, exit_reason="cash_settled")
+    assert REPORT["exit_row"](trade) is None
+    assert REPORT["verdicts"]([], [], [])["exit"] == "NO_APPLICABLE_EXITS"
+
+
+@pytest.mark.parametrize(("earlier", "expected"), [(50, "REVIEW"), (80, "REVERT")])
+def test_historical_retry_cannot_hide_the_earlier_signal(earlier, expected):
+    trade = _exit_trade(5)
+    signal = dt.datetime.fromisoformat(trade["metadata"]["pending_exit"]["signal_time"])
+    failed = {"event_type": "exit_order_failed", "ts": signal - dt.timedelta(seconds=earlier),
+              "data": {}}
+    row = REPORT["exit_row"](trade, [failed])
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith(expected)
+
+
+def test_open_exit_intent_without_signal_or_ladder_is_reported():
+    row = REPORT["exit_row"](_trade(), intents=[{"status": "UNKNOWN"}])
+    assert row["outcome"] == "outstanding"
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+@pytest.mark.asyncio
+async def test_read_only_report_joins_prior_failures_and_outstanding_intents(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    late = _exit_trade(5)
+    signal = dt.datetime.fromisoformat(late["metadata"]["pending_exit"]["signal_time"])
+    outstanding = _trade(id=100005)
+    cash = _trade(id=100006, trade_date=dt.date(2026, 12, 8),
+                  exit_price=0, exit_reason="cash_settled")
+    conn = MagicMock(close=AsyncMock())
+    conn.fetch = AsyncMock(side_effect=[
+        [late, outstanding, cash],
+        [],
+        [{"trade_id": str(late["id"]), "event_type": "exit_order_failed",
+          "ts": signal - dt.timedelta(seconds=80), "data": "{}"}],
+        [{"trade_id": outstanding["id"], "created_at": signal, "status": "UNKNOWN_ABORTED"}],
+    ])
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock()
+    connect = AsyncMock(return_value=conn)
+    globals_ = REPORT["main"].__globals__
+    monkeypatch.setitem(globals_, "connect_read_only", connect)
+    monkeypatch.setitem(globals_, "load_config", lambda _path: SimpleNamespace(database=object()))
+
+    await REPORT["main"]()
+
+    conn.transaction.assert_called_once_with(isolation="repeatable_read", readonly=True)
+    conn.close.assert_awaited_once()
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result["verdicts"]["exit"].startswith("REVERT")
+    assert result["no_applicable_exit_dates"] == ["2026-12-08"]
+    assert [x["outcome"] for x in result["exits"]] == ["filled", "outstanding"]
+
+
+def test_operator_only_signal_requires_review_without_a_bot_lateness_verdict():
+    trade = _exit_trade(90)
+    pending = trade["metadata"]["pending_exit"]
+    trade.update(exit_reason="manual_close", metadata={"suppressed_exit_signal": pending})
+    row = REPORT["exit_row"](trade)
+    assert row["signal_to_resolution_s"] == 90
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+def test_conflicting_ledger_and_broker_fill_times_require_review():
+    trade = _exit_trade(90)
+    trade["metadata"]["broker_fill_evidence"] = {
+        "executions": [{"time": (trade["exit_time"] - dt.timedelta(seconds=85)).isoformat()}],
+    }
+    row = REPORT["exit_row"](trade)
+    assert "recorded fill time disagrees with broker executions" in row["evidence_issues"]
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")

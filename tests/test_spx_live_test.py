@@ -406,6 +406,7 @@ def live_service(snapshots, orders, execute_exit=None):
     service = _service([_quotes()] * 40)
     service.config.strategy.underlying = "SPX"
     service.config.execution.paper_trading = False
+    service.config.execution.exit_pricing = "bid_ladder"
     service.state_machine.evaluate.side_effect = lambda state: SimpleNamespace(
         reason="trailing_drawdown", urgency="NORMAL"
     )

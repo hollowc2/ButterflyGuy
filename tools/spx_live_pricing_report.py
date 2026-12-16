@@ -12,6 +12,7 @@ import asyncio
 import datetime as dt
 import json
 import statistics
+from collections import defaultdict
 
 from butterfly_guy.core.config import ExecutionSettings, load_config
 from butterfly_guy.core.entry_pricing import capped_entry_limit
@@ -27,9 +28,20 @@ WIDE_SPREAD = 0.60         # wide-spread bucket from the exit ladder research pl
 LIVE_MAX_DEBIT = ExecutionSettings.model_fields["live_test_max_debit"].default
 
 
+def _object(value) -> dict:
+    return json.loads(value) if isinstance(value, str) else dict(value or {})
+
+
 def _meta(row) -> dict:
-    meta = row["metadata"]
-    return json.loads(meta) if isinstance(meta, str) else dict(meta or {})
+    return _object(row["metadata"])
+
+
+def _timestamp(value) -> dt.datetime | None:
+    try:
+        parsed = value if isinstance(value, dt.datetime) else dt.datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.utcoffset() is not None else None
 
 
 def _walk_attempt0(attempts) -> dict | None:
@@ -76,42 +88,135 @@ def missed_entry(event_data: dict) -> dict | None:
     }
 
 
-def exit_row(trade) -> dict | None:
-    """A bot mid-walk exit: how fast it filled after the signal and at what credit."""
+def exit_row(trade, events=(), intents=()) -> dict | None:
+    """Assess a pilot exit using the initial decision and its final broker outcome."""
     meta = _meta(trade)
     steps = meta.get("exit_ladder_steps") or []
-    if not steps or trade["exit_price"] is None:
-        return None  # operator close or never exited by the bot
-    rule = steps[0].get("rule") or (
-        "mid_walk" if trade["trade_date"] >= MID_WALK_EXITS_FROM else "bid_ladder"
-    )
-    if rule != "mid_walk":
+    pending = meta.get("pending_exit") or {}
+    suppressed = meta.get("suppressed_exit_signal") or {}
+    reason = trade["exit_reason"]
+    issues = []
+    rules = {step["rule"] for step in steps if step.get("rule")}
+    if pending.get("pricing_rule"):
+        rules.add(pending["pricing_rule"])
+    if rules == {"bid_ladder"} or (not rules and trade["trade_date"] < MID_WALK_EXITS_FROM):
         return None
-    filled_index = next((i for i, step in enumerate(steps) if step.get("filled")), None)
-    filled = steps[filled_index]["step"] if filled_index is not None else None
-    signal = (meta.get("pending_exit") or {}).get("signal_time")
-    seconds = None
-    if signal:
-        seconds = round((trade["exit_time"] - dt.datetime.fromisoformat(signal)).total_seconds(), 1)
-    exit_price = float(trade["exit_price"])
-    bid, mark, ask = (None if steps[0].get(k) is None else round(steps[0][k], 2)
+    if len(rules) > 1 or (rules and rules != {"mid_walk"}):
+        issues.append("inconsistent exit pricing rule")
+    event_data = [(event, _object(event["data"])) for event in events]
+    bot_events = [(event, data) for event, data in event_data
+                  if event["event_type"] != "manual_exit_signal_suppressed"]
+    bot_signal = bool(pending or steps or intents or bot_events)
+    if not (bot_signal or suppressed or events) and reason in {"cash_settled", "manual_close"}:
+        return None
+
+    # A legacy decision event or intent creation happened after the decision. It
+    # can bound the latency from below, but cannot supply an exact signal time.
+    signals = [_timestamp(pending.get("signal_time"))]
+    bounds = [_timestamp(intent.get("created_at")) for intent in intents]
+    for event, data in bot_events:
+        signals.append(_timestamp(data.get("signal_time")))
+        bounds.append(_timestamp(event["ts"]))
+    known_signals = {t for t in signals if t is not None}
+    signal = min(known_signals, default=None)
+    if len(known_signals) > 1:
+        issues.append("multiple recorded signal times")
+    earlier_bound = min((t for t in bounds if t is not None), default=None)
+    if signal is None and bot_signal:
+        issues.append("missing or invalid original signal timestamp")
+    elif earlier_bound is not None and earlier_bound < signal:
+        issues.append("execution evidence predates recorded signal")
+    if not bot_signal and (suppressed or events):
+        issues.append("no bot execution after operator handoff")
+        signal = _timestamp(suppressed.get("signal_time")) or next(
+            (t for _, data in event_data if (t := _timestamp(data.get("signal_time")))), None
+        )
+        if signal is None:
+            issues.append("missing or invalid suppressed signal timestamp")
+    elif not bot_signal:
+        issues.append("no recorded exit signal or execution evidence")
+
+    fill_price = trade["exit_price"]
+    resolution = _timestamp(trade["exit_time"])
+    fill_evidence = meta.get("broker_fill_evidence") or {}
+    executions = fill_evidence.get("executions") or []
+    if executions:
+        execution_times = [_timestamp(leg.get("time")) for leg in executions]
+        if None in execution_times or max(execution_times) != resolution:
+            issues.append("recorded fill time disagrees with broker executions")
+            resolution = None
+    failed = any(event["event_type"] == "exit_order_failed" for event, _ in bot_events)
+    if not reason and fill_price is None and resolution is None:
+        outcome = "failed" if failed else "outstanding"
+        issues.append("no confirmed broker resolution")
+    elif reason == "cash_settled":
+        outcome = "cash_settled"
+        issues.append("exit resolved by expiration")
+    elif reason == "manual_close":
+        outcome = "operator_completed"
+        issues.append("exit completed by operator")
+    elif reason == "broker_reconciled_exit" or meta.get("broker_reconciled_exit_intent_id"):
+        outcome = "recovered"
+    else:
+        outcome = "filled"
+    if outcome not in {"failed", "outstanding"} and (resolution is None or fill_price is None):
+        issues.append("missing or invalid fill time or price")
+    if any(i.get("status") not in {"CANCELED", "EXPIRED", "REJECTED", "FILLED"} for i in intents):
+        issues.append("unresolved broker intent")
+
+    filled_steps = [index for index, step in enumerate(steps) if step.get("filled")]
+    completed = (
+        outcome in {"filled", "recovered"}
+        and bool(steps) and filled_steps == [len(steps) - 1]
+        and steps[-1].get("step") is not None
+        and fill_price is not None
+    )
+    if not completed and outcome in {"filled", "recovered"}:
+        issues.append("missing or inconsistent completed ladder evidence")
+
+    seconds = (resolution - signal).total_seconds() if resolution and signal else None
+    if seconds is not None and seconds < 0:
+        issues.append("resolution precedes signal")
+        seconds = None
+    # A legacy earlier attempt can establish a late exit even when exact latency
+    # is unavailable. The display rounds; the stop rule uses full precision.
+    lower_bound = (resolution - earlier_bound).total_seconds() if resolution and earlier_bound else None
+    late = (
+        bot_signal and len(rules) <= 1 and (not rules or rules == {"mid_walk"})
+        and fill_price is not None and "resolution precedes signal" not in issues
+        and any(t is not None and t > EXIT_LATE_SECONDS for t in (seconds, lower_bound))
+    )
+    if signal is not None and earlier_bound is not None and earlier_bound < signal:
+        seconds = None  # The newer timestamp would understate the true latency.
+    exit_price = float(fill_price) if fill_price is not None else None
+    first = steps[0] if steps else {}
+    bid, mark, ask = (None if first.get(k) is None else round(first[k], 2)
                       for k in ("bid", "mark", "ask"))
     spread_width = None if ask is None or bid is None else round(ask - bid, 2)
     return {
         "trade_id": trade["id"], "date": str(trade["trade_date"]),
-        "reason": trade["exit_reason"], "filled_step": filled, "signal_to_fill_s": seconds,
-        "first_attempt_filled": filled_index == 0,
-        "fill": exit_price, "bid": bid, "mark": mark,
-        "first_spread_width": spread_width,
-        "urgency": (meta.get("pending_exit") or {}).get("urgency") or trade.get("exit_urgency"),
-        "vs_bid_usd": None if bid is None else round((exit_price - bid) * 100, 2),
-        "late": seconds is not None and seconds > EXIT_LATE_SECONDS,
+        "reason": reason or pending.get("reason"), "outcome": outcome,
+        "evidence_issues": issues, "completed_ladder": completed,
+        "filled_step": steps[-1]["step"] if completed else None,
+        "signal_to_fill_s": round(seconds, 1) if seconds is not None and outcome != "cash_settled"
+        else None,
+        "signal_to_resolution_s": seconds,
+        "signal_to_resolution_lower_bound_s": lower_bound if lower_bound is not None
+        and lower_bound >= 0 else None,
+        "first_attempt_filled": completed and len(steps) == 1 and not failed and len(intents) <= 1,
+        "fill": exit_price, "bid": bid, "mark": mark, "first_spread_width": spread_width,
+        "urgency": pending.get("urgency") or (bot_events[0][1].get("urgency")
+                                              if bot_events else trade.get("exit_urgency")),
+        "vs_bid_usd": None if bid is None or exit_price is None else round((exit_price - bid) * 100, 2),
+        "late": late,
     }
 
 
 def exit_spread_summary(exits: list[dict]) -> dict:
     buckets = {}
     for row in exits:
+        if not row["completed_ladder"]:
+            continue
         width = row["first_spread_width"]
         spread = "unknown" if width is None else "wide" if width > WIDE_SPREAD else "narrow"
         urgency = row["urgency"] or "unknown"
@@ -143,17 +248,20 @@ def verdicts(entries: list[dict], missed: list[dict], exits: list[dict]) -> dict
         entry = f"REVERT: mean saving below $0 after {len(entries)} walk entries"
     elif len(entries) >= REVIEW_AFTER:
         entry = f"REVIEW: {len(entries)} walk entries, owner re-decides the default"
-    exit_ = "CONTINUE"
+    completed = sum(x.get("completed_ladder", True) for x in exits)
+    exit_ = "CONTINUE" if exits else "NO_APPLICABLE_EXITS"
     if any(x["late"] for x in exits):
         exit_ = f"REVERT: an exit was still unfilled at +{EXIT_LATE_SECONDS} s"
-    elif len(exits) >= REVIEW_AFTER:
-        exit_ = f"REFIT: {len(exits)} mid-walk exits, refit p and re-run Step 1"
+    elif any(x.get("evidence_issues") for x in exits):
+        exit_ = "REVIEW: incomplete or inconclusive exit execution evidence"
+    elif completed >= REVIEW_AFTER:
+        exit_ = f"REFIT: {completed} mid-walk exits, refit p and re-run Step 1"
     return {
         "entry": entry,
         "exit": exit_,
         # Plan §5's second exit rule (2 of the first 5 later than the bid ladder under
         # FM-touch) needs the post-exit quote path; it is checked by hand from the evidence.
-        "exit_fm_touch_check": "by hand" if len(exits) <= 5 else "n/a",
+        "exit_fm_touch_check": "by hand" if completed <= 5 else "n/a",
     }
 
 
@@ -171,21 +279,37 @@ async def main() -> None:
                 "SELECT ts, data FROM decision_log WHERE underlying = 'SPX'"
                 " AND event_type = 'entry_exhausted' ORDER BY ts"
             )
-            exit_signals = await conn.fetch("""
-                SELECT DISTINCT ON (data->>'trade_id')
-                       data->>'trade_id' AS trade_id, data->>'urgency' AS urgency
+            exit_events = await conn.fetch("""
+                SELECT data->>'trade_id' AS trade_id, ts, event_type, data
                 FROM decision_log
-                WHERE underlying = 'SPX' AND event_type = 'exit_signal_fired'
-                ORDER BY data->>'trade_id', ts DESC, id DESC
+                WHERE underlying = 'SPX' AND event_type IN
+                    ('exit_signal_fired', 'exit_order_failed', 'manual_exit_signal_suppressed')
+                ORDER BY ts, id
+            """)
+            exit_intents = await conn.fetch("""
+                SELECT trade_id, created_at, status FROM broker_order_intents
+                WHERE underlying = 'SPX' AND side = 'EXIT'
             """)
     finally:
         await conn.close()
     entries = [r for r in map(entry_row, trades) if r]
-    urgency_by_trade = {row["trade_id"]: row["urgency"] for row in exit_signals}
-    exits = [
-        row for trade in trades
-        if (row := exit_row({**dict(trade), "exit_urgency": urgency_by_trade.get(str(trade["id"]))}))
-    ]
+    events_by_trade = defaultdict(list)
+    intents_by_trade = defaultdict(list)
+    for event in exit_events:
+        events_by_trade[str(event["trade_id"])].append(event)
+    for intent in exit_intents:
+        intents_by_trade[str(intent["trade_id"])].append(intent)
+    exits = []
+    dates_with_exits = set()
+    for trade in trades:
+        trade_id = str(trade["id"])
+        row = exit_row(trade, events_by_trade[trade_id], intents_by_trade[trade_id])
+        if row:
+            exits.append(row)
+            dates_with_exits.add(trade["trade_date"])
+    no_applicable_exit_dates = sorted(
+        str(day) for day in {trade["trade_date"] for trade in trades} - dates_with_exits
+    )
     missed = []
     for ev in events:
         data = ev["data"] if isinstance(ev["data"], dict) else json.loads(ev["data"])
@@ -200,10 +324,19 @@ async def main() -> None:
         print(f"MISSED entry {m['ts']}: ask {m['ask']} within cap {m['cap']}, walk of {m['steps']} "
               "steps never filled")
     for x in exits:
-        print(f"exit {x['trade_id']} {x['date']} ({x['reason']}): filled {x['fill']:.2f} at "
-              f"step {x['filled_step']}, {x['signal_to_fill_s']} s after the signal, "
-              f"bid {x['bid']} mark {x['mark']}, {x['vs_bid_usd']} USD vs the bid"
-              + ("  LATE" if x["late"] else ""))
+        details = ", ".join(x["evidence_issues"])
+        credit = "" if x["fill"] is None else f", credit {x['fill']:.2f}"
+        elapsed = x["signal_to_resolution_s"]
+        if elapsed is None and x["signal_to_resolution_lower_bound_s"] is not None:
+            timing = f"at least {x['signal_to_resolution_lower_bound_s']:.1f} s after signal"
+        else:
+            timing = "elapsed time unavailable" if elapsed is None else f"{elapsed:.1f} s after signal"
+        print(f"exit {x['trade_id']} {x['date']} ({x['reason']}): {x['outcome']}{credit}, "
+              f"{timing}, step {x['filled_step']}, bid {x['bid']} mark {x['mark']}, "
+              f"{x['vs_bid_usd']} USD vs the bid"
+              + ("  LATE" if x["late"] else "") + (f"  [{details}]" if details else ""))
+    if no_applicable_exit_dates:
+        print(f"No applicable exit signals on {', '.join(no_applicable_exit_dates)}")
     v = verdicts(entries, missed, exits)
     n = len(entries)
     mean = round(statistics.fmean(e["saving_usd"] for e in entries), 2) if entries else None
@@ -214,6 +347,7 @@ async def main() -> None:
     print(f"completed exits by urgency and spread (wide > {WIDE_SPREAD:.2f}): {spreads}")
     print(json.dumps({"entries": entries, "missed": missed, "exits": exits,
                       "exit_spread_summary": spreads,
+                      "no_applicable_exit_dates": no_applicable_exit_dates,
                       "mean_entry_saving_usd": mean, "verdicts": v}, default=str))
 
 

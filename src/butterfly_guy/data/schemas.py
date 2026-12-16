@@ -93,3 +93,4 @@ class TradeRecord:
     status: str = "OPEN"
     # Restored from metadata.operator_exit: the operator owns this trade's exit.
     operator_exit: bool = False
+    pending_exit: dict[str, object] | None = None
