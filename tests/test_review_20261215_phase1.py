@@ -194,6 +194,7 @@ async def test_entry_flatness_check_blocks_on_an_unknown_account():
 
 def _bot_fill():
     return {
+        "order_id": "ORD1",
         "fill_price": 0.50,
         "fill_time": dt.datetime(2026, 10, 30, 15, 0, tzinfo=dt.timezone.utc),
         "ladder_steps": [{"step": 0, "filled": True}],
@@ -202,7 +203,11 @@ def _bot_fill():
 
 
 def _closed_row(exit_price):
-    return {"id": 500, "status": "CLOSED", "exit_price": exit_price}
+    return {
+        "id": 500, "status": "CLOSED", "exit_price": exit_price,
+        "exit_reason": "trailing_drawdown", "exit_time": _bot_fill()["fill_time"],
+        "metadata": {"exit_order_id": "ORD1"},
+    }
 
 
 @pytest.mark.asyncio
@@ -215,7 +220,11 @@ async def test_exit_fill_persistence_is_retried_without_another_order():
 
     service.order_manager.execute_exit.assert_awaited_once()
     assert service.trade_queries.close_trade.await_count == 2
-    service.risk_engine.record_pnl.assert_awaited_once()
+    # Phase 1B: the P&L rides in the guarded close, so a retry cannot double it.
+    assert service.trade_queries.close_trade.await_args.kwargs["pnl_dollars"] == pytest.approx(
+        20.0
+    )
+    service.risk_engine.record_pnl.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -230,7 +239,9 @@ async def test_exit_fill_whose_close_committed_before_a_lost_reply_is_not_an_err
     await run_live_monitor(service, polls=12)
 
     service.order_manager.execute_exit.assert_awaited_once()
-    service.risk_engine.record_pnl.assert_awaited_once()
+    # Phase 1B: the first statement committed the P&L with the close; none is added now.
+    service.risk_engine.record_pnl.assert_not_awaited()
+    service.risk_engine.clear_committed_exposure.assert_called_once()
 
 
 @pytest.mark.asyncio

@@ -321,16 +321,15 @@ class TradeQueries:
         self, trade_id: int, exit_price: float, exit_time: dt.datetime,
         exit_reason: str, pnl: float, peak_value: float,
         metadata: dict[str, Any] | None = None,
+        *, pnl_dollars: float | None = None, max_daily_loss: float | None = None,
     ) -> bool:
-        result = await self.db.pool.execute(
-            """
-            UPDATE butterfly_trades SET
-                exit_price = $2, exit_time = $3, exit_reason = $4,
-                pnl = $5, peak_value = $6,
-                metadata = metadata || COALESCE($7::jsonb, '{}'::jsonb),
-                status = 'CLOSED'
-            WHERE id = $1 AND status = 'OPEN'
-            """,
+        """Close an OPEN trade; with *pnl_dollars*, add it to the day's risk P&L too.
+
+        The P&L rides in the same statement as the guarded close, so it is recorded
+        exactly when the close commits: once, even if the reply is lost and retried. The
+        halt flags follow RiskEngine.record_pnl: set at -max_daily_loss, never cleared.
+        """
+        params = (
             trade_id, exit_price, exit_time, exit_reason, pnl, peak_value,
             json.dumps({
                 **(metadata or {}),
@@ -339,7 +338,39 @@ class TradeQueries:
                 "exit_notification_role": self.instance_role,
             }),
         )
-        return result == "UPDATE 1"
+        close = """
+            UPDATE butterfly_trades SET
+                exit_price = $2, exit_time = $3, exit_reason = $4,
+                pnl = $5, peak_value = $6,
+                metadata = metadata || COALESCE($7::jsonb, '{}'::jsonb),
+                status = 'CLOSED'
+            WHERE id = $1 AND status = 'OPEN'
+        """
+        if pnl_dollars is None:
+            return await self.db.pool.execute(close, *params) == "UPDATE 1"
+        if max_daily_loss is None:
+            raise ValueError("recording exit P&L needs the daily loss limit")
+        return bool(await self.db.pool.fetchval(
+            f"""
+            WITH closed AS ({close} RETURNING trade_date, underlying
+            ), risk AS (
+                INSERT INTO daily_risk_state
+                    (trade_date, underlying, realized_pnl, halted, max_loss_hit)
+                SELECT trade_date, underlying, $8::numeric,
+                    $8::numeric <= -$9::numeric, $8::numeric <= -$9::numeric
+                FROM closed
+                ON CONFLICT (trade_date, underlying) DO UPDATE SET
+                    realized_pnl = daily_risk_state.realized_pnl + EXCLUDED.realized_pnl,
+                    halted = daily_risk_state.halted OR
+                        daily_risk_state.realized_pnl + EXCLUDED.realized_pnl <= -$9::numeric,
+                    max_loss_hit = daily_risk_state.max_loss_hit OR
+                        daily_risk_state.realized_pnl + EXCLUDED.realized_pnl <= -$9::numeric
+                RETURNING 1
+            )
+            SELECT EXISTS (SELECT 1 FROM risk)
+            """,
+            *params, pnl_dollars, max_daily_loss,
+        ))
 
     async def get_provisional_settlements(self, underlying: str) -> list[dict[str, Any]]:
         """CLOSED cash settlements booked at the close before Schwab posted them."""

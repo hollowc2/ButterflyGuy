@@ -152,13 +152,18 @@ class RiskEngine:
         """Record realized dollar PnL."""
         today = trade_date or session_date()
         await self.risk_queries.update_pnl(today, pnl, self.underlying)
-        self._committed_exposure.pop(today, None)
+        self.clear_committed_exposure(today)
 
         # Check if we just hit max loss
         state = await self.risk_queries.get_or_create(today, self.underlying)
         if state["realized_pnl"] <= -self.settings.max_daily_loss:
             await self.risk_queries.set_halted(today, self.underlying)
             log.warning("max_daily_loss_triggered", pnl=state["realized_pnl"])
+
+    def clear_committed_exposure(self, trade_date: dt.date | None = None) -> None:
+        """The open trade's exposure ends once its P&L is realized (by record_pnl, or by
+        the guarded close that records it in the same statement)."""
+        self._committed_exposure.pop(trade_date or session_date(), None)
 
     def set_committed_exposure(
         self, amount: float, trade_date: dt.date | None = None

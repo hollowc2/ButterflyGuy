@@ -232,6 +232,7 @@ async def test_monitor_one_exit_one_accounting_update_despite_delivery_failure(
         reason="end_of_day", urgency="immediate",
     )
     service.trade_queries = queries
+    service.config.risk.max_daily_loss = RiskSettings().max_daily_loss  # a real number
     risk_queries = RiskQueries(db)
     await risk_queries.get_or_create(DAY, "SPX")
     service.risk_engine = RiskEngine(RiskSettings(), risk_queries)
@@ -249,7 +250,8 @@ async def test_monitor_one_exit_one_accounting_update_despite_delivery_failure(
     await worker(db, notifier).tick(NOW + dt.timedelta(minutes=1))
     await worker(db, notifier).tick(NOW + dt.timedelta(minutes=2))
     service.order_manager.execute_exit.assert_awaited_once()
-    service.risk_engine.record_pnl.assert_awaited_once()
+    # The guarded close books the risk P&L itself (review 2026-12-15 Phase 1B, 07).
+    service.risk_engine.record_pnl.assert_not_awaited()
     risk = await risk_queries.get_or_create(DAY, "SPX")
     assert float(risk["realized_pnl"]) == pnl_dollars
     assert (await state(db, trade_id))["exit_notification_status"] == "sent"

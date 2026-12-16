@@ -6,7 +6,9 @@ reading one simulated Schwab account, so the exit ladder's own broker check is e
 """
 
 import dataclasses
-from unittest.mock import AsyncMock
+import datetime as dt
+import json
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -14,6 +16,7 @@ from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
 from butterfly_guy.data.schemas import TradeRecord
 from butterfly_guy.data.schwab_client import BrokerStateUnknownError
 from butterfly_guy.execution.order_manager import LiveSpread, broker_option_positions
+from butterfly_guy.services.position_service import ExitPersistenceError
 from tests.test_order_manager import make_order_manager, make_settings
 from tests.test_position_monitoring import EXPIRATION, _candidate
 from tests.test_spx_live_test import (
@@ -392,3 +395,233 @@ async def test_operator_exit_conflict_ignores_the_bots_own_orders():
 
     assert await om._operator_exit_conflict(symbol_candidate(), 1, {"ORD1"}, ENTRY_TIME) is None
     assert await om._operator_exit_conflict(symbol_candidate(), 1, {"ORD9"}, ENTRY_TIME)
+
+
+# --- Finding 07: a filled exit is saved once, with its realized P&L, or stops ----------
+
+FILL_TIME = dt.datetime(2026, 10, 30, 15, 0, tzinfo=dt.timezone.utc)  # manual_close_order's
+
+
+class _TradeStore:
+    """Trade 500's row and its day's realized P&L, as close_trade's one statement sees them.
+
+    *fail*: that many statements raise without committing. *lose_ack*: that many commit
+    (row and P&L together) and then raise, as a connection lost before the reply would.
+    *reads_fail*: read-backs raise too.
+    """
+
+    def __init__(self, row=None, fail=0, lose_ack=0, reads_fail=False):
+        self.row = row or {"id": 500, "status": "OPEN", "metadata": {}}
+        self.realized = 0.0
+        self.fail, self.lose_ack, self.reads_fail = fail, lose_ack, reads_fail
+        self.statements = 0
+
+    async def close_trade(
+        self, trade_id, exit_price, exit_time, exit_reason, pnl, peak_value,
+        metadata=None, *, pnl_dollars=None, max_daily_loss=None,
+    ):
+        self.statements += 1
+        if self.fail:
+            self.fail -= 1
+            raise ConnectionError("db unavailable")
+        closed = trade_id == self.row["id"] and self.row["status"] == "OPEN"
+        if closed:
+            self.row.update(
+                status="CLOSED", exit_price=round(exit_price, 4), exit_time=exit_time,
+                exit_reason=exit_reason, pnl=pnl,
+                metadata={**self.row["metadata"], **(metadata or {})},
+            )
+            self.realized += pnl_dollars or 0.0
+        if self.lose_ack:
+            self.lose_ack -= 1
+            raise ConnectionError("reply lost")
+        return closed
+
+    async def get_trades_for_date(self, *_):
+        if self.reads_fail:
+            raise ConnectionError("db unavailable")
+        return [{**self.row, "metadata": json.dumps(self.row["metadata"])}]  # as asyncpg
+
+
+def _closed_by(order_id, *, reason="trailing_drawdown", time=FILL_TIME, price=0.50):
+    return {
+        "id": 500, "status": "CLOSED", "exit_price": price, "exit_time": time,
+        "exit_reason": reason, "metadata": {"exit_order_id": order_id},
+    }
+
+
+def _persisting(store, snapshots=None, orders=None):
+    service = real_exit_service(snapshots or _reads(HELD), orders or _reads([]))
+    service.trade_queries.close_trade = store.close_trade
+    service.trade_queries.get_trades_for_date = store.get_trades_for_date
+    return service
+
+
+@pytest.fixture(autouse=False)
+def no_retry_wait(monkeypatch):
+    monkeypatch.setattr(
+        "butterfly_guy.services.position_service.EXIT_PERSIST_RETRY_SECONDS", 0.0
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "store",
+    [_TradeStore(fail=1), _TradeStore(lose_ack=1), _TradeStore(fail=1, lose_ack=1)],
+    ids=["transient-failure", "commit-then-lost-reply", "failure-then-lost-reply"],
+)
+async def test_bot_exit_fill_is_saved_once_with_its_pnl_once(store):
+    service = _persisting(store)
+
+    await _run(service)
+
+    service.schwab.place_order.assert_awaited_once()  # one exit order, never resubmitted
+    assert store.row["status"] == "CLOSED"
+    assert store.row["exit_reason"] == "trailing_drawdown"
+    assert store.row["metadata"]["exit_order_id"] == "ORD1"
+    assert store.realized == pytest.approx(20.0)  # (0.50 - 0.30) * 100, exactly once
+    service.risk_engine.record_pnl.assert_not_awaited()  # it is part of the close
+    service.risk_engine.clear_committed_exposure.assert_called_once_with(EXPIRATION)
+
+
+@pytest.mark.asyncio
+async def test_exit_already_saved_by_this_execution_is_accepted_without_more_pnl():
+    store = _TradeStore(row=_closed_by("ORD1"))
+    service = _persisting(store)
+
+    await _run(service)
+
+    service.schwab.place_order.assert_awaited_once()
+    assert store.realized == 0.0  # recorded with that earlier commit, never again
+    assert store.statements == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "row",
+    [
+        # Codex's reproduction: same trade and price, an operator close five minutes later.
+        _closed_by("TOS1", reason="manual_close", time=FILL_TIME + dt.timedelta(minutes=5)),
+        _closed_by("TOS1"),  # only the execution identity differs
+        _closed_by("ORD1", reason="manual_close"),
+        _closed_by("ORD1", time=FILL_TIME + dt.timedelta(seconds=1)),
+        _closed_by("ORD1", price=0.55),
+        {**_closed_by("ORD1"), "metadata": {}},  # closed before exits carried an identity
+    ],
+    ids=["codex", "order-id", "reason", "time", "price", "no-identity"],
+)
+async def test_a_different_close_of_the_trade_is_never_adopted(row):
+    set_readiness(None)
+    store = _TradeStore(row=row)
+    service = _persisting(store)
+
+    with pytest.raises(ExitPersistenceError, match="does not hold this exit"):
+        await _run(service)
+
+    service.schwab.place_order.assert_awaited_once()
+    assert store.realized == 0.0
+    service.risk_engine.clear_committed_exposure.assert_not_called()
+    assert readiness_snapshot() == (False, "broker_order_state_unsafe")
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_persistent_db_failure_stops_for_reconciliation_without_pnl(no_retry_wait):
+    set_readiness(None)
+    store = _TradeStore(fail=99)
+    service = _persisting(store)
+
+    with pytest.raises(ExitPersistenceError):
+        await _run(service)
+
+    service.schwab.place_order.assert_awaited_once()
+    assert store.statements == 3
+    assert store.realized == 0.0
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_committed_close_with_every_reply_lost_still_holds_its_pnl(no_retry_wait):
+    """No window between the durable close and the risk P&L: they commit together."""
+    set_readiness(None)
+    store = _TradeStore(lose_ack=99, reads_fail=True)
+    service = _persisting(store)
+
+    with pytest.raises(ExitPersistenceError):
+        await _run(service)
+
+    service.schwab.place_order.assert_awaited_once()
+    assert store.row["status"] == "CLOSED"
+    assert store.realized == pytest.approx(20.0)  # once, despite three statements
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_recovery_of_one_fill_records_its_pnl_once():
+    store = _TradeStore()
+    service = live_service([], [])
+    service.trade_queries.close_trade = store.close_trade
+    service.trade_queries.get_trades_for_date = store.get_trades_for_date
+
+    for _ in range(2):
+        await service._close_filled_trade(
+            _trade(), 0.50, FILL_TIME, "trailing_drawdown", 0.20, 0.60, metadata={},
+            order_id="ORD1",
+        )
+
+    assert store.realized == pytest.approx(20.0)
+    assert store.row["metadata"]["exit_order_id"] == "ORD1"
+
+
+@pytest.mark.asyncio
+async def test_operator_close_after_a_lost_reply_is_adopted_with_pnl_once():
+    store = _TradeStore(lose_ack=1)
+    service = _persisting(
+        store, _reads(HELD, FLAT), _reads([_closing(status="WORKING")], [_closing()])
+    )
+
+    await _run(service)
+
+    service.schwab.place_order.assert_not_awaited()
+    assert store.row["exit_reason"] == "manual_close"
+    assert store.row["metadata"]["exit_order_id"] == "TOS1"
+    assert store.realized == pytest.approx(20.0)
+
+
+@pytest.mark.asyncio
+async def test_paper_exit_after_a_lost_reply_is_adopted_with_pnl_once():
+    store = _TradeStore(lose_ack=1)
+    service = live_service([], [])
+    service.config.execution.paper_trading = True
+    service.order_manager.execute_exit.return_value = {
+        "order_id": "PAPER", "fill_price": 0.50,
+        "fill_time": dt.datetime(2026, 10, 30, 15, 0, 0, 123456, tzinfo=dt.timezone.utc),
+    }
+    service.trade_queries.close_trade = store.close_trade
+    service.trade_queries.get_trades_for_date = store.get_trades_for_date
+
+    await _run(service)
+
+    service.order_manager.execute_exit.assert_awaited_once()
+    assert store.row["metadata"]["exit_order_id"] == "PAPER"
+    assert store.realized == pytest.approx(20.0)
+
+
+@pytest.mark.asyncio
+async def test_close_with_pnl_is_one_guarded_statement():
+    from butterfly_guy.db.queries import TradeQueries
+
+    pool = MagicMock(fetchval=AsyncMock(return_value=True), execute=AsyncMock())
+    queries = TradeQueries(MagicMock(pool=pool), instance_role="live")
+
+    assert await queries.close_trade(
+        500, 0.50, FILL_TIME, "trailing_drawdown", 0.20, 0.60,
+        metadata={"exit_order_id": "ORD1"}, pnl_dollars=20.0, max_daily_loss=500.0,
+    ) is True
+
+    pool.execute.assert_not_awaited()
+    sql, *params = pool.fetchval.await_args.args
+    assert "WHERE id = $1 AND status = 'OPEN'" in sql
+    assert "INSERT INTO daily_risk_state" in sql and "FROM closed" in sql
+    assert params[7:] == [20.0, 500.0]
+    assert json.loads(params[6])["exit_order_id"] == "ORD1"

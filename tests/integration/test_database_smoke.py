@@ -251,6 +251,75 @@ async def test_provisional_true_up_corrects_the_trade_and_its_risk_day_atomicall
 
 
 @pytest.mark.asyncio
+async def test_exit_close_books_its_risk_pnl_once_in_the_same_statement():
+    """Review 2026-12-15 Phase 1B, finding 07: a lost reply can neither double nor drop it."""
+    dsn = os.getenv("CI_DATABASE_URL")
+    if not dsn:
+        pytest.skip("CI_DATABASE_URL is only set by the real-DB workflow")
+
+    name = f"exitpnl_{uuid.uuid4().hex[:8]}"
+    admin = await asyncpg.connect(dsn)
+    await admin.execute(f'CREATE DATABASE "{name}"')
+    db = DatabasePool(spx_live_db.dsn_for(_settings(dsn), name), min_size=1, max_size=2)
+    try:
+        await db.initialize()
+        await run_migrations(db)
+        trades = TradeQueries(db, instance_role="live")
+        day = dt.date(2026, 11, 19)
+        when = dt.datetime(2026, 11, 19, 15, tzinfo=dt.timezone.utc)
+
+        async def open_trade():
+            return await trades.insert_trade({
+                "underlying": "SPX", "trade_date": day, "direction": "PUT",
+                "wing_width": 20, "center_strike": 6000, "lower_strike": 5980,
+                "upper_strike": 6020, "entry_price": 3.00, "entry_time": when,
+            })
+
+        async def close(trade_id, pnl_dollars):
+            return await trades.close_trade(
+                trade_id, 0.50, when, "trailing_drawdown", pnl_dollars / 100, 3.00,
+                metadata={"exit_order_id": "ORD1"},
+                pnl_dollars=pnl_dollars, max_daily_loss=500.0,
+            )
+
+        async def risk():
+            return await db.pool.fetchrow(
+                "SELECT realized_pnl, halted, max_loss_hit FROM daily_risk_state"
+                " WHERE trade_date = $1 AND underlying = 'SPX'", day,
+            )
+
+        first = await open_trade()
+        assert await close(first, -250.0) is True  # no risk row yet: the close creates it
+        assert (float((await risk())["realized_pnl"]), (await risk())["halted"]) == (
+            -250.0, False,
+        )
+        assert await close(first, -250.0) is False  # a retry after a lost reply adds nothing
+        assert float((await risk())["realized_pnl"]) == -250.0
+        row = (await trades.get_trades_for_date(day, "SPX"))[0]
+        assert row["status"] == "CLOSED" and row["exit_time"] == when
+        assert json.loads(row["metadata"])["exit_order_id"] == "ORD1"
+
+        second = await open_trade()
+        assert await close(second, -300.0) is True  # crossing the limit halts, as record_pnl
+        row = await risk()
+        assert (float(row["realized_pnl"]), row["halted"], row["max_loss_hit"]) == (
+            -550.0, True, True,
+        )
+
+        # If the risk write fails, the close rolls back with it.
+        third = await open_trade()
+        with pytest.raises(asyncpg.exceptions.NumericValueOutOfRangeError):
+            await close(third, 1e12)  # past NUMERIC(10,4)
+        assert await db.pool.fetchval(
+            "SELECT status FROM butterfly_trades WHERE id = $1", third
+        ) == "OPEN"
+    finally:
+        await db.close()
+        await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        await admin.close()
+
+
+@pytest.mark.asyncio
 async def test_settle_tool_closes_the_row_and_books_risk_in_one_transaction():
     dsn = os.getenv("CI_DATABASE_URL")
     if not dsn:

@@ -113,6 +113,26 @@ class ExitPersistenceError(RuntimeError):
     """A broker-filled exit could not be saved: the DB trade is still OPEN."""
 
 
+def _row_holds_exit(
+    row: dict[str, Any], order_id: str, exit_reason: str, exit_time: dt.datetime,
+    exit_price: float,
+) -> bool:
+    """True if a CLOSED trade row was closed by this very execution."""
+    metadata = row.get("metadata")
+    if isinstance(metadata, str):
+        metadata = json.loads(metadata)
+    return (
+        row.get("status") == "CLOSED"
+        and isinstance(metadata, dict)
+        and metadata.get("exit_order_id") == order_id
+        and row.get("exit_reason") == exit_reason
+        and row.get("exit_time") == exit_time
+        and row.get("exit_price") is not None
+        # exit_price is NUMERIC(10,4): compare at the precision the row holds.
+        and math.isclose(float(row["exit_price"]), exit_price, abs_tol=1e-4)
+    )
+
+
 class BrokerCashSettlement(NamedTuple):
     settlement_value: float
     settlement_spot: float | None
@@ -926,6 +946,7 @@ class PositionService:
                             signal.reason,
                             pnl,
                             pos_state.peak_value,
+                            order_id=str(fill.get("order_id") or ""),
                             metadata={
                                 "exit_ladder_steps": exit_ladder_steps,
                                 "exit_signal_reason": signal.reason,
@@ -1205,6 +1226,8 @@ class PositionService:
                 "settlement_spot_time": settlement_ts.isoformat() if settlement_ts else None,
                 **settlement_metadata,
             },
+            pnl_dollars=trade_pnl_dollars(pnl, trade.quantity),
+            max_daily_loss=self.config.risk.max_daily_loss,
         )
         if not closed:
             log.warning("cash_settlement_already_completed", trade_id=trade.trade_id)
@@ -1497,13 +1520,17 @@ class PositionService:
         pnl: float,
         peak_value: float,
         metadata: dict[str, Any],
+        order_id: str,
     ) -> None:
-        """Save a broker-filled exit with the guarded close, or raise ExitPersistenceError.
+        """Save a filled exit and its realized P&L, or raise ExitPersistenceError.
 
-        Only the idempotent DB close is retried, never the broker order. A close that
-        matches no OPEN row is accepted only when the row already holds this exit, as
-        it does when an earlier attempt committed but its reply was lost.
+        The guarded close records the day's risk P&L in the same statement, so it is
+        counted exactly when the close commits. Only that DB statement is retried, never
+        the broker order. A close that matches no OPEN row is accepted only when the row
+        already holds this very execution (order id, reason, time and price), as it does
+        when an earlier attempt committed but its reply was lost.
         """
+        metadata = {**metadata, "exit_order_id": order_id}
         error = "the trade was not OPEN"
         for attempt in range(EXIT_PERSIST_ATTEMPTS):
             if attempt:
@@ -1512,6 +1539,8 @@ class PositionService:
                 if await self.trade_queries.close_trade(
                     trade.trade_id, exit_price, exit_time, exit_reason, pnl, peak_value,
                     metadata=metadata,
+                    pnl_dollars=trade_pnl_dollars(pnl, trade.quantity),
+                    max_daily_loss=self.config.risk.max_daily_loss,
                 ):
                     return
                 rows = await self.trade_queries.get_trades_for_date(
@@ -1525,15 +1554,14 @@ class PositionService:
                 )
                 continue
             row = next((r for r in rows if r.get("id") == trade.trade_id), None)
-            if (
-                row is not None
-                and row.get("status") == "CLOSED"
-                and row.get("exit_price") is not None
-                # exit_price is NUMERIC(10,4): compare at the precision the row holds.
-                and math.isclose(float(row["exit_price"]), exit_price, abs_tol=1e-4)
+            if row is not None and _row_holds_exit(
+                row, order_id, exit_reason, exit_time, exit_price
             ):
+                log.warning("exit_fill_already_saved", trade_id=trade.trade_id)
                 return
-            break  # The guarded close matched no OPEN row; retrying cannot help.
+            # The guarded close matched no OPEN row; retrying cannot help.
+            error = "the trade is not OPEN and does not hold this exit"
+            break
         raise ExitPersistenceError(
             f"broker exit fill for trade {trade.trade_id} at {exit_price:.2f} "
             f"was not saved: {error}"
@@ -1554,6 +1582,7 @@ class PositionService:
             "manual_close",
             pnl,
             peak,
+            order_id=fill.order_id,
             metadata={
                 "manual_close_order_id": fill.order_id,
                 "broker_fill_evidence": fill.evidence,
@@ -1660,10 +1689,10 @@ class PositionService:
         await self._best_effort("manual_close_unresolved_telegram", notify_telegram(text))
 
     async def _record_exit_metrics(self, pnl: float, trade: TradeRecord) -> None:
-        """Record trade exit metrics and update risk engine."""
+        """Record trade exit metrics; the close itself already recorded the risk P&L."""
         underlying = self.config.strategy.underlying
         pnl_dollars = trade_pnl_dollars(pnl, trade.quantity)
-        await self.risk_engine.record_pnl(pnl_dollars, trade.trade_date)
+        self.risk_engine.clear_committed_exposure(trade.trade_date)
 
         # Update prometheus metrics
         trades_active.labels(underlying=underlying).set(0)

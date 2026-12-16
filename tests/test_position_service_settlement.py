@@ -258,20 +258,27 @@ async def test_missing_held_leg_does_not_clear_market_data_readiness() -> None:
 
 
 @pytest.mark.asyncio
-async def test_record_exit_metrics_converts_contract_pnl_to_dollars() -> None:
+async def test_exit_close_records_contract_pnl_in_dollars() -> None:
+    """The guarded close carries the day's risk P&L (review 2026-12-15 Phase 1B, 07)."""
     service = PositionService.__new__(PositionService)
     service.config = MagicMock()
     service.config.strategy.underlying = "SPX"
-    service.risk_engine = MagicMock()
-    service.risk_engine.record_pnl = AsyncMock()
+    service.config.risk.max_daily_loss = 500.0
+    service.risk_engine = MagicMock(record_pnl=AsyncMock())
+    service.trade_queries = MagicMock(close_trade=AsyncMock(return_value=True))
 
     trade_date = dt.date(2026, 7, 13)
-    await service._record_exit_metrics(
-        -1.25,
-        TradeRecord(trade_date=trade_date, direction="CALL", quantity=2),
+    trade = TradeRecord(trade_id=7, trade_date=trade_date, direction="CALL", quantity=2)
+    await service._close_filled_trade(
+        trade, 1.0, dt.datetime(2026, 7, 13, 15, tzinfo=dt.timezone.utc), "drawdown",
+        -1.25, 2.0, metadata={}, order_id="ORD1",
     )
+    await service._record_exit_metrics(-1.25, trade)
 
-    service.risk_engine.record_pnl.assert_awaited_once_with(-250.0, trade_date)
+    kwargs = service.trade_queries.close_trade.await_args.kwargs
+    assert kwargs["pnl_dollars"] == -250.0 and kwargs["max_daily_loss"] == 500.0
+    service.risk_engine.record_pnl.assert_not_awaited()
+    service.risk_engine.clear_committed_exposure.assert_called_once_with(trade_date)
 
 
 def test_broker_cash_settlement_uses_actual_cash_and_fees() -> None:

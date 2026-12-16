@@ -3,7 +3,7 @@
 import asyncio
 import datetime as dt
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from asyncpg.exceptions import (
@@ -412,7 +412,7 @@ def live_service(snapshots, orders, execute_exit=None):
     service.schwab.get_account_snapshot.side_effect = snapshots
     service.schwab.get_todays_orders.side_effect = orders
     service.trade_queries.close_trade = AsyncMock(return_value=True)
-    service.risk_engine = AsyncMock()
+    service.risk_engine = MagicMock(record_pnl=AsyncMock())
     if execute_exit is not None:
         service.order_manager.execute_exit.side_effect = execute_exit
     return service
@@ -452,9 +452,14 @@ def assert_manual_close_recorded(service):
     assert args[0] == 500 and args[3] == "manual_close"
     assert args[1] == pytest.approx(0.50)
     assert args[4] == pytest.approx(0.20)
-    metadata = service.trade_queries.close_trade.await_args.kwargs["metadata"]
-    assert metadata["suppressed_exit_signal"]["reason"] == "trailing_drawdown"
-    service.risk_engine.record_pnl.assert_awaited_once()
+    kwargs = service.trade_queries.close_trade.await_args.kwargs
+    assert kwargs["metadata"]["suppressed_exit_signal"]["reason"] == "trailing_drawdown"
+    assert kwargs["metadata"]["exit_order_id"] == "TOS1"
+    # The day's risk P&L is recorded by the guarded close itself (review 2026-12-15 07).
+    assert kwargs["pnl_dollars"] == pytest.approx(20.0)
+    service.trade_queries.close_trade.assert_awaited_once()
+    service.risk_engine.record_pnl.assert_not_awaited()
+    service.risk_engine.clear_committed_exposure.assert_called_once()
 
 
 @pytest.mark.asyncio
