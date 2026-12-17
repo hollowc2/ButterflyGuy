@@ -2117,10 +2117,15 @@ async def test_live_test_exit_refetches_a_stale_quote_instead_of_halting():
     om, schwab = make_order_manager(settings)
     candidate = make_candidate(5900, 5950, 6000, 2.50)
     spread = LiveSpread(bid=1.85, mark=1.97, ask=2.10)
-    fetch = AsyncMock(side_effect=[None, None, None, spread])
+    # Stub the loader so the real fetch records the recovered leg clocks for submission.
+    observation = {"legs": [
+        {"quote_time_ms": dt.datetime.now(dt.timezone.utc).timestamp() * 1000}
+        for _ in range(3)
+    ]}
+    fetch = AsyncMock(side_effect=[(None, None)] * 3 + [(spread, observation)])
     _, mono, sleep = fake_clock()
 
-    with mono, sleep, patch.object(om, "_fetch_live_spread", new=fetch), \
+    with mono, sleep, patch.object(om, "_load_spread_observation", new=fetch), \
          patch.object(om, "_wait_for_fill", new=AsyncMock(return_value=broker_fill())):
         result = await om.execute_exit(candidate, current_value=1.97, quantity=1)
 
