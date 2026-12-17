@@ -308,9 +308,12 @@ async def test_restart_after_task_cancellation_cannot_readmit(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fresh_broker_quote_cannot_substitute_a_same_strike_contract(monkeypatch):
+@pytest.mark.parametrize("rule", ["mid_walk", "ask"])
+async def test_fresh_broker_quote_cannot_substitute_a_same_strike_contract(monkeypatch, rule):
     store, clock = Store(), clock_at()
     service, _, _ = live_walk(monkeypatch, store, clock)
+    service.config.execution.entry_pricing = rule
+    service.config.execution.price_ladder_steps = 1
     om, broker = make_order_manager(service.config.execution)
     service.order_manager = om
     chain = make_chain_data(START.date(), 7260, 7300, 7340, 1, 4, 10)
@@ -320,9 +323,11 @@ async def test_fresh_broker_quote_cannot_substitute_a_same_strike_contract(monke
     strikes["7340"][0]["symbol"] = FIRST.upper_symbol
     broker.get_option_chain.side_effect = None
     broker.get_option_chain.return_value = chain
-    om._wait_for_fill = AsyncMock(side_effect=AssertionError("wrong contracts allowed a submit"))
+    om._wait_for_fill = AsyncMock(return_value=None)
+    om._cancel_then_settle = AsyncMock()
+    om._check_post_cancel_fill = AsyncMock(return_value=None)
 
-    await run_entry_loop(monkeypatch, service, 2)
+    await run_entry_loop(monkeypatch, service, 2 if rule == "mid_walk" else 1)
 
     broker.place_order.assert_not_awaited()
     assert broker.get_option_chain.await_count == 1
@@ -380,7 +385,14 @@ async def test_ask_mode_retains_ordinary_retries_inside_the_window(monkeypatch):
     service.config.execution.entry_pricing = "ask"
     om, broker = make_order_manager(service.config.execution)
     service.order_manager = om
-    om._fetch_live_spread = AsyncMock(side_effect=[None, LiveSpread(3.4, 3.65, 3.9)])
+    first_chain, lower = _authoritative_chain(clock)
+    lower.pop("mark")
+    second_chain = make_chain_data(START.date(), 7285, 7315, 7345, 1, 4, 10)
+    strikes = second_chain["putExpDateMap"][f"{START.date()}:0"]
+    for strike, symbol in zip(("7285", "7315", "7345"),
+                              (OTHER.lower_symbol, OTHER.center_symbol, OTHER.upper_symbol)):
+        strikes[strike][0]["symbol"] = symbol
+    broker.get_option_chain.side_effect = [first_chain, second_chain]
     service.config.execution.price_ladder_steps = 2
     om._wait_for_fill = AsyncMock(return_value=None)
     om._cancel_then_settle = AsyncMock()
@@ -389,6 +401,7 @@ async def test_ask_mode_retains_ordinary_retries_inside_the_window(monkeypatch):
     await run_entry_loop(monkeypatch, service, 1)
 
     broker.place_order.assert_awaited_once()
+    assert om.builder.build_butterfly_open.call_args.args[0] == OTHER
     assert not [event for event, _, _ in store.rows if event == "entry_walk_admitted"]
     assert not store.holders
 
@@ -404,11 +417,13 @@ def _authoritative_chain(clock):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing", [("bid", "ask", "mark"), ("mark",), ("bid",), ("ask",)])
-async def test_authoritative_quote_requires_explicit_prices_for_every_locked_leg(
-    monkeypatch, missing,
+@pytest.mark.parametrize("rule", ["mid_walk", "ask"])
+async def test_authoritative_quote_requires_explicit_prices_for_every_selected_leg(
+    monkeypatch, missing, rule,
 ):
     store, clock = Store(), clock_at()
     service, _, _ = live_walk(monkeypatch, store, clock)
+    service.config.execution.entry_pricing = rule
     service.config.execution.live_test_date = START.date()
     monkeypatch.setattr("butterfly_guy.services.trade_service.session_date", lambda: START.date())
     monkeypatch.setattr("butterfly_guy.core.time_utils.session_date", lambda: START.date())
@@ -444,9 +459,11 @@ def test_locked_selection_reprice_rejects_missing_raw_prices(monkeypatch, missin
 
 
 @pytest.mark.asyncio
-async def test_explicit_zero_bid_can_still_price_and_submit_a_locked_fly(monkeypatch):
+@pytest.mark.parametrize("rule", ["mid_walk", "ask"])
+async def test_explicit_zero_bid_can_still_price_and_submit_a_selected_fly(monkeypatch, rule):
     clock = clock_at()
     service, _, _ = live_walk(monkeypatch, Store(), clock)
+    service.config.execution.entry_pricing = rule
     om, broker = make_order_manager(service.config.execution)
     service.order_manager = om
     chain, lower = _authoritative_chain(clock)

@@ -619,12 +619,14 @@ class OrderManager:
                 chain_data, expiration, direction=candidate.direction
             ):
                 if strike in target_symbols and (
-                    not match_symbols or opt.get("symbol") == target_symbols[strike]
+                    not match_symbols or (
+                        target_symbols[strike] and opt.get("symbol") == target_symbols[strike]
+                    )
                 ):
                     if match_symbols and not valid_quote_prices(
                         opt.get("bid"), opt.get("ask"), opt.get("mark")
                     ):
-                        log.warning("live_spread_invalid_locked_quote", strike=strike)
+                        log.warning("live_spread_invalid_selected_quote", strike=strike)
                         return None, None
                     bid = opt.get("bid", 0)
                     mark = opt.get("mark", 0)
@@ -1086,10 +1088,7 @@ class OrderManager:
             if admitted_walk:
                 raise EntryWalkStoppedError("entry broker positions cannot be verified")
             return None
-        spread = (
-            await self._fetch_live_spread(candidate, match_symbols=True)
-            if admitted_walk else await self._fetch_live_spread(candidate)
-        )
+        spread = await self._fetch_live_spread(candidate, match_symbols=True)
         if spread is None:
             log.error(
                 "live_entry_blocked_market_data_unavailable",

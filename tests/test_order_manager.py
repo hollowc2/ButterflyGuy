@@ -94,6 +94,14 @@ def make_candidate(
     )
 
 
+def make_entry_candidate(lower: float, center: float, upper: float, cost: float):
+    candidate = make_candidate(lower, center, upper, cost)
+    candidate.lower_symbol = candidate.lower_quote.symbol
+    candidate.center_symbol = candidate.center_quote.symbol
+    candidate.upper_symbol = candidate.upper_quote.symbol
+    return candidate
+
+
 def make_order_manager(settings: ExecutionSettings, underlying: str = "SPX"):
     schwab = MagicMock()
     schwab.get_option_chain = AsyncMock(
@@ -217,17 +225,24 @@ def make_chain_data(
         map_key: {
             exp_key: {
                 str(lower): [
-                    {"mark": lower_mark, "bid": lower_mark - 0.1, "ask": lower_mark + 0.1}
+                    {
+                        "symbol": f"SPXW_{float(lower)}",
+                        "mark": lower_mark, "bid": lower_mark - 0.1, "ask": lower_mark + 0.1,
+                    }
                 ],
                 str(center): [
                     {
+                        "symbol": f"SPXW_{float(center)}",
                         "mark": center_mark,
                         "bid": center_mark - 0.1,
                         "ask": center_mark + 0.1,
                     }
                 ],
                 str(upper): [
-                    {"mark": upper_mark, "bid": upper_mark - 0.1, "ask": upper_mark + 0.1}
+                    {
+                        "symbol": f"SPXW_{float(upper)}",
+                        "mark": upper_mark, "bid": upper_mark - 0.1, "ask": upper_mark + 0.1,
+                    }
                 ],
             }
         }
@@ -366,7 +381,7 @@ async def test_fetch_live_spread_returns_none_on_exception():
 async def test_live_entry_blocks_when_open_orders_check_fails():
     settings = make_settings(paper_trading=False, retry_interval_seconds=0)
     om, schwab = make_order_manager(settings)
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
     schwab.get_todays_orders = AsyncMock(side_effect=RuntimeError("orders unavailable"))
 
     result = await om.execute_single_attempt(candidate, limit_price=2.50)
@@ -379,7 +394,7 @@ async def test_live_entry_blocks_when_open_orders_check_fails():
 async def test_single_attempt_blocks_when_working_order_exists():
     settings = make_settings(paper_trading=False, retry_interval_seconds=0)
     om, schwab = make_order_manager(settings)
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
     schwab.get_todays_orders = AsyncMock(
         return_value=[{"status": "WORKING", "orderId": "OPEN1"}]
     )
@@ -394,7 +409,7 @@ async def test_single_attempt_blocks_when_working_order_exists():
 async def test_single_attempt_blocks_when_child_order_is_working():
     settings = make_settings(paper_trading=False, retry_interval_seconds=0)
     om, schwab = make_order_manager(settings)
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
     schwab.get_todays_orders = AsyncMock(
         return_value=[
             {
@@ -415,7 +430,7 @@ async def test_single_attempt_blocks_when_child_order_is_working():
 async def test_single_attempt_raises_on_partial_or_cancel_pending_status(unsafe_status):
     settings = make_settings(paper_trading=False, retry_interval_seconds=2)
     om, schwab = make_order_manager(settings)
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
     schwab.get_order_status = AsyncMock(return_value={"status": unsafe_status})
 
     with pytest.raises(PartialFillError):
@@ -431,7 +446,7 @@ async def test_single_attempt_raises_on_partial_or_cancel_pending_child_status(
 ):
     settings = make_settings(paper_trading=False, retry_interval_seconds=2)
     om, schwab = make_order_manager(settings)
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
     schwab.get_order_status = AsyncMock(
         return_value={
             "status": "WORKING",
@@ -454,7 +469,7 @@ async def test_single_attempt_aborts_terminal_failure_without_cancel(
     om, schwab = make_order_manager(settings)
     om.intent_queries = AsyncMock()
     om.intent_queries.create_intent.return_value = 42
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
     payload = {"status": terminal_status, "orderId": "ORD1"}
     schwab.get_order_status = AsyncMock(return_value=payload)
 
@@ -476,7 +491,7 @@ async def test_single_attempt_aborts_rejected_child_even_if_parent_is_filled():
     om, schwab = make_order_manager(settings)
     om.intent_queries = AsyncMock()
     om.intent_queries.create_intent.return_value = 42
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
     payload = {
         "status": "FILLED",
         "orderId": "ORD1",
@@ -561,7 +576,7 @@ async def test_single_attempt_creates_intent_before_live_submit_and_saves_order_
     om, schwab = make_order_manager(settings)
     om.intent_queries = AsyncMock()
     om.intent_queries.create_intent.return_value = 42
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
     schwab.get_order_status = AsyncMock(return_value=filled_order())
 
     result = await om.execute_single_attempt(candidate, limit_price=2.50)
@@ -580,7 +595,7 @@ async def test_single_attempt_rejects_broker_fill_above_submitted_limit():
 
     with pytest.raises(BrokerFillError, match="exceeds submitted limit"):
         await om.execute_single_attempt(
-            make_candidate(5900, 5950, 6000, 2.50),
+            make_entry_candidate(5900, 5950, 6000, 2.50),
             limit_price=0.40,
         )
 
@@ -597,7 +612,7 @@ async def test_entry_intent_db_failure_prevents_broker_write():
 
     with pytest.raises(CheckViolationError, match="db unavailable"):
         await om.execute_single_attempt(
-            make_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
+            make_entry_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
         )
 
     schwab.place_order.assert_not_awaited()
@@ -663,7 +678,7 @@ async def test_entry_intent_conflict_logs_distinct_event_and_preserves_exception
     with patch("butterfly_guy.execution.order_manager.log") as logger, \
          pytest.raises(UniqueViolationError) as caught:
         await om.execute_single_attempt(
-            make_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
+            make_entry_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
         )
 
     assert caught.value is db_error
@@ -679,7 +694,7 @@ async def test_single_attempt_ambiguous_submit_leaves_unsafe_intent_without_retr
     om.intent_queries = AsyncMock()
     om.intent_queries.create_intent.return_value = 42
     schwab.place_order = AsyncMock(side_effect=RuntimeError("missing Location"))
-    candidate = make_candidate(5900, 5950, 6000, 2.50)
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
 
     with pytest.raises(AmbiguousOrderError, match="outcome is unknown"):
         await om.execute_single_attempt(candidate, limit_price=2.50)
@@ -697,7 +712,7 @@ async def test_single_attempt_4xx_submit_is_rejected_not_ambiguous():
     schwab.place_order = AsyncMock(side_effect=OrderRejectedError(400, "bad price"))
 
     with pytest.raises(TerminalOrderError, match="REJECTED"):
-        await om.execute_single_attempt(make_candidate(5900, 5950, 6000, 2.50), 2.50)
+        await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.50), 2.50)
 
     schwab.place_order.assert_awaited_once()
     schwab.cancel_order.assert_not_called()
@@ -730,7 +745,7 @@ async def test_exit_ladder_stops_after_4xx_submit_rejection():
 async def _rejected_submit(om, side):
     candidate = make_candidate(5900, 5950, 6000, 2.50)
     if side == "entry":
-        return await om.execute_single_attempt(candidate, 2.50)
+        return await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.50), 2.50)
     with patch.object(om, "_fetch_live_spread", new=AsyncMock(return_value=None)):
         return await om.execute_exit(candidate, current_value=3.00, trade_id=7)
 
@@ -788,7 +803,7 @@ async def test_single_attempt_raises_ambiguous_when_mark_unknown_also_fails():
 
     with pytest.raises(AmbiguousOrderError, match="outcome is unknown"):
         await om.execute_single_attempt(
-            make_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
+            make_entry_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
         )
 
     schwab.place_order.assert_awaited_once()
@@ -929,7 +944,7 @@ async def test_single_attempt_refuses_live_entry_when_broker_holds_positions():
 
     with pytest.raises(AmbiguousOrderError, match="option position"):
         await om.execute_single_attempt(
-            make_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
+            make_entry_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
         )
 
     om.intent_queries.create_intent.assert_not_awaited()
@@ -943,7 +958,7 @@ async def test_single_attempt_blocks_live_entry_when_position_check_fails():
     schwab.get_account_snapshot.side_effect = RuntimeError("account unavailable")
 
     result = await om.execute_single_attempt(
-        make_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
+        make_entry_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
     )
 
     assert result is None
@@ -972,7 +987,7 @@ async def test_single_attempt_ignores_other_underlying_positions():
     schwab.get_order_status = AsyncMock(return_value=filled_order())
 
     result = await om.execute_single_attempt(
-        make_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
+        make_entry_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
     )
 
     assert result is not None
@@ -1803,7 +1818,7 @@ async def test_entry_without_post_cancel_status_stops_instead_of_moving_on():
 
     with mono, sleep, patch.object(om, "_wait_for_fill", new=AsyncMock(return_value=False)), \
          pytest.raises(PartialFillError, match="missing its status"):
-        await om.execute_single_attempt(make_candidate(5900, 5950, 6000, 2.50), 2.50)
+        await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.50), 2.50)
 
     schwab.place_order.assert_awaited_once()
 
@@ -1830,7 +1845,7 @@ async def test_entry_poll_replaced_stops_without_cancel_or_another_order(replace
     clock, mono, sleep = fake_clock()
 
     with mono, sleep, pytest.raises(EntryOrderReplacedError, match="operator replaced"):
-        await om.execute_single_attempt(make_candidate(5900, 5950, 6000, 2.50), 2.50)
+        await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.50), 2.50)
 
     assert clock[0] == pytest.approx(2.0)  # one poll interval, not the 20 s fill wait
     om.intent_queries.create_intent.assert_awaited_once()
@@ -1856,7 +1871,7 @@ async def test_entry_post_cancel_replaced_stops_before_another_order(replacement
 
     with NO_SLEEP, patch.object(om, "_wait_for_fill", new=AsyncMock(return_value=False)), \
          pytest.raises(EntryOrderReplacedError, match="operator replaced"):
-        await om.execute_single_attempt(make_candidate(5900, 5950, 6000, 2.50), 2.50)
+        await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.50), 2.50)
 
     schwab.place_order.assert_awaited_once()
     schwab.cancel_order.assert_awaited_once_with("ORD1")  # the bot's own, never the operator's
@@ -2116,10 +2131,12 @@ async def test_entry_intent_created_event_proves_insert_succeeded_before_submit(
         with patch.object(om, "_wait_for_fill", new=AsyncMock(return_value=broker_fill())):
             if conflict:
                 with pytest.raises(UniqueViolationError):
-                    await om.execute_single_attempt(make_candidate(5900, 5950, 6000, 2.5), 2.5)
+                    await om.execute_single_attempt(
+                        make_entry_candidate(5900, 5950, 6000, 2.5), 2.5
+                    )
             else:
                 assert await om.execute_single_attempt(
-                    make_candidate(5900, 5950, 6000, 2.5), 2.5
+                    make_entry_candidate(5900, 5950, 6000, 2.5), 2.5
                 ) is not None
         if conflict:
             assert not any(c.args[0] == "entry_intent_created" for c in logger.info.call_args_list)
@@ -2185,7 +2202,7 @@ async def test_missing_fill_poll_status_times_out_then_post_cancel_halts_without
     clock, mono, sleep = fake_clock()
     with mono, sleep, pytest.raises(PartialFillError, match="missing its status 15s after cancel"):
         if side == "entry":
-            await om.execute_single_attempt(candidate, 2.5)
+            await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.5), 2.5)
         else:
             await om.execute_exit(candidate, 2.5, trade_id=7)
     assert clock[0] == 19  # original 4s fill budget, then the existing 15s cancel budget
@@ -2206,7 +2223,7 @@ async def test_entry_post_cancel_read_budget_exhaustion_preserves_original_unkno
     _, mono, sleep = fake_clock()
     with mono, sleep, patch.object(om, "_wait_for_fill", new=AsyncMock(return_value=False)), \
          pytest.raises(AmbiguousOrderError) as caught:
-        await om.execute_single_attempt(make_candidate(5900, 5950, 6000, 2.5), 2.5)
+        await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.5), 2.5)
 
     om.intent_queries.mark_unknown.assert_awaited_once_with(42, "original status read failure")
     assert str(caught.value) == "post-cancel broker state is unknown"
@@ -2223,7 +2240,7 @@ async def test_single_attempt_waits_the_callers_walk_interval():
     om._wait_for_fill = AsyncMock(wraps=om._wait_for_fill)
 
     await om.execute_single_attempt(
-        make_candidate(5900, 5950, 6000, 2.50), limit_price=2.50, wait_seconds=15,
+        make_entry_candidate(5900, 5950, 6000, 2.50), limit_price=2.50, wait_seconds=15,
     )
 
     assert om._wait_for_fill.await_args.args[1] == 15
