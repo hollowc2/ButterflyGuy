@@ -1559,3 +1559,56 @@ exit needs one FILLED intent. Historical rows with no intent history remain
 compatible. Malformed rows carry explicit review issues, and independently proven
 adverse exits still determine the combined verdict. **74 focused tests passed**.
 Ruff passed.
+
+### Phase 2C — Real database verification
+
+The owner separately authorized a disposable database run. The CI image
+`timescale/timescaledb:2.30.1-pg16` resolved to Linux/amd64 manifest
+`sha256:44e04f223dbc11ed50debef6da5ae9b8ba77247139d9a9120780f57dee20e00e`.
+Layers were hash-verified and extracted to a scratch image. Rootless Bubblewrap
+provided a fresh user, PID, IPC and network namespace, private loopback, a cleared
+environment and an in-memory database directory. Before each test run the harness
+verified the new cluster identifier, random cluster name, loopback endpoint,
+database, role and PostgreSQL/TimescaleDB versions. Application code and the
+existing Python dependencies were mounted read-only. No existing database or
+trading service was accessed.
+
+The initial suite encountered database teardown failures (15 failed, 31 passed,
+17 teardown errors). A separate scratch probe found TimescaleDB's scheduler and
+telemetry reporter attached to the just-created database. With telemetry disabled
+in the disposable test instance, teardown succeeded and the first 23 cases
+passed. The next test then exposed the Phase 2 report's pricing-rule metadata
+being a MagicMock in the shared test fixture. The fixture now supplies the real
+default `bid_ladder` value (`0211edc`); order, notification and atomic accounting
+assertions are unchanged. The subsequent focused report/settlement run passed
+110 cases.
+
+The complete CI database selection was replayed against the corrected
+`0211edc` code and fixture. **46 passed, 0 failed, 0 skipped** on PostgreSQL 16.15
+and TimescaleDB 2.30.1. This includes the two new admission and unsent-entry SQL
+tests from Phase 2B, the exit-intent fault and lock tests, and the real atomic
+close/notification/risk tests. Telemetry was disabled only in the disposable
+harness. Its private cluster was stopped and the temporary in-memory database
+was discarded. No application or CI assertion was weakened.
+
+### Final Phase 2C verification and recommendation
+
+Both full offline runs completed with **2,691 passed, 81 skipped, 3 warnings**,
+including the rerun after the database fixture correction. The database run
+covered all 44 CI database skips plus two tests already counted offline. Across
+the runs, **2,735 distinct tests passed and 37 remained skipped**. The 37 are
+30 separate NDX PostgreSQL fixture cases, six private NDX snapshot cases and
+one Grafana database case. The three warnings were existing websockets and
+multiprocessing deprecations. Ruff and Git diff integrity passed.
+
+Graphify was refreshed with the final code in a separate clone. Its optional
+SQL parser was unavailable. The review document is unchanged and the original
+checkout remains at the Phase 1F revision with its unrelated edits.
+
+All five reviewer findings reproduced and have local committed corrections.
+The code is ready for independent Phase 2C re-review. The approved mid-walk
+admission remains durable; the live ask cutoff and explicit mid-walk quote
+requirements are the trading behavior changes in this round. Exit pricing
+thresholds, risk limits, schema and deployment files are unchanged. Historical
+records with unrecoverable or contradictory execution evidence remain review
+cases. Merge and live activation remain for the owner after independent review.
