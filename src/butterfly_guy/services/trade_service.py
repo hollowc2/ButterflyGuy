@@ -742,16 +742,21 @@ class TradeService:
                         lock, entry_lock = entry_lock, None
                         await self._release_entry_lock(*lock)
                         return None
-                    if live_walk:
-                        opened = now_eastern()
-                        zone = ZoneInfo(self.config.entry.timezone)
-                        end = dt.datetime.combine(
-                            opened.astimezone(zone).date(),
-                            dt.time.fromisoformat(self.config.entry.end_time),
-                            tzinfo=zone,
-                        )
-                        if opened >= end or opened.astimezone(EASTERN).date() != expiration:
-                            raise EntryWalkStoppedError("entry window expired before admission")
+                if entry_lock is not None:
+                    opened = now_eastern()
+                    zone = ZoneInfo(self.config.entry.timezone)
+                    end = dt.datetime.combine(
+                        opened.astimezone(zone).date(),
+                        dt.time.fromisoformat(self.config.entry.end_time),
+                        tzinfo=zone,
+                    )
+                    start_time = dt.time.fromisoformat(self.config.entry.start_time)
+                    if (
+                        opened >= end or opened.astimezone(EASTERN).date() != expiration
+                        or opened.astimezone(zone).time() < start_time
+                    ):
+                        raise EntryWalkStoppedError("entry window closed")
+                    if live_walk and walk_deadline is None:
                         walk_started = monotonic()
                         duration = dt.timedelta(seconds=execution.entry_walk_timeout_seconds)
                         walk_deadline = min(end, opened + duration)
@@ -767,22 +772,27 @@ class TradeService:
                                     best.lower_symbol, best.center_symbol, best.upper_symbol,
                                 ],
                             },
-                            underlying=underlying, connection=conn,
+                            underlying=underlying, connection=entry_lock[0],
                         )
-                if live_walk:
-                    assert walk_deadline is not None and entry_lock is not None
-                    deadline, lease = walk_deadline, entry_lock[0]
 
-                    def walk_can_submit() -> bool:
+                    deadline = walk_deadline if walk_deadline is not None else end
+                    lease = entry_lock[0]
+
+                    def entry_can_submit() -> bool:
+                        now = now_eastern()
                         return (
-                            now_eastern() < deadline
-                            and monotonic() - walk_started < execution.entry_walk_timeout_seconds
+                            now < deadline
+                            and now.astimezone(EASTERN).date() == expiration
+                            and now.astimezone(zone).time() >= start_time
+                            and (not live_walk or monotonic() - walk_started
+                                 < execution.entry_walk_timeout_seconds)
                             and not lease.is_closed()
                         )
 
                     fill = await self.order_manager.execute_single_attempt(
-                        best, limit_price, wait_seconds=execution.entry_walk_interval_seconds,
-                        walk_can_submit=walk_can_submit,
+                        best, limit_price,
+                        wait_seconds=execution.entry_walk_interval_seconds if walk else None,
+                        entry_can_submit=entry_can_submit,
                     )
                 elif walk:
                     fill = await self.order_manager.execute_single_attempt(

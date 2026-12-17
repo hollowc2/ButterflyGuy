@@ -208,6 +208,7 @@ async def test_no_order_on_unconfirmed_admission(monkeypatch, fault):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pricing", ["mid_walk", "ask"])
 @pytest.mark.parametrize(("clock_at_start", "advance", "has_intent", "fail_terminalize"), [
     (START, 60, False, False),
     (START + dt.timedelta(minutes=29, seconds=59), 1, False, False),
@@ -215,11 +216,15 @@ async def test_no_order_on_unconfirmed_admission(monkeypatch, fault):
     (START + dt.timedelta(minutes=29, seconds=59), 1, True, True),
 ])
 async def test_awaited_preparation_cannot_submit_after_deadline(
-    monkeypatch, clock_at_start, advance, has_intent, fail_terminalize,
+    monkeypatch, clock_at_start, advance, has_intent, fail_terminalize, pricing,
 ):
+    if pricing == "ask" and clock_at_start == START:
+        # Ask mode has the session cutoff, independent of the mid-walk budget.
+        clock_at_start = START + dt.timedelta(minutes=29)
     clock = clock_at(clock_at_start)
     store = Store()
     service, _, _ = live_walk(monkeypatch, store, clock)
+    service.config.execution.entry_pricing = pricing
     om, broker = make_order_manager(service.config.execution)
     service.order_manager = om
 
@@ -329,7 +334,7 @@ async def test_later_steps_use_the_original_deadline_inside_the_entry_window(mon
     service, om, _ = live_walk(monkeypatch, store, clock)
 
     async def unfilled(_candidate, _limit, **kwargs):
-        assert kwargs["walk_can_submit"]()
+        assert kwargs["entry_can_submit"]()
         clock.now += dt.timedelta(seconds=35)
 
     om.execute_single_attempt.side_effect = unfilled
@@ -365,4 +370,24 @@ async def test_admission_is_rechecked_under_the_lock_after_a_concurrent_scan(mon
     stale_om.execute_single_attempt.assert_not_awaited()
     assert winner_om.execute_single_attempt.await_count == 4
     assert len([event for event, _, _ in store.rows if event == "entry_walk_admitted"]) == 1
+    assert not store.holders
+
+
+@pytest.mark.asyncio
+async def test_ask_mode_retains_ordinary_retries_inside_the_window(monkeypatch):
+    store, clock = Store(), clock_at()
+    service, _, _ = live_walk(monkeypatch, store, clock, selections=[FIRST, OTHER] * 10)
+    service.config.execution.entry_pricing = "ask"
+    om, broker = make_order_manager(service.config.execution)
+    service.order_manager = om
+    om._fetch_live_spread = AsyncMock(side_effect=[None, LiveSpread(3.4, 3.65, 3.9)])
+    service.config.execution.price_ladder_steps = 2
+    om._wait_for_fill = AsyncMock(return_value=None)
+    om._cancel_then_settle = AsyncMock()
+    om._check_post_cancel_fill = AsyncMock(return_value=None)
+
+    await run_entry_loop(monkeypatch, service, 1)
+
+    broker.place_order.assert_awaited_once()
+    assert not [event for event, _, _ in store.rows if event == "entry_walk_admitted"]
     assert not store.holders

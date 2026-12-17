@@ -1457,3 +1457,30 @@ warnings concern websockets legacy support and multiprocessing's fork behavior.
 Ruff and Git diff integrity checks passed. The prior Phase 1F database run remains
 separate evidence. The Phase 2 branch is ready for independent review. The database
 cases remain a merge verification gate, and live activation remains an owner decision.
+
+## Phase 2C — Review of 22f27c1
+
+The independent reviewer requested changes after 437 focused passes. Phase 2C
+continues on the same isolated worktree. The original Phase 1 checkout and review
+remain untouched.
+
+### 05C — Live ask cutoff
+
+**Confirmed.** The submit guard was supplied only by the mid-walk branch. An ask
+attempt could enter preparation within the window and invoke the broker after it
+closed. The expanded synthetic outer-loop regressions failed four ask cases on
+22f27c1, including exact cutoff, late quote and intent preparation, and an
+unconfirmed unsent-intent cleanup. Four mid-walk controls and an ordinary ask
+retry control passed.
+
+The service now supplies one submission predicate for every live entry. It checks
+the configured window, original session and held connection at the order manager's
+existing final checkpoints, including after creating an intent. The mid-walk
+deadline and monotonic budget still apply to its admitted walk. Ask retains its
+candidate refresh and ordinary retry behavior within the window. Only the
+mid-walk branch applies its existing post-admission stop rules. The guarded
+unsent-intent cancellation and reconciliation path serve both modes.
+
+Focused verification: **216 passed** across the entry loop, TradeService and
+OrderManager. Ruff passed. Existing live-entry fixtures now freeze the clock
+inside their simulated session so they exercise the intended order and lock paths.

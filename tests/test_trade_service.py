@@ -331,7 +331,9 @@ async def test_live_entry_safety_error_releases_the_lock_without_another_step(er
     service._acquire_entry_lock = AsyncMock(return_value=(MagicMock(), "lock"))
     service._release_entry_lock = AsyncMock()
 
-    with patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
+    with patch("butterfly_guy.services.trade_service.now_eastern",
+               return_value=dt.datetime(2026, 7, 14, 14, 0, tzinfo=dt.timezone.utc)), \
+         patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
          patch(
              "butterfly_guy.services.trade_service.get_0dte_expiration",
              return_value=dt.date(2026, 7, 14),
@@ -437,7 +439,10 @@ def _filled_live_entry() -> SimpleNamespace:
 
 @contextmanager
 def _patch_filled_entry(selection: EntrySelectionResult):
-    with patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), patch(
+    with patch(
+        "butterfly_guy.services.trade_service.now_eastern",
+        return_value=dt.datetime(2026, 7, 14, 14, 0, tzinfo=dt.timezone.utc),
+    ), patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), patch(
         "butterfly_guy.services.trade_service.get_0dte_expiration",
         return_value=dt.date(2026, 7, 14),
     ), patch(

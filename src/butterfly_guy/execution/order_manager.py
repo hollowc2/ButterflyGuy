@@ -1020,7 +1020,7 @@ class OrderManager:
         quantity: int = 1,
         intent_id: int | None = None,
         wait_seconds: float | None = None,
-        walk_can_submit: Callable[[], bool] | None = None,
+        entry_can_submit: Callable[[], bool] | None = None,
     ) -> dict | None:
         """
         Place one butterfly order at limit_price. Wait for fill; cancel if unfilled.
@@ -1059,8 +1059,9 @@ class OrderManager:
             )
             return result
 
-        if walk_can_submit is not None and not walk_can_submit():
+        if entry_can_submit is not None and not entry_can_submit():
             raise EntryWalkStoppedError("entry deadline or admission lock expired")
+        admitted_walk = entry_can_submit is not None and self.settings.entry_pricing == "mid_walk"
         if self.settings.live_test_date is not None:
             from butterfly_guy.core.time_utils import session_date
             if (
@@ -1069,7 +1070,7 @@ class OrderManager:
             ):
                 return None
         if await self._entry_blocked_by_working_orders(exclude_intent_id=intent_id):
-            if walk_can_submit is not None:
+            if admitted_walk:
                 raise EntryWalkStoppedError("entry broker orders cannot be cleared")
             return None
 
@@ -1077,22 +1078,22 @@ class OrderManager:
         # proves that the butterfly is currently priceable. The caller's
         # candidate cost is selection evidence, not a safe availability fallback.
         if not await self._assert_broker_flat_before_entry():
-            if walk_can_submit is not None:
+            if admitted_walk:
                 raise EntryWalkStoppedError("entry broker positions cannot be verified")
             return None
         spread = (
             await self._fetch_live_spread(candidate, match_symbols=True)
-            if walk_can_submit is not None else await self._fetch_live_spread(candidate)
+            if admitted_walk else await self._fetch_live_spread(candidate)
         )
         if spread is None:
             log.error(
                 "live_entry_blocked_market_data_unavailable",
                 center=candidate.center_strike,
             )
-            if walk_can_submit is not None:
+            if admitted_walk:
                 raise EntryWalkStoppedError("locked entry fly is unpriceable")
             return None
-        if walk_can_submit is not None and not walk_can_submit():
+        if entry_can_submit is not None and not entry_can_submit():
             raise EntryWalkStoppedError("entry deadline or admission lock expired")
 
         order_spec = self.builder.build_butterfly_open(candidate, limit_price, quantity)
@@ -1116,7 +1117,7 @@ class OrderManager:
                 )
             except UniqueViolationError as exc:
                 log.error("entry_blocked_active_intent", underlying=self.underlying)
-                if walk_can_submit is not None:
+                if admitted_walk:
                     raise AmbiguousOrderError("an active entry intent already exists") from exc
                 raise
             # The INSERT passed the active-entry index: any earlier block has cleared.
@@ -1125,7 +1126,7 @@ class OrderManager:
             await self._record_execution_quote(
                 candidate, intent_id, "before_submit", limit_price=limit_price
             )
-        if walk_can_submit is not None and not walk_can_submit():
+        if entry_can_submit is not None and not entry_can_submit():
             if local_intent:
                 try:
                     await self.intent_queries.cancel_unsent_entry(intent_id)
