@@ -343,3 +343,42 @@ def test_inconsistent_settlement_timing_is_indeterminate(wrong):
     row = REPORT["exit_row"](trade)
     assert row["signal_to_resolution_s"] is None
     assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+@pytest.mark.parametrize("malformed", [
+    "null_step", "step_rule_list", "pending_rule_list", "string_filled",
+    "canceled_intents", "invalid_quote", "malformed_execution",
+])
+def test_malformed_exit_evidence_requires_review_and_does_not_mask_adverse_record(malformed):
+    trade = _exit_trade(4)
+    meta = trade["metadata"]
+    intents = []
+    if malformed == "null_step":
+        meta["exit_ladder_steps"] = [None]
+    elif malformed == "step_rule_list":
+        meta["exit_ladder_steps"][0]["rule"] = ["mid_walk"]
+    elif malformed == "pending_rule_list":
+        meta["pending_exit"]["pricing_rule"] = ["mid_walk"]
+    elif malformed == "string_filled":
+        meta["exit_ladder_steps"][0]["filled"] = "false"
+    elif malformed == "canceled_intents":
+        intents = [{"status": "CANCELED", "created_at": trade["exit_time"]}]
+    elif malformed == "invalid_quote":
+        meta["exit_ladder_steps"][0]["bid"] = ["bad quote"]
+    elif malformed == "malformed_execution":
+        meta["broker_fill_evidence"] = {"executions": [None]}
+
+    malformed_row = REPORT["exit_row"](trade, intents=intents)
+    assert malformed_row["evidence_issues"]
+    assert REPORT["verdicts"]([], [], [malformed_row])["exit"].startswith("REVIEW")
+
+    adverse = REPORT["exit_row"](_exit_trade(90))
+    assert REPORT["verdicts"]([], [], [malformed_row, adverse])["exit"].startswith("REVERT")
+
+
+def test_historical_ladder_without_intents_and_confirmed_fill_with_intents():
+    trade = _exit_trade(5)
+    historical = REPORT["exit_row"](trade)
+    intents = [{"status": "CANCELED"}, {"status": "FILLED"}]
+    current = REPORT["exit_row"](trade, intents=intents)
+    assert REPORT["verdicts"]([], [], [historical, current])["exit"] == "CONTINUE"

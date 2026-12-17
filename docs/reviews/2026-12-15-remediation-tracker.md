@@ -1540,3 +1540,22 @@ effective expiry time. A closing-order credit contradicting the cash-resolution
 classification requires review. The existing closing execution timestamp check
 remains for actual closing fills. The earlier cash regression now models a real
 session-close timestamp; all of its original verdict assertions remain.
+
+Focused verification for 06B passed **97 cases** across report, live settlement
+and operator settlement functions. Ruff passed.
+
+### 06D — Defensive exit report validation
+
+**Confirmed.** A malformed ladder element or unhashable rule could abort the
+whole report. String-valued fill flags and completed ladders with only canceled
+intents could receive CONTINUE. All seven adverse cases failed on the baseline,
+including malformed execution and quote data. The historical/no-intent and
+confirmed-filled-intent control passed.
+
+The report now validates ladder shape, step and fill-flag types, pricing rule
+types, numeric quote/fill values, execution records and intent outcomes before
+declaring its evidence complete. A provided intent history for a broker-completed
+exit needs one FILLED intent. Historical rows with no intent history remain
+compatible. Malformed rows carry explicit review issues, and independently proven
+adverse exits still determine the combined verdict. **74 focused tests passed**.
+Ruff passed.

@@ -11,8 +11,10 @@ EXIT_PRICING=bid_ladder in the next session.env. Rules: docs/research/entry-mid-
 import asyncio
 import datetime as dt
 import json
+import math
 import statistics
 from collections import defaultdict
+from decimal import Decimal
 
 from butterfly_guy.core.config import ExecutionSettings, load_config
 from butterfly_guy.core.entry_pricing import capped_entry_limit
@@ -29,8 +31,17 @@ WIDE_SPREAD = 0.60         # wide-spread bucket from the exit ladder research pl
 LIVE_MAX_DEBIT = ExecutionSettings.model_fields["live_test_max_debit"].default
 
 
+def _record(value) -> dict | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
 def _object(value) -> dict:
-    return json.loads(value) if isinstance(value, str) else dict(value or {})
+    return _record(value) or {}
 
 
 def _meta(row) -> dict:
@@ -43,6 +54,16 @@ def _timestamp(value) -> dt.datetime | None:
     except (TypeError, ValueError):
         return None
     return parsed if parsed.utcoffset() is not None else None
+
+
+def _number(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    try:
+        converted = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return converted if math.isfinite(converted) else None
 
 
 def _walk_attempt0(attempts) -> dict | None:
@@ -122,29 +143,56 @@ def _cash_resolution(trade, meta, resolution, issues):
 
 def exit_row(trade, events=(), intents=()) -> dict | None:
     """Assess a pilot exit using the initial decision and its final broker outcome."""
-    meta = _meta(trade)
-    steps = meta.get("exit_ladder_steps") or []
+    meta = _record(trade["metadata"])
+    issues = []
+    if meta is None and trade["metadata"] is not None:
+        issues.append("malformed trade metadata")
+    meta = meta or {}
+    raw_steps = meta.get("exit_ladder_steps")
+    if isinstance(raw_steps, list):
+        steps = [step for step in raw_steps if isinstance(step, dict)]
+        malformed_ladder = len(steps) != len(raw_steps)
+    else:
+        steps = []
+        malformed_ladder = raw_steps is not None
+    if malformed_ladder:
+        issues.append("malformed exit ladder")
+    invalid_step = any(
+        type(step.get("filled")) is not bool
+        or type(step.get("step")) is not int or step["step"] < 0
+        for step in steps
+    )
+    if invalid_step:
+        issues.append("malformed exit ladder step or fill flag")
     pending_record = meta.get("pending_exit")
     suppressed_record = meta.get("suppressed_exit_signal")
     pending = pending_record if isinstance(pending_record, dict) else {}
     suppressed = suppressed_record if isinstance(suppressed_record, dict) else {}
     reason = trade["exit_reason"]
-    issues = []
-    rules = {step["rule"] for step in steps if step.get("rule")}
-    if pending.get("pricing_rule"):
-        rules.add(pending["pricing_rule"])
-    if rules in ({"bid_ladder"}, {"mid_capped_ladder"}) or (
-        not rules and trade["trade_date"] < MID_WALK_EXITS_FROM
+    rule_values = [step.get("rule") for step in steps] + [pending.get("pricing_rule")]
+    rules = {rule for rule in rule_values if isinstance(rule, str) and rule}
+    invalid_rule = any(rule is not None and not isinstance(rule, str) for rule in rule_values)
+    if invalid_rule:
+        issues.append("malformed exit pricing rule")
+    if not invalid_rule and not malformed_ladder and (
+        rules in ({"bid_ladder"}, {"mid_capped_ladder"}) or (
+            not rules and trade["trade_date"] < MID_WALK_EXITS_FROM
+        )
     ):
         return None
     if len(rules) > 1 or (rules and rules != {"mid_walk"}):
         issues.append("inconsistent exit pricing rule")
-    event_data = [(event, _object(event["data"])) for event in events]
+    event_data = []
+    for event in events:
+        data = _record(event["data"])
+        if data is None:
+            issues.append("malformed exit decision event")
+        event_data.append((event, data or {}))
     bot_events = [(event, data) for event, data in event_data
                   if event["event_type"] != "manual_exit_signal_suppressed"]
-    bot_signal = bool(pending_record is not None or steps or intents or bot_events)
+    bot_signal = bool(pending_record is not None or raw_steps or intents or bot_events)
     suppressed_signal = suppressed_record is not None or bool(events and not bot_events)
-    if not (bot_signal or suppressed_signal) and reason in {"cash_settled", "manual_close"}:
+    if not (bot_signal or suppressed_signal or issues) and reason in {"cash_settled", "manual_close"}:
         return None
 
     # A legacy decision event or intent creation happened after the decision. It
@@ -178,7 +226,10 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
     elif not bot_signal:
         issues.append("no recorded exit signal or execution evidence")
 
-    fill_price = trade["exit_price"]
+    fill_price = _number(trade["exit_price"])
+    if trade["exit_price"] is not None and (fill_price is None or fill_price < 0):
+        issues.append("invalid exit price")
+        fill_price = None
     resolution = _timestamp(trade["exit_time"])
     failed = any(event["event_type"] == "exit_order_failed" for event, _ in bot_events)
     if not reason and fill_price is None and resolution is None:
@@ -194,30 +245,49 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
         outcome = "recovered"
     else:
         outcome = "filled"
-    fill_evidence = meta.get("broker_fill_evidence") or {}
+    fill_record = meta.get("broker_fill_evidence")
+    fill_evidence = fill_record if isinstance(fill_record, dict) else {}
+    if fill_record is not None and not isinstance(fill_record, dict):
+        issues.append("malformed broker fill evidence")
+        if outcome != "cash_settled":
+            resolution = None
     if outcome == "cash_settled":
         resolution = _cash_resolution(trade, meta, resolution, issues)
         # The entry's NET_DEBIT evidence remains in the merged settlement row.
-        if isinstance(fill_evidence, dict) and fill_evidence.get("order_type") == "NET_CREDIT":
+        if fill_evidence.get("order_type") == "NET_CREDIT":
             issues.append("cash settlement contradicts closing-order evidence")
             resolution = None
     else:
-        executions = fill_evidence.get("executions") or []
-        if executions:
+        executions = fill_evidence.get("executions")
+        if executions is not None and (
+            not isinstance(executions, list) or any(not isinstance(leg, dict) for leg in executions)
+        ):
+            issues.append("malformed broker execution evidence")
+            resolution = None
+        elif executions:
             execution_times = [_timestamp(leg.get("time")) for leg in executions]
             if None in execution_times or max(execution_times) != resolution:
                 issues.append("recorded fill time disagrees with broker executions")
                 resolution = None
+        if fill_evidence.get("order_type") == "NET_DEBIT":
+            issues.append("recorded exit has opening-order evidence")
+            resolution = None
     if outcome not in {"failed", "outstanding"} and (resolution is None or fill_price is None):
         issues.append("missing or invalid fill time or price")
-    if any(i.get("status") not in {"CANCELED", "EXPIRED", "REJECTED", "FILLED"} for i in intents):
+    statuses = [intent.get("status") for intent in intents]
+    if any(status not in ("CANCELED", "EXPIRED", "REJECTED", "FILLED") for status in statuses):
         issues.append("unresolved broker intent")
+    inconsistent_intents = (
+        bool(intents) and outcome in {"filled", "recovered"} and statuses.count("FILLED") != 1
+    )
+    if inconsistent_intents:
+        issues.append("recorded exit contradicts broker intent outcomes")
 
-    filled_steps = [index for index, step in enumerate(steps) if step.get("filled")]
+    filled_steps = [index for index, step in enumerate(steps) if step.get("filled") is True]
     completed = (
         outcome in {"filled", "recovered"}
         and bool(steps) and filled_steps == [len(steps) - 1]
-        and steps[-1].get("step") is not None
+        and not (malformed_ladder or invalid_step or inconsistent_intents)
         and fill_price is not None
     )
     if not completed and outcome in {"filled", "recovered"}:
@@ -231,16 +301,19 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
     # is unavailable. The display rounds; the stop rule uses full precision.
     lower_bound = (resolution - earlier_bound).total_seconds() if resolution and earlier_bound else None
     late = (
-        bot_signal and len(rules) <= 1 and (not rules or rules == {"mid_walk"})
+        bot_signal and (rules == {"mid_walk"} or (not rules and not invalid_rule))
         and fill_price is not None and "resolution precedes signal" not in issues
         and any(t is not None and t > EXIT_LATE_SECONDS for t in (seconds, lower_bound))
     )
     if signal is not None and earlier_bound is not None and earlier_bound < signal:
         seconds = None  # The newer timestamp would understate the true latency.
-    exit_price = float(fill_price) if fill_price is not None else None
+    exit_price = fill_price
     first = steps[0] if steps else {}
-    bid, mark, ask = (None if first.get(k) is None else round(first[k], 2)
-                      for k in ("bid", "mark", "ask"))
+    quote_prices = [_number(first.get(k)) for k in ("bid", "mark", "ask")]
+    if any(first.get(k) is not None and price is None
+           for k, price in zip(("bid", "mark", "ask"), quote_prices)):
+        issues.append("malformed exit ladder quote")
+    bid, mark, ask = (round(price, 2) if price is not None else None for price in quote_prices)
     spread_width = None if ask is None or bid is None else round(ask - bid, 2)
     return {
         "trade_id": trade["id"], "date": str(trade["trade_date"]),
