@@ -1612,3 +1612,122 @@ requirements are the trading behavior changes in this round. Exit pricing
 thresholds, risk limits, schema and deployment files are unchanged. Historical
 records with unrecoverable or contradictory execution evidence remain review
 cases. Merge and live activation remain for the owner after independent review.
+
+## Phase 2D — Independent review of b529b87
+
+The reviewer passed 589 focused tests, accepted all five Phase 2C corrections
+and the disposable database verification, and requested three additional fixes.
+Phase 2D uses the existing isolated Phase 2 worktree. The three findings
+reproduced independently with synthetic broker and read-only report fixtures.
+
+### 05E — Authoritative quotes in all live entry pricing modes
+
+**Confirmed.** Extending the production entry-loop regressions to the ask rule
+on b529b87 yielded **4 failed, 8 passed**. Ask submitted with a same-strike
+substitute, missing mark, missing bid or all prices missing on the selected leg.
+The existing crossed-quote check blocked the missing-ask case. The mid-walk
+cases and explicit zero-bid controls passed.
+
+The final OrderManager spread read now checks exact, nonempty selected symbols
+and explicit finite, nonnegative bid, ask and mark for every live entry attempt.
+The existing uncrossed-market and timestamp checks apply. The admitted mid-walk
+still consumes its one walk and stops on an unavailable quote. Ask may retry and
+reselect within the configured window. A production-read retry control verifies
+that an incomplete first candidate is blocked and the next selected candidate
+can submit. The synthetic entry-only candidate and chain fixtures now supply
+matching symbols so existing order assertions exercise the intended paths.
+An intermediate shared-candidate fixture change activated the exit position
+guard in quote-only exit tests. The entry-only factory corrected that fixture
+scope before final verification. Paper fills retain the existing spread read.
+
+Commit `82702bffec64572f010b2baa7da5767f8996b93e`.
+Focused verification **323 passed** across the entry loop, order manager,
+TradeService, live-test boundary and incident replay suites. Red and green logs
+are `/tmp/butterfly-phase2d-05e-red.log` and
+`/tmp/butterfly-phase2d-05e-focused-final.log`.
+
+### 06E — Contradictory closing broker evidence
+
+**Confirmed.** A production-parser NET_CREDIT fill was used as the control.
+All 12 mutations failed on the baseline report, including explicit CANCELED
+and PARTIAL status, nonzero remaining quantity, empty or null executions,
+inconsistent quantities and an incorrect executed leg quantity total. All
+three valid or historically absent/null evidence controls passed.
+
+For a supplied closing fill record, the report requires FILLED status, positive
+matching requested and filled quantities, zero remaining quantity and a
+nonempty execution list. The positive execution quantities must total four
+contracts per filled butterfly. Contradictory records have explicit evidence
+issues and cannot establish a completed exit ladder. Absent or null historical
+broker evidence keeps its earlier compatibility. An independently proven late
+exit retains REVERT priority. Cash-resolution handling remains compatible with
+the retained opening evidence.
+
+Commit `fc06f6aede115c47aa368e54fb53ad60c6c6c9fa`.
+Focused verification **114 passed** across the pricing report, recovery timing
+and accounting suites. Red and green logs are
+`/tmp/butterfly-phase2d-06e-red.log` and
+`/tmp/butterfly-phase2d-06e-green.log`.
+
+### 06F — Malformed entry report evidence
+
+**Confirmed.** The production report main() ran against a simulated read-only
+connection. All 22 initial regressions failed on malformed trade/event
+attempts, malformed event JSON or mixed valid adverse records. Some raised
+exceptions and others returned a misleading CONTINUE or missed-entry REVERT.
+A subsequent structural check reproduced five additional failures for empty
+attempt objects, attempts without a price and empty exhaustion event data.
+
+The report validates attempt collection shape, step order, rule, relevant
+numeric inputs and recorded fill price. It parses exhaustion data defensively.
+Incomplete records produce explicit entry evidence issues in the text report
+and the JSON entry_evidence_issues array. Valid entries and genuine missed
+walks are retained for the existing statistics and stop rules. Proven missed
+entries, adverse mean savings and late exits take precedence over inconclusive
+records. Historical ask records, pre-trace exhaustion events carrying a
+direction and genuine empty exhaustion attempt lists remain compatible.
+
+Commits `970f6b273e493ade8cb61f5044874b4a8c9fad43` and
+`87b13f5aa99f8d74242a6e00e16f5fdc2e027679` (the latter adds the independently
+reproduced structural cases). Final focused verification **150 passed** across
+the pricing report, recovery timing and accounting suites. Red and green logs
+are `/tmp/butterfly-phase2d-06f-red.log`,
+`/tmp/butterfly-phase2d-06f-green.log`,
+`/tmp/butterfly-phase2d-06f-structure-red.log` and
+`/tmp/butterfly-phase2d-06f-structure-green.log`.
+
+The three original findings are confirmed, with no disputed findings. Phase 2D
+has no SQL, schema, database query, strategy parameter, risk threshold, routing,
+or deployment changes. The Phase 2C disposable database result remains
+accepted. The quote check remains scoped to verifying the selected contracts
+at the submission boundary. Broader Finding 10 remains outside this round.
+
+### Final Phase 2D verification and recommendation
+
+The initial full offline run on 970f6b2 passed **2,743 tests**, with 81 skips
+and three warnings (324.87 s). After the additional five structural regressions
+and their correction, the final full offline run on 87b13f5 passed
+**2,748 tests, 81 skipped, 3 warnings** (322.47 s). This is 57 additional
+passing cases since b529b87. The 81 skips remain 44 CI database cases, 30 NDX
+PostgreSQL fixture cases, six private NDX snapshot cases and one Grafana database
+case. The prior 46-pass disposable CI database result covers those 44 CI-only
+skips. The other 37 remain outside offline verification. The warnings are the
+existing websockets legacy and multiprocessing fork deprecations. The full
+logs are `/tmp/butterfly-phase2d-full.log` and
+`/tmp/butterfly-phase2d-full-final.log`.
+
+Repository-wide Ruff and Git diff integrity checks passed. Graphify was updated
+from the final code in `/tmp/butterfly-phase2d-final-graph`, using the existing
+offline tool cache. The optional SQL parser remains unavailable. Generated graph
+files are kept in the separate clone to preserve the review's narrow diff.
+
+The remaining verification risk is real broker and runtime behavior outside
+the offline synthetic cases. Historical records with incomplete or
+contradictory execution evidence require owner review. Finding 10 remains open
+for its separately scoped contract-selection work. No new database verification
+was needed for this round under the owner's accepted Phase 2C evidence.
+The original Phase 1 checkout and its unrelated changes were preserved.
+
+**Recommendation:** ready for independent Phase 2D review, with merge recommended
+if that review confirms the three corrections. Live activation is a separate
+owner decision. No push, merge, deployment or live-system interaction was performed.
