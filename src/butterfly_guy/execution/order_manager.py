@@ -607,6 +607,13 @@ class OrderManager:
                 if candidate.lower_quote is not None
                 else get_0dte_expiration()
             )
+            if self.settings.live_test_date is not None and (
+                expiration != get_0dte_expiration()
+                or not all((
+                    candidate.lower_symbol, candidate.center_symbol, candidate.upper_symbol,
+                ))
+            ):
+                return None, None
             chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
 
             target_symbols = {

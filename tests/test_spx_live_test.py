@@ -330,7 +330,10 @@ async def test_pilot_requires_recent_quote_timestamps(age, allowed):
         return data
 
     schwab.get_option_chain.side_effect = chain
-    with patch("butterfly_guy.execution.order_manager.now_utc", return_value=now):
+    with patch("butterfly_guy.execution.order_manager.now_utc", return_value=now), \
+         patch(
+             "butterfly_guy.execution.order_manager.get_0dte_expiration", return_value=now.date()
+         ):
         spread = await om._fetch_live_spread(candidate)
     assert (spread is not None) == allowed
 

@@ -151,16 +151,16 @@ def find_chain_contracts_by_symbol(
             expected = target_symbols.get(strike)
             if not expected:
                 continue
-            hits = [
-                opt
-                for opt in options
-                if opt.get("symbol") == expected
-                and not _is_am_settled(opt)
-                and _occ_matches(opt, expiration, direction)
-            ]
-            if len(hits) == 1 and strike not in matched and strike not in ambiguous:
+            hits = [opt for opt in options if opt.get("symbol") == expected]
+            if not hits:
+                continue
+            if (
+                len(hits) == 1 and strike not in matched and strike not in ambiguous
+                and not _is_am_settled(hits[0])
+                and _occ_matches(hits[0], expiration, direction)
+            ):
                 matched[strike] = hits[0]
-            elif len(hits) > 1 or (len(hits) == 1 and strike in matched):
+            else:
                 ambiguous.add(strike)
                 matched.pop(strike, None)
                 log.warning(

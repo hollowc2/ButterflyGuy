@@ -581,3 +581,31 @@ async def test_quote_aging_during_intent_insert_cannot_reach_broker(monkeypatch,
             await om.execute_single_attempt(candidate, 2.0, entry_can_submit=lambda: True)
         om.intent_queries.cancel_unsent_entry.assert_awaited_once_with(55)
     om.schwab.place_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["empty_order_symbol", "duplicate_settlement", "different_day"])
+async def test_pilot_requires_actual_order_symbols_and_unambiguous_today(monkeypatch, problem):
+    candidate = _held_spx_candidate()
+    center = _opt(candidate.center_symbol, bid=4.0, ask=4.2, mark=4.1)
+    strikes = {
+        "7150": [_opt(candidate.lower_symbol, bid=10.0, ask=10.2, mark=10.1)],
+        "7180": [center], "7210": [_opt(candidate.upper_symbol)],
+    }
+    candidate.lower_quote = OptionQuote(
+        symbol=candidate.lower_symbol, strike=7150, option_type="CALL",
+        expiration=THIRD_FRIDAY, underlying="SPX", bid=10, ask=10.2, mark=10.1,
+    )
+    today = THIRD_FRIDAY
+    if problem == "empty_order_symbol":
+        candidate.lower_symbol = ""
+    elif problem == "duplicate_settlement":
+        strikes["7180"].append(dict(center, settlementType="A"))
+    else:
+        today -= dt.timedelta(days=1)
+    monkeypatch.setattr("butterfly_guy.execution.order_manager.get_0dte_expiration", lambda: today)
+    chain = _spx_chain(strikes)
+    assert await _live_order_manager(chain)._fetch_live_spread(candidate) is None
+    service = _live_position_service()
+    service.config.execution.live_test_date = today
+    assert len(service._extract_quotes(chain, today, candidate)) < 3

@@ -2102,6 +2102,10 @@ class PositionService:
         candidate: ButterflyCandidate,
     ) -> dict[float, OptionQuote]:
         """Extract the three butterfly leg quotes from the chain for position valuation."""
+        if self.config.execution.live_test_date is not None and not all((
+            candidate.lower_symbol, candidate.center_symbol, candidate.upper_symbol,
+        )):
+            return {}
         target_symbols = {
             candidate.lower_strike: candidate.lower_symbol
             or (candidate.lower_quote.symbol if candidate.lower_quote is not None else ""),
