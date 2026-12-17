@@ -586,6 +586,7 @@ def _telemetry_service(db_error: Exception | None) -> PositionService:
     """Service whose non-critical DB telemetry all fails with *db_error*."""
     service = PositionService.__new__(PositionService)
     service.config = MagicMock()
+    service.config.execution.exit_pricing = "bid_ladder"
     service.config.strategy.underlying = "SPX"
     service.market_data = AsyncMock()
     service.market_data.get_option_chain.return_value = {}
