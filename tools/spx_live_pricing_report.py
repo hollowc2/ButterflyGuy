@@ -40,14 +40,6 @@ def _record(value) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def _object(value) -> dict:
-    return _record(value) or {}
-
-
-def _meta(row) -> dict:
-    return _object(row["metadata"])
-
-
 def _timestamp(value) -> dt.datetime | None:
     try:
         parsed = value if isinstance(value, dt.datetime) else dt.datetime.fromisoformat(value)
@@ -67,9 +59,24 @@ def _number(value) -> float | None:
 
 
 def _walk_attempt0(attempts) -> dict | None:
-    if attempts and attempts[0].get("entry_pricing") == "mid_walk":
-        return attempts[0]
-    return None
+    if not isinstance(attempts, list) or any(not isinstance(a, dict) for a in attempts):
+        raise ValueError("malformed entry attempts")
+    rules = [a.get("entry_pricing") for a in attempts]
+    if any(rule not in (None, "ask", "mid_walk") for rule in rules):
+        raise ValueError("invalid entry pricing rule")
+    if "mid_walk" not in rules:
+        return None
+    if any(rule != "mid_walk" for rule in rules):
+        raise ValueError("inconsistent entry pricing rules")
+    for index, attempt in enumerate(attempts):
+        ask = _number(attempt.get("ask"))
+        cap = _number(attempt.get("max_entry_price"))
+        if (
+            type(attempt.get("step")) is not int or attempt["step"] != index
+            or ask is None or ask < 0 or cap is None or cap <= 0
+        ):
+            raise ValueError("incomplete or invalid entry attempt")
+    return attempts[0]
 
 
 def _live_cap(attempt0: dict) -> float:
@@ -84,26 +91,44 @@ def ask_rule_limit(attempt0: dict) -> float:
 
 def entry_row(trade) -> dict | None:
     """A walk entry: what it paid against the ask the original rule would have bid."""
-    attempts = _meta(trade).get("entry_attempts") or []
-    a0 = _walk_attempt0(attempts)
-    if a0 is None:
-        return None
-    fill = float(trade["entry_price"])
-    first = ask_rule_limit(a0)
+    identity = {"trade_id": trade["id"], "date": str(trade["trade_date"])}
+    try:
+        meta = _record(trade["metadata"])
+        if meta is None and trade["metadata"] is not None:
+            raise ValueError("malformed entry metadata")
+        attempts = (meta or {}).get("entry_attempts", [])
+        a0 = _walk_attempt0(attempts)
+        if a0 is None:
+            return None
+        fill = _number(trade["entry_price"])
+        if fill is None or fill < 0:
+            raise ValueError("invalid entry fill price")
+        first = ask_rule_limit(a0)
+        saving = _number((first - fill) * 100)
+        if saving is None:
+            raise ValueError("invalid entry saving")
+    except ValueError as exc:
+        return {**identity, "evidence_issues": [str(exc)]}
     return {
-        "trade_id": trade["id"], "date": str(trade["trade_date"]),
+        **identity,
         "mark": a0.get("mark"), "ask": a0.get("ask"), "ask_rule_limit": first,
         "fill": fill, "filled_step": len(attempts) - 1,
-        "saving_usd": round((first - fill) * 100, 2),
+        "saving_usd": round(saving, 2),
     }
 
 
-def missed_entry(event_data: dict) -> dict | None:
+def missed_entry(event_data) -> dict | None:
     """Apply the stop rule's proxy for a miss using the recorded step-0 ask and cap."""
-    attempts = event_data.get("entry_attempts") or []
-    a0 = _walk_attempt0(attempts)
-    if a0 is None or float(a0["ask"]) > _live_cap(a0):
-        return None
+    try:
+        data = _record(event_data)
+        if data is None:
+            raise ValueError("malformed entry_exhausted data")
+        attempts = data.get("entry_attempts", [])
+        a0 = _walk_attempt0(attempts)
+        if a0 is None or float(a0["ask"]) > _live_cap(a0):
+            return None
+    except ValueError as exc:
+        return {"evidence_issues": [str(exc)]}
     return {
         "ask": a0["ask"], "cap": _live_cap(a0),
         "mark": a0.get("mark"), "steps": len(attempts),
@@ -376,13 +401,17 @@ def exit_spread_summary(exits: list[dict]) -> dict:
 
 
 def verdicts(entries: list[dict], missed: list[dict], exits: list[dict]) -> dict:
+    incomplete = any(row.get("evidence_issues") for row in (*entries, *missed))
+    entries = [row for row in entries if not row.get("evidence_issues")]
     entry = "CONTINUE"
-    if missed:
+    if any(not row.get("evidence_issues") for row in missed):
         entry = "REVERT: a walk missed with its initial ask within the recorded cap"
     elif len(entries) >= ENTRY_MEAN_AFTER and statistics.fmean(
         e["saving_usd"] for e in entries
     ) < 0:
         entry = f"REVERT: mean saving below $0 after {len(entries)} walk entries"
+    elif incomplete:
+        entry = "REVIEW: incomplete or inconclusive entry execution evidence"
     elif len(entries) >= REVIEW_AFTER:
         entry = f"REVIEW: {len(entries)} walk entries, owner re-decides the default"
     completed = sum(x.get("completed_ladder", True) for x in exits)
@@ -449,10 +478,16 @@ async def main() -> None:
     )
     missed = []
     for ev in events:
-        data = ev["data"] if isinstance(ev["data"], dict) else json.loads(ev["data"])
-        row = missed_entry(data)
+        row = missed_entry(ev["data"])
         if row:
             missed.append({"ts": ev["ts"].isoformat(), **row})
+    v = verdicts(entries, missed, exits)
+    entry_issues = [row for row in (*entries, *missed) if row.get("evidence_issues")]
+    entries = [row for row in entries if not row.get("evidence_issues")]
+    missed = [row for row in missed if not row.get("evidence_issues")]
+    for row in entry_issues:
+        print(f"entry evidence {row.get('trade_id', row.get('ts'))}: "
+              + ", ".join(row["evidence_issues"]))
     for e in entries:
         print(f"entry {e['trade_id']} {e['date']}: mark {e['mark']} ask {e['ask']} -> paid "
               f"{e['fill']:.2f} at step {e['filled_step']}, saved ${e['saving_usd']:.2f} "
@@ -474,7 +509,6 @@ async def main() -> None:
               + ("  LATE" if x["late"] else "") + (f"  [{details}]" if details else ""))
     if no_applicable_exit_dates:
         print(f"No applicable exit signals on {', '.join(no_applicable_exit_dates)}")
-    v = verdicts(entries, missed, exits)
     n = len(entries)
     mean = round(statistics.fmean(e["saving_usd"] for e in entries), 2) if entries else None
     print(f"entries: {n} walk, mean saving {mean} USD -> {v['entry']}")
@@ -483,7 +517,7 @@ async def main() -> None:
     spreads = exit_spread_summary(exits)
     print(f"completed exits by urgency and spread (wide > {WIDE_SPREAD:.2f}): {spreads}")
     print(json.dumps({"entries": entries, "missed": missed, "exits": exits,
-                      "exit_spread_summary": spreads,
+                      "entry_evidence_issues": entry_issues, "exit_spread_summary": spreads,
                       "no_applicable_exit_dates": no_applicable_exit_dates,
                       "mean_entry_saving_usd": mean, "verdicts": v}, default=str))
 

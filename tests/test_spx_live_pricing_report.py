@@ -451,3 +451,110 @@ def test_consistent_closing_evidence_and_historical_absence_remain_compatible(ev
     assert row["completed_ladder"]
     assert row["evidence_issues"] == []
     assert REPORT["verdicts"]([], [], [row])["exit"] == "CONTINUE"
+
+
+async def _run_report(monkeypatch, capsys, trades, events):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    conn = MagicMock(close=AsyncMock())
+    conn.fetch = AsyncMock(side_effect=[trades, events, [], []])
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock()
+    globals_ = REPORT["main"].__globals__
+    monkeypatch.setitem(globals_, "connect_read_only", AsyncMock(return_value=conn))
+    monkeypatch.setitem(globals_, "load_config", lambda _path: SimpleNamespace(database=object()))
+
+    await REPORT["main"]()
+
+    conn.transaction.assert_called_once_with(isolation="repeatable_read", readonly=True)
+    conn.close.assert_awaited_once()
+    return json.loads(capsys.readouterr().out.splitlines()[-1])
+
+
+@pytest.mark.parametrize("attempts", [
+    [None],
+    [_attempt(0), None],
+    {"step": 0},
+    None,
+    [_attempt(0, cap=None)],
+    [_attempt(0, ask="invalid")],
+    [_attempt(0, ask=float("nan"))],
+    [_attempt(0, rule=["mid_walk"])],
+    [_attempt(1)],
+    [_attempt(0), _attempt(1, rule="ask")],
+])
+@pytest.mark.parametrize("source", ["trade", "exhausted"])
+async def test_malformed_entry_attempts_cannot_mask_late_exit(
+    monkeypatch, capsys, attempts, source,
+):
+    late = _exit_trade(90)
+    trades, events = [late], []
+    if source == "trade":
+        trades.insert(0, _trade(metadata={"entry_attempts": attempts}))
+    else:
+        events.append({"ts": late["exit_time"], "data": {"entry_attempts": attempts}})
+
+    result = await _run_report(monkeypatch, capsys, trades, events)
+
+    assert result["verdicts"]["entry"].startswith("REVIEW")
+    assert result["verdicts"]["exit"].startswith("REVERT")
+    assert result["entry_evidence_issues"]
+    assert result["entries"] == result["missed"] == []
+
+
+@pytest.mark.parametrize("data", ["invalid json", "null", "[]", 42])
+async def test_malformed_entry_exhausted_data_cannot_mask_late_exit(monkeypatch, capsys, data):
+    late = _exit_trade(90)
+    result = await _run_report(
+        monkeypatch, capsys, [late], [{"ts": late["exit_time"], "data": data}],
+    )
+    assert result["verdicts"]["entry"].startswith("REVIEW")
+    assert result["verdicts"]["exit"].startswith("REVERT")
+    assert result["entry_evidence_issues"]
+
+
+@pytest.mark.parametrize("adverse", ["miss", "mean"])
+async def test_malformed_entry_records_cannot_mask_valid_entry_revert(monkeypatch, capsys, adverse):
+    late = _exit_trade(90)
+    trades = [_trade(metadata={"entry_attempts": [None]}), late]
+    events = [{"ts": late["exit_time"], "data": "invalid json"}]
+    if adverse == "miss":
+        events.append({"ts": late["exit_time"], "data": {"entry_attempts": [_attempt(0)]}})
+    else:
+        trades.extend(
+            _trade(id=200000 + i, entry_price=3.95, metadata={"entry_attempts": [_attempt(0)]})
+            for i in range(5)
+        )
+
+    result = await _run_report(monkeypatch, capsys, trades, events)
+
+    assert result["verdicts"]["entry"].startswith("REVERT")
+    assert result["verdicts"]["exit"].startswith("REVERT")
+    assert len(result["entry_evidence_issues"]) == 2
+    assert len(result["missed"]) == (1 if adverse == "miss" else 0)
+    assert len(result["entries"]) == (5 if adverse == "mean" else 0)
+
+
+@pytest.mark.parametrize("fill", [None, "invalid", float("inf"), True])
+def test_invalid_walk_entry_fill_requires_review(fill):
+    row = REPORT["entry_row"](_trade(entry_price=fill, metadata={"entry_attempts": [_attempt(0)]}))
+    assert row["evidence_issues"]
+    assert REPORT["verdicts"]([row], [], [])["entry"].startswith("REVIEW")
+
+
+async def test_historical_entry_data_remains_compatible(monkeypatch, capsys):
+    timely = _exit_trade(4)
+    trades = [
+        _trade(metadata=None, exit_reason="manual_close"),
+        _trade(metadata={"entry_attempts": [_attempt(0, rule="ask")]}, exit_reason="manual_close"),
+        timely,
+    ]
+    events = [
+        {"ts": timely["exit_time"], "data": '{"direction": "PUT"}'},
+        {"ts": timely["exit_time"], "data": {"entry_attempts": []}},
+        {"ts": timely["exit_time"], "data": {"entry_attempts": [_attempt(0, rule="ask")]}},
+    ]
+    result = await _run_report(monkeypatch, capsys, trades, events)
+    assert result["verdicts"]["entry"] == result["verdicts"]["exit"] == "CONTINUE"
+    assert result["entry_evidence_issues"] == []
