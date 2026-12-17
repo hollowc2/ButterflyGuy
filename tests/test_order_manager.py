@@ -270,9 +270,24 @@ def make_chain_data_with_spread(
     return {
         map_key: {
             exp_key: {
-                str(lower): [{"bid": lower_bid, "mark": lower_mark, "ask": lower_ask}],
-                str(center): [{"bid": center_bid, "mark": center_mark, "ask": center_ask}],
-                str(upper): [{"bid": upper_bid, "mark": upper_mark, "ask": upper_ask}],
+                str(lower): [
+                    {
+                        "symbol": f"SPXW_{float(lower)}",
+                        "bid": lower_bid, "mark": lower_mark, "ask": lower_ask,
+                    }
+                ],
+                str(center): [
+                    {
+                        "symbol": f"SPXW_{float(center)}",
+                        "bid": center_bid, "mark": center_mark, "ask": center_ask,
+                    }
+                ],
+                str(upper): [
+                    {
+                        "symbol": f"SPXW_{float(upper)}",
+                        "bid": upper_bid, "mark": upper_mark, "ask": upper_ask,
+                    }
+                ],
             }
         }
     }
@@ -1249,9 +1264,24 @@ def make_chain_data_with_oi(
     return {
         map_key: {
             exp_key: {
-                str(lower): [{"bid": 1.0, "mark": 1.1, "ask": 1.2, "openInterest": lower_oi}],
-                str(center): [{"bid": 1.4, "mark": 1.5, "ask": 1.6, "openInterest": center_oi}],
-                str(upper): [{"bid": 2.3, "mark": 2.4, "ask": 2.5, "openInterest": upper_oi}],
+                str(lower): [
+                    {
+                        "symbol": f"SPXW_{float(lower)}",
+                        "bid": 1.0, "mark": 1.1, "ask": 1.2, "openInterest": lower_oi,
+                    }
+                ],
+                str(center): [
+                    {
+                        "symbol": f"SPXW_{float(center)}",
+                        "bid": 1.4, "mark": 1.5, "ask": 1.6, "openInterest": center_oi,
+                    }
+                ],
+                str(upper): [
+                    {
+                        "symbol": f"SPXW_{float(upper)}",
+                        "bid": 2.3, "mark": 2.4, "ask": 2.5, "openInterest": upper_oi,
+                    }
+                ],
             }
         }
     }

@@ -94,7 +94,7 @@ DB_SELECTION_PARITY_MAX_LAG_SECONDS = 60
 
 def _reprice_locked_fly(
     locked: ButterflyCandidate, quotes: list[OptionQuote], spot: float, *,
-    match_symbols: bool = False,
+    match_symbols: bool | None = None,
 ) -> ButterflyCandidate | None:
     """The locked entry fly priced from fresh quotes, or None if a leg is missing or crossed.
 
@@ -106,11 +106,12 @@ def _reprice_locked_fly(
         locked.center_strike: locked.center_symbol,
         locked.upper_strike: locked.upper_symbol,
     }
+    enforce_symbols = match_symbols if match_symbols is not None else any(expected.values())
     by_strike = {
         q.strike: q for q in quotes
         if q.option_type == locked.direction
         and q.strike in expected
-        and (not match_symbols or q.symbol == expected[q.strike])
+        and (not enforce_symbols or (expected[q.strike] and q.symbol == expected[q.strike]))
     }
     try:
         lower_q = by_strike[locked.lower_strike]
@@ -118,11 +119,9 @@ def _reprice_locked_fly(
         upper_q = by_strike[locked.upper_strike]
     except KeyError:
         return None
-    if match_symbols and not all(
+    if not all(
         valid_quote_prices(q.bid, q.ask, q.mark) for q in (lower_q, center_q, upper_q)
     ):
-        return None
-    if any(q.bid < 0 or q.bid > q.ask for q in (lower_q, center_q, upper_q)):
         return None
     cost = fly_mark_value(lower_q, center_q, upper_q)
     if cost <= 0:
@@ -1320,8 +1319,7 @@ class TradeService:
     ) -> list[OptionQuote]:
         """Parse Schwab chain response into OptionQuote objects."""
         underlying = self.config.strategy.underlying
-        live_walk = (not self.config.execution.paper_trading
-                     and self.config.execution.entry_pricing == "mid_walk")
+        require_valid_quotes = not self.config.execution.paper_trading
         return [
             OptionQuote(
                 symbol=opt.get("symbol", ""),
@@ -1342,5 +1340,7 @@ class TradeService:
                 vega=opt.get("vega", 0),
             )
             for strike, option_type, opt in iter_chain_options(chain_data, expiration)
-            if not live_walk or valid_quote_prices(opt.get("bid"), opt.get("ask"), opt.get("mark"))
+            if not require_valid_quotes or valid_quote_prices(
+                opt.get("bid"), opt.get("ask"), opt.get("mark")
+            )
         ]

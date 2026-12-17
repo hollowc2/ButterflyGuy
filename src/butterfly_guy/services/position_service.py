@@ -34,7 +34,11 @@ from butterfly_guy.core.time_utils import (
     now_utc,
     session_date,
 )
-from butterfly_guy.data.chain_utils import iter_chain_options
+from butterfly_guy.data.chain_utils import (
+    find_chain_contracts_by_symbol,
+    iter_chain_options,
+    valid_quote_prices,
+)
 from butterfly_guy.data.providers import (
     CollectorMarketDataProvider,
     DirectSchwabMarketDataProvider,
@@ -2091,27 +2095,57 @@ class PositionService:
         candidate: ButterflyCandidate,
     ) -> dict[float, OptionQuote]:
         """Extract the three butterfly leg quotes from the chain for position valuation."""
-        target_strikes = {candidate.lower_strike, candidate.center_strike, candidate.upper_strike}
+        target_symbols = {
+            candidate.lower_strike: candidate.lower_symbol
+            or (candidate.lower_quote.symbol if candidate.lower_quote is not None else ""),
+            candidate.center_strike: candidate.center_symbol
+            or (candidate.center_quote.symbol if candidate.center_quote is not None else ""),
+            candidate.upper_strike: candidate.upper_symbol
+            or (candidate.upper_quote.symbol if candidate.upper_quote is not None else ""),
+        }
+        require_symbols = (not self.config.execution.paper_trading) or any(target_symbols.values())
+        if require_symbols:
+            raw_contracts = find_chain_contracts_by_symbol(
+                chain_data, expiration, candidate.direction, target_symbols,
+            )
+        else:
+            raw_contracts = {
+                strike: opt
+                for strike, _, opt in iter_chain_options(
+                    chain_data, expiration, direction=candidate.direction
+                )
+                if strike in target_symbols
+            }
         underlying = self.config.strategy.underlying
-        return {
-            strike: OptionQuote(
+        quotes: dict[float, OptionQuote] = {}
+        for strike, opt in raw_contracts.items():
+            bid = opt.get("bid")
+            ask = opt.get("ask")
+            mark = opt.get("mark")
+            if not valid_quote_prices(bid, ask, mark):
+                log.warning(
+                    "position_quote_invalid",
+                    strike=strike,
+                    symbol=opt.get("symbol"),
+                    bid=bid,
+                    ask=ask,
+                    mark=mark,
+                )
+                continue
+            quotes[strike] = OptionQuote(
                 symbol=opt.get("symbol", ""),
                 underlying=underlying,
                 expiration=expiration,
                 strike=strike,
                 option_type=candidate.direction,
-                bid=opt.get("bid", 0),
-                ask=opt.get("ask", 0),
-                mark=opt.get("mark", 0),
+                bid=float(bid),
+                ask=float(ask),
+                mark=float(mark),
                 # Schwab returns null/-999 for index options (SPX, NDX);
                 # treat as 0 here and let compute_tent_boundaries impute via BS inverse
                 iv=float(opt.get("volatility") or 0.0),
             )
-            for strike, _, opt in iter_chain_options(
-                chain_data, expiration, direction=candidate.direction
-            )
-            if strike in target_strikes
-        }
+        return quotes
 
 
 def _chain_spot_price(chain_data: dict) -> float | None:

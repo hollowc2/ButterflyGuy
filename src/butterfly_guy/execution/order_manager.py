@@ -23,7 +23,11 @@ from butterfly_guy.core.metrics import (
     orders_placed,
 )
 from butterfly_guy.core.time_utils import get_0dte_expiration, now_utc, session_date
-from butterfly_guy.data.chain_utils import iter_chain_options, valid_quote_prices
+from butterfly_guy.data.chain_utils import (
+    find_chain_contracts_by_symbol,
+    iter_chain_options,
+    valid_quote_prices,
+)
 from butterfly_guy.data.providers import OptionChainProvider
 from butterfly_guy.data.schemas import ButterflyCandidate
 from butterfly_guy.data.schwab_client import (
@@ -582,7 +586,7 @@ class OrderManager:
         }
 
     async def _fetch_live_spread(
-        self, candidate: ButterflyCandidate, *, match_symbols: bool = False,
+        self, candidate: ButterflyCandidate, *, match_symbols: bool | None = None,
     ) -> LiveSpread | None:
         """Fetch current butterfly bid/mark/ask from live chain, or None on failure."""
         self._spread_observation = None
@@ -592,7 +596,7 @@ class OrderManager:
         return spread
 
     async def _load_spread_observation(
-        self, candidate: ButterflyCandidate, *, match_symbols: bool = False,
+        self, candidate: ButterflyCandidate, *, match_symbols: bool | None = None,
     ) -> tuple[LiveSpread | None, dict[str, Any] | None]:
         requested_at = now_utc()
         try:
@@ -605,60 +609,70 @@ class OrderManager:
             chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
 
             target_symbols = {
-                candidate.lower_strike: candidate.lower_symbol,
-                candidate.center_strike: candidate.center_symbol,
-                candidate.upper_strike: candidate.upper_symbol,
+                candidate.lower_strike: candidate.lower_symbol
+                or (candidate.lower_quote.symbol if candidate.lower_quote is not None else ""),
+                candidate.center_strike: candidate.center_symbol
+                or (candidate.center_quote.symbol if candidate.center_quote is not None else ""),
+                candidate.upper_strike: candidate.upper_symbol
+                or (candidate.upper_quote.symbol if candidate.upper_quote is not None else ""),
             }
+            enforce_symbols = (
+                match_symbols
+                if match_symbols is not None
+                else (not self.settings.paper_trading or any(target_symbols.values()))
+            )
             bids: dict[float, float] = {}
             marks: dict[float, float] = {}
             asks: dict[float, float] = {}
             ois: dict[float, int] = {}
             legs: list[dict[str, Any]] = []
 
-            for strike, _, opt in iter_chain_options(
-                chain_data, expiration, direction=candidate.direction
-            ):
-                if strike in target_symbols and (
-                    not match_symbols or (
-                        target_symbols[strike] and opt.get("symbol") == target_symbols[strike]
+            if enforce_symbols:
+                matched_contracts = list(
+                    find_chain_contracts_by_symbol(
+                        chain_data, expiration, candidate.direction, target_symbols,
+                    ).items()
+                )
+            else:
+                matched_contracts = [
+                    (strike, opt)
+                    for strike, _, opt in iter_chain_options(
+                        chain_data, expiration, direction=candidate.direction
                     )
+                    if strike in target_symbols
+                ]
+
+            for strike, opt in matched_contracts:
+                if not valid_quote_prices(
+                    opt.get("bid"), opt.get("ask"), opt.get("mark")
                 ):
-                    if match_symbols and not valid_quote_prices(
-                        opt.get("bid"), opt.get("ask"), opt.get("mark")
-                    ):
-                        log.warning("live_spread_invalid_selected_quote", strike=strike)
+                    log.warning("live_spread_invalid_selected_quote", strike=strike)
+                    return None, None
+                bid = float(opt["bid"])
+                mark = float(opt["mark"])
+                ask = float(opt["ask"])
+                bids[strike] = bid
+                marks[strike] = mark
+                asks[strike] = ask
+                ois[strike] = opt.get("openInterest", 0)
+                quote_time = opt.get("quoteTimeInLong")
+                if self.settings.live_test_date is not None:
+                    if not isinstance(quote_time, (int, float)) or isinstance(quote_time, bool):
                         return None, None
-                    bid = opt.get("bid", 0)
-                    mark = opt.get("mark", 0)
-                    ask = opt.get("ask", 0)
+                    age = now_utc().timestamp() - quote_time / 1000
                     if (
-                        not all(math.isfinite(v) for v in (bid, mark, ask))
-                        or min(bid, mark, ask) < 0 or bid > ask
+                        not math.isfinite(age)
+                        or not 0 <= age <= self.settings.live_test_quote_max_age_seconds
                     ):
-                        log.warning("live_spread_invalid_quote", strike=strike)
                         return None, None
-                    bids[strike] = bid
-                    marks[strike] = mark
-                    asks[strike] = ask
-                    ois[strike] = opt.get("openInterest", 0)
-                    quote_time = opt.get("quoteTimeInLong")
-                    if self.settings.live_test_date is not None:
-                        if not isinstance(quote_time, (int, float)) or isinstance(quote_time, bool):
-                            return None, None
-                        age = now_utc().timestamp() - quote_time / 1000
-                        if (
-                            not math.isfinite(age)
-                            or not 0 <= age <= self.settings.live_test_quote_max_age_seconds
-                        ):
-                            return None, None
-                    legs.append({
-                        "strike": strike, "symbol": opt.get("symbol"),
-                        "bid": bid, "ask": ask, "mark": mark,
-                        "bid_size": opt.get("bidSize"),
-                        "ask_size": opt.get("askSize"),
-                        "midpoint": (bid + ask) / 2,
-                        "quote_time_ms": quote_time,
-                    })
+                legs.append({
+                    "strike": strike, "symbol": opt.get("symbol"),
+                    "bid": bid, "ask": ask, "mark": mark,
+                    "bid_size": opt.get("bidSize"),
+                    "ask_size": opt.get("askSize"),
+                    "midpoint": (bid + ask) / 2,
+                    "quote_time_ms": quote_time,
+                })
 
             if len(marks) < 3:
                 log.warning("live_spread_incomplete", found=len(marks), expected=3)

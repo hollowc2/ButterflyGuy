@@ -21,10 +21,14 @@ def _symbols(chain: dict[str, Any]) -> list[str]:
     return [opt["symbol"] for _, _, opt in iter_chain_options(chain, EXPIRATION)]
 
 
-def test_single_contract_is_yielded_unchanged() -> None:
-    assert _symbols(_chain([{"symbol": "SPX   260918C06600000"}])) == [
-        "SPX   260918C06600000"
+def test_single_pm_contract_is_yielded_unchanged() -> None:
+    assert _symbols(_chain([{"symbol": "SPXW  260918C06600000"}])) == [
+        "SPXW  260918C06600000"
     ]
+
+
+def test_single_am_contract_is_rejected() -> None:
+    assert _symbols(_chain([{"symbol": "SPX   260918C06600000"}])) == []
 
 
 def test_spx_and_spxw_at_one_strike_yields_spxw() -> None:
@@ -111,12 +115,12 @@ def test_custom_key_fields_group_rows() -> None:
     rows = [
         {**_row("SPX   260918C06600000"), "label": "entry"},
         {**_row("SPXW  260918C06600000"), "label": "entry"},
-        {**_row("SPX   260918C06600000"), "label": "exit"},
+        {**_row("SPXW  260918C06600000"), "label": "exit"},
     ]
     selected = select_pm_settled_rows(rows, ("label", "strike", "option_type"))
     assert [(row["label"], row["symbol"]) for row in selected] == [
         ("entry", "SPXW  260918C06600000"),
-        ("exit", "SPX   260918C06600000"),
+        ("exit", "SPXW  260918C06600000"),
     ]
 
 
