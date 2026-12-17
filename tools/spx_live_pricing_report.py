@@ -64,18 +64,20 @@ def _walk_attempt0(attempts) -> dict | None:
     rules = [a.get("entry_pricing") for a in attempts]
     if any(rule not in (None, "ask", "mid_walk") for rule in rules):
         raise ValueError("invalid entry pricing rule")
+    for index, attempt in enumerate(attempts):
+        ask = _number(attempt.get("ask"))
+        if type(attempt.get("step")) is not int or attempt["step"] != index or (
+            ask is None or ask < 0
+        ):
+            raise ValueError("incomplete or invalid entry attempt")
     if "mid_walk" not in rules:
         return None
     if any(rule != "mid_walk" for rule in rules):
         raise ValueError("inconsistent entry pricing rules")
-    for index, attempt in enumerate(attempts):
-        ask = _number(attempt.get("ask"))
+    for attempt in attempts:
         cap = _number(attempt.get("max_entry_price"))
-        if (
-            type(attempt.get("step")) is not int or attempt["step"] != index
-            or ask is None or ask < 0 or cap is None or cap <= 0
-        ):
-            raise ValueError("incomplete or invalid entry attempt")
+        if cap is None or cap <= 0:
+            raise ValueError("incomplete or invalid entry attempt cap")
     return attempts[0]
 
 
@@ -121,7 +123,9 @@ def missed_entry(event_data) -> dict | None:
     """Apply the stop rule's proxy for a miss using the recorded step-0 ask and cap."""
     try:
         data = _record(event_data)
-        if data is None:
+        if data is None or (
+            "entry_attempts" not in data and data.get("direction") not in ("CALL", "PUT")
+        ):
             raise ValueError("malformed entry_exhausted data")
         attempts = data.get("entry_attempts", [])
         a0 = _walk_attempt0(attempts)

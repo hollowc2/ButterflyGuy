@@ -475,6 +475,8 @@ async def _run_report(monkeypatch, capsys, trades, events):
 @pytest.mark.parametrize("attempts", [
     [None],
     [_attempt(0), None],
+    [{}],
+    [{"step": 0}],
     {"step": 0},
     None,
     [_attempt(0, cap=None)],
@@ -503,7 +505,7 @@ async def test_malformed_entry_attempts_cannot_mask_late_exit(
     assert result["entries"] == result["missed"] == []
 
 
-@pytest.mark.parametrize("data", ["invalid json", "null", "[]", 42])
+@pytest.mark.parametrize("data", ["invalid json", "null", "[]", 42, {}])
 async def test_malformed_entry_exhausted_data_cannot_mask_late_exit(monkeypatch, capsys, data):
     late = _exit_trade(90)
     result = await _run_report(
