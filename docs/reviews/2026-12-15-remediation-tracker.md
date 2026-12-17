@@ -1523,3 +1523,20 @@ decision from fabricating the initial timestamp. The report may still use an
 independent earlier exact decision or a proven lower bound on latency.
 The focused suite passed **177 cases** including timely independent evidence,
 unknown timing and earlier failure evidence proving a late exit. Ruff passed.
+
+### 06B — Cash settlement and opening execution evidence
+
+**Confirmed.** The report compared the retained entry execution timestamp with
+the settlement's effective resolution time before classifying the outcome. A
+production-shaped close-row merge containing NET_DEBIT evidence therefore erased
+the 90-second interval. Five of seven targeted cases failed on the baseline
+(two retained-opening cases and three settlement-time contradictions).
+
+The outcome is now classified before validating broker evidence. Cash settlement
+uses the calendar-aware session close, validates any recorded settlement time
+and recognized source, and requires a final-minute bar for provisional evidence.
+The retained entry execution and subsequent posting time do not replace the
+effective expiry time. A closing-order credit contradicting the cash-resolution
+classification requires review. The existing closing execution timestamp check
+remains for actual closing fills. The earlier cash regression now models a real
+session-close timestamp; all of its original verdict assertions remain.

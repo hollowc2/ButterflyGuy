@@ -155,6 +155,12 @@ def test_alternate_exit_resolutions_are_visible(reason, seconds, outcome, verdic
     trade = _exit_trade(seconds)
     trade["exit_reason"] = reason
     trade["metadata"].pop("exit_ladder_steps")
+    if reason == "cash_settled":
+        # Cash resolution is the session close, independent of posting time.
+        trade["exit_time"] = dt.datetime.combine(trade["trade_date"], dt.time(16), tzinfo=ET)
+        trade["metadata"]["pending_exit"]["signal_time"] = (
+            trade["exit_time"] - dt.timedelta(seconds=seconds)
+        ).isoformat()
     row = REPORT["exit_row"](trade)
     assert row["outcome"] == outcome
     assert row["signal_to_resolution_s"] == seconds
@@ -273,3 +279,67 @@ def test_explicit_non_pilot_rule_is_excluded_even_after_pilot_start(rule):
     trade = _exit_trade(90)
     trade["metadata"]["exit_ladder_steps"][0]["rule"] = rule
     assert REPORT["exit_row"](trade) is None
+
+
+def _cash_row(*, with_opening=True, provisional=False):
+    close = dt.datetime(2026, 12, 7, 16, tzinfo=ET)
+    opened = dt.datetime(2026, 12, 7, 10, 0, 18, tzinfo=ET)
+    signal = close - dt.timedelta(seconds=90)
+    # close_trade merges metadata, preserving the opening NET_DEBIT evidence.
+    meta = {"broker_fill_evidence": {
+        "status": "FILLED", "order_type": "NET_DEBIT", "requested_quantity": 1,
+        "filled_quantity": 1, "remaining_quantity": 0,
+        "executions": [{"instruction": instruction, "price": price, "quantity": quantity,
+                        "time": opened.isoformat()}
+                       for instruction, price, quantity in [
+                           ("BUY_TO_OPEN", 1, 1), ("SELL_TO_OPEN", 2, 2),
+                           ("BUY_TO_OPEN", 6.75, 1),
+                       ]],
+    }} if with_opening else {}
+    meta.update({
+        "pending_exit": {"signal_time": signal.isoformat(), "pricing_rule": "mid_walk"},
+        "exit_ladder_steps": [], "exit_signal_reason": "cash_settled",
+        "settlement_source": ("provisional_final_1m_close" if provisional
+                              else "schwab_expiration_transactions"),
+        "settlement_spot_time": close.isoformat(),
+        "settlement_processing_time": (close + dt.timedelta(hours=10)).isoformat(),
+        "settlement_provisional": provisional,
+        "broker_cash_settlement_evidence": (
+            {"status": "PROVISIONAL", "spot_source": "schwab_final_1m_close",
+             "spot_time": (close - dt.timedelta(minutes=1)).isoformat()}
+            if provisional else {"status": "SETTLED", "transactions": [
+                {"type": "TRADE", "time": opened.isoformat(), "net_amount": -379.79,
+                 "items": [{"position_effect": "OPENING"}]},
+                {"type": "RECEIVE_AND_DELIVER",
+                 "time": (close + dt.timedelta(hours=10)).isoformat(),
+                 "net_amount": 0, "items": [{"position_effect": "CLOSING"}]},
+            ]}
+        ),
+    })
+    return _trade(exit_price=0.0, exit_time=close, exit_reason="cash_settled", metadata=meta)
+
+
+@pytest.mark.parametrize("with_opening", [True, False])
+@pytest.mark.parametrize("provisional", [True, False])
+def test_settlement_latency_uses_expiration_not_opening_or_posting(with_opening, provisional):
+    row = REPORT["exit_row"](_cash_row(with_opening=with_opening, provisional=provisional))
+    assert row["signal_to_resolution_s"] == 90
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVERT")
+
+
+@pytest.mark.parametrize("wrong", ["ledger", "spot_time", "final_bar"])
+def test_inconsistent_settlement_timing_is_indeterminate(wrong):
+    trade = _cash_row(with_opening=False, provisional=True)
+    if wrong == "ledger":
+        trade["exit_time"] += dt.timedelta(minutes=1)
+    elif wrong == "spot_time":
+        trade["metadata"]["settlement_spot_time"] = (
+            trade["exit_time"] - dt.timedelta(minutes=3)
+        ).isoformat()
+    else:
+        trade["metadata"]["broker_cash_settlement_evidence"]["spot_time"] = (
+            trade["exit_time"] - dt.timedelta(minutes=3)
+        ).isoformat()
+    row = REPORT["exit_row"](trade)
+    assert row["signal_to_resolution_s"] is None
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")

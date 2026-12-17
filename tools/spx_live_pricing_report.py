@@ -16,6 +16,7 @@ from collections import defaultdict
 
 from butterfly_guy.core.config import ExecutionSettings, load_config
 from butterfly_guy.core.entry_pricing import capped_entry_limit
+from butterfly_guy.core.time_utils import EASTERN, market_close_time
 from butterfly_guy.scripts.spx_live_db import connect_read_only
 
 # Both sessions ran EXECUTION__EXIT_PRICING=mid_walk before exit steps recorded their rule.
@@ -88,6 +89,37 @@ def missed_entry(event_data: dict) -> dict | None:
     }
 
 
+def _cash_resolution(trade, meta, resolution, issues):
+    """Expiration time is the resolution; transaction posting can occur overnight."""
+    close = dt.datetime.combine(
+        trade["trade_date"], market_close_time(trade["trade_date"]), tzinfo=EASTERN,
+    )
+    if resolution != close or (
+        "settlement_spot_time" in meta and _timestamp(meta["settlement_spot_time"]) != close
+    ):
+        issues.append("cash settlement time disagrees with the session close")
+        return None
+    source = meta.get("settlement_source")
+    if source is not None and source not in (
+        "schwab_expiration_transactions", "provisional_final_1m_close",
+        "operator_spx_close_all_legs_otm",
+    ):
+        issues.append("unrecognized cash settlement source")
+        return None
+    evidence = meta.get("broker_cash_settlement_evidence")
+    if evidence is not None:
+        status = evidence.get("status") if isinstance(evidence, dict) else None
+        if status == "PROVISIONAL":
+            bar_time = _timestamp(evidence.get("spot_time"))
+            if bar_time is None or not close - dt.timedelta(minutes=1) <= bar_time <= close:
+                issues.append("provisional settlement lacks the final session bar")
+                return None
+        elif status != "SETTLED":
+            issues.append("invalid broker settlement evidence")
+            return None
+    return resolution
+
+
 def exit_row(trade, events=(), intents=()) -> dict | None:
     """Assess a pilot exit using the initial decision and its final broker outcome."""
     meta = _meta(trade)
@@ -148,13 +180,6 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
 
     fill_price = trade["exit_price"]
     resolution = _timestamp(trade["exit_time"])
-    fill_evidence = meta.get("broker_fill_evidence") or {}
-    executions = fill_evidence.get("executions") or []
-    if executions:
-        execution_times = [_timestamp(leg.get("time")) for leg in executions]
-        if None in execution_times or max(execution_times) != resolution:
-            issues.append("recorded fill time disagrees with broker executions")
-            resolution = None
     failed = any(event["event_type"] == "exit_order_failed" for event, _ in bot_events)
     if not reason and fill_price is None and resolution is None:
         outcome = "failed" if failed else "outstanding"
@@ -169,6 +194,20 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
         outcome = "recovered"
     else:
         outcome = "filled"
+    fill_evidence = meta.get("broker_fill_evidence") or {}
+    if outcome == "cash_settled":
+        resolution = _cash_resolution(trade, meta, resolution, issues)
+        # The entry's NET_DEBIT evidence remains in the merged settlement row.
+        if isinstance(fill_evidence, dict) and fill_evidence.get("order_type") == "NET_CREDIT":
+            issues.append("cash settlement contradicts closing-order evidence")
+            resolution = None
+    else:
+        executions = fill_evidence.get("executions") or []
+        if executions:
+            execution_times = [_timestamp(leg.get("time")) for leg in executions]
+            if None in execution_times or max(execution_times) != resolution:
+                issues.append("recorded fill time disagrees with broker executions")
+                resolution = None
     if outcome not in {"failed", "outstanding"} and (resolution is None or fill_price is None):
         issues.append("missing or invalid fill time or price")
     if any(i.get("status") not in {"CANCELED", "EXPIRED", "REJECTED", "FILLED"} for i in intents):
