@@ -382,3 +382,72 @@ def test_historical_ladder_without_intents_and_confirmed_fill_with_intents():
     intents = [{"status": "CANCELED"}, {"status": "FILLED"}]
     current = REPORT["exit_row"](trade, intents=intents)
     assert REPORT["verdicts"]([], [], [historical, current])["exit"] == "CONTINUE"
+
+
+def _closing_fill_trade(seconds=4):
+    from butterfly_guy.execution.order_manager import parse_broker_fill
+
+    trade = _exit_trade(seconds)
+    time = trade["exit_time"].isoformat()
+    legs = [("SELL_TO_CLOSE", 1, 1.05), ("BUY_TO_CLOSE", 2, 2), ("SELL_TO_CLOSE", 1, 5)]
+    fill = parse_broker_fill({
+        "status": "FILLED", "orderType": "NET_CREDIT",
+        "quantity": 1, "filledQuantity": 1, "remainingQuantity": 0,
+        "orderLegCollection": [
+            {"legId": i, "instruction": instruction, "quantity": quantity}
+            for i, (instruction, quantity, _) in enumerate(legs)
+        ],
+        "orderActivityCollection": [{"executionLegs": [
+            {"legId": i, "quantity": quantity, "price": price, "time": time}
+            for i, (_, quantity, price) in enumerate(legs)
+        ]}],
+    }, 1)
+    trade["exit_price"] = fill.net_fill_price
+    trade["metadata"]["broker_fill_evidence"] = fill.evidence
+    return trade
+
+
+@pytest.mark.parametrize("mutation", [
+    {"status": "CANCELED"},
+    {"status": "PARTIAL", "remaining_quantity": 0.5},
+    {"executions": []},
+    {"executions": None},
+    {"requested_quantity": 2},
+    {"filled_quantity": 0.5},
+    {"remaining_quantity": 0.5},
+    {"requested_quantity": 0, "filled_quantity": 0},
+    {"filled_quantity": True},
+    {"remaining_quantity": float("nan")},
+    {"requested_quantity": None},
+])
+def test_supplied_closing_execution_fields_must_be_consistent(mutation):
+    trade = _closing_fill_trade()
+    trade["metadata"]["broker_fill_evidence"].update(mutation)
+    row = REPORT["exit_row"](trade)
+
+    assert row["evidence_issues"]
+    assert not row["completed_ladder"]
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+    adverse = REPORT["exit_row"](_closing_fill_trade(90))
+    assert REPORT["verdicts"]([], [], [row, adverse])["exit"].startswith("REVERT")
+
+
+def test_closing_execution_quantities_must_match_reported_full_fill():
+    trade = _closing_fill_trade()
+    trade["metadata"]["broker_fill_evidence"]["executions"][1]["quantity"] = 1
+    row = REPORT["exit_row"](trade)
+    assert row["evidence_issues"]
+    assert REPORT["verdicts"]([], [], [row])["exit"].startswith("REVIEW")
+
+
+@pytest.mark.parametrize("evidence", ["present", "absent", "null"])
+def test_consistent_closing_evidence_and_historical_absence_remain_compatible(evidence):
+    trade = _closing_fill_trade()
+    if evidence == "absent":
+        trade["metadata"].pop("broker_fill_evidence")
+    elif evidence == "null":
+        trade["metadata"]["broker_fill_evidence"] = None
+    row = REPORT["exit_row"](trade)
+    assert row["completed_ladder"]
+    assert row["evidence_issues"] == []
+    assert REPORT["verdicts"]([], [], [row])["exit"] == "CONTINUE"

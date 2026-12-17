@@ -259,8 +259,9 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
             resolution = None
     else:
         executions = fill_evidence.get("executions")
-        if executions is not None and (
-            not isinstance(executions, list) or any(not isinstance(leg, dict) for leg in executions)
+        if fill_record is not None and (
+            not isinstance(executions, list) or not executions
+            or any(not isinstance(leg, dict) for leg in executions)
         ):
             issues.append("malformed broker execution evidence")
             resolution = None
@@ -269,6 +270,20 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
             if None in execution_times or max(execution_times) != resolution:
                 issues.append("recorded fill time disagrees with broker executions")
                 resolution = None
+            requested = _number(fill_evidence.get("requested_quantity"))
+            filled = _number(fill_evidence.get("filled_quantity"))
+            remaining = _number(fill_evidence.get("remaining_quantity"))
+            quantities = [_number(leg.get("quantity")) for leg in executions]
+            if (
+                requested is None or requested <= 0 or filled != requested or remaining != 0
+                or any(q is None or q <= 0 for q in quantities)
+                or sum(quantities) != 4 * requested
+            ):
+                issues.append("inconsistent broker execution quantities")
+                resolution = None
+        if fill_record is not None and fill_evidence.get("status") != "FILLED":
+            issues.append("broker execution status does not confirm a fill")
+            resolution = None
         if fill_evidence.get("order_type") == "NET_DEBIT":
             issues.append("recorded exit has opening-order evidence")
             resolution = None
@@ -288,7 +303,7 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
         outcome in {"filled", "recovered"}
         and bool(steps) and filled_steps == [len(steps) - 1]
         and not (malformed_ladder or invalid_step or inconsistent_intents)
-        and fill_price is not None
+        and fill_price is not None and resolution is not None
     )
     if not completed and outcome in {"filled", "recovered"}:
         issues.append("missing or inconsistent completed ladder evidence")
