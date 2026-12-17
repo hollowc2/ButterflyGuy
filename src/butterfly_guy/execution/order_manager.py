@@ -26,6 +26,7 @@ from butterfly_guy.core.time_utils import get_0dte_expiration, now_utc, session_
 from butterfly_guy.data.chain_utils import (
     find_chain_contracts_by_symbol,
     iter_chain_options,
+    valid_pilot_leg,
     valid_quote_prices,
 )
 from butterfly_guy.data.providers import OptionChainProvider
@@ -656,15 +657,11 @@ class OrderManager:
                 asks[strike] = ask
                 ois[strike] = opt.get("openInterest", 0)
                 quote_time = opt.get("quoteTimeInLong")
-                if self.settings.live_test_date is not None:
-                    if not isinstance(quote_time, (int, float)) or isinstance(quote_time, bool):
-                        return None, None
-                    age = now_utc().timestamp() - quote_time / 1000
-                    if (
-                        not math.isfinite(age)
-                        or not 0 <= age <= self.settings.live_test_quote_max_age_seconds
-                    ):
-                        return None, None
+                if self.settings.live_test_date is not None and not valid_pilot_leg(
+                    opt, self.underlying, expiration, candidate.direction, strike, now_utc(),
+                    self.settings.live_test_quote_max_age_seconds,
+                ):
+                    return None, None
                 legs.append({
                     "strike": strike, "symbol": opt.get("symbol"),
                     "bid": bid, "ask": ask, "mark": mark,

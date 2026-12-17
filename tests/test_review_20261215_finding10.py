@@ -497,3 +497,41 @@ def test_duplicate_held_symbol_at_same_strike_is_rejected() -> None:
     )
     quotes = service._extract_quotes(chain, THIRD_FRIDAY, candidate)
     assert 7180.0 not in quotes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"quoteTimeInLong": 1}, {"quoteTimeInLong": None}, {"quoteTimeInLong": 9e15},
+    {"symbol": "XSP   261218C07180000"}, {"symbol": "SPXW  261218C07185000"},
+    {"symbol": "SPXW  261218C0718000X"}, {"settlementType": "unknown"},
+    {"strikePrice": 7185}, {"putCall": "PUT"}, {"expirationDate": "2026-12-21"},
+])
+async def test_dated_spx_rejects_bad_leg_at_each_boundary(monkeypatch, change):
+    from butterfly_guy.services.trade_service import TradeService
+
+    monkeypatch.setattr(
+        "butterfly_guy.execution.order_manager.get_0dte_expiration", lambda: THIRD_FRIDAY
+    )
+    service = _live_position_service()
+    service.config.execution.live_test_date = THIRD_FRIDAY
+    candidate = _held_spx_candidate()
+    center = _opt(candidate.center_symbol, bid=4.0, ask=4.2, mark=4.1)
+    center.update(change)
+    candidate.center_symbol = center["symbol"]  # even when the stored symbol agrees
+    chain = _spx_chain({
+        "7150": [_opt(candidate.lower_symbol, bid=10.0, ask=10.2, mark=10.1)],
+        "7180": [center], "7210": [_opt(candidate.upper_symbol)],
+    })
+    entry = TradeService.__new__(TradeService)
+    entry.config = service.config
+    assert [q.strike for q in entry._parse_chain_to_quotes(chain, THIRD_FRIDAY)] == [7150, 7210]
+    assert set(service._extract_quotes(chain, THIRD_FRIDAY, candidate)) == {7150, 7210}
+    assert await _live_order_manager(chain)._fetch_live_spread(candidate) is None
+
+
+def test_dated_monitor_skips_stale_leg_even_if_symbol_matches():
+    service = _live_position_service()
+    service.config.execution.live_test_date = THIRD_FRIDAY
+    candidate = _held_spx_candidate()
+    chain = _spx_chain({"7180": [_opt(candidate.center_symbol, quote_time_ms=1)]})
+    assert not service._extract_quotes(chain, THIRD_FRIDAY, candidate)

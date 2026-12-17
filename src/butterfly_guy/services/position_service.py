@@ -37,6 +37,7 @@ from butterfly_guy.core.time_utils import (
 from butterfly_guy.data.chain_utils import (
     find_chain_contracts_by_symbol,
     iter_chain_options,
+    valid_pilot_leg,
     valid_quote_prices,
 )
 from butterfly_guy.data.providers import (
@@ -2118,7 +2119,14 @@ class PositionService:
             }
         underlying = self.config.strategy.underlying
         quotes: dict[float, OptionQuote] = {}
+        execution = self.config.execution
+        received_at = now_utc()
         for strike, opt in raw_contracts.items():
+            if execution.live_test_date is not None and not valid_pilot_leg(
+                opt, underlying, expiration, candidate.direction, strike, received_at,
+                execution.live_test_quote_max_age_seconds,
+            ):
+                continue
             bid = opt.get("bid")
             ask = opt.get("ask")
             mark = opt.get("mark")

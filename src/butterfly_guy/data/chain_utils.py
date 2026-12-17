@@ -35,6 +35,34 @@ def valid_quote_prices(bid: object, ask: object, mark: object) -> bool:
     ) and bid <= ask
 
 
+def valid_pilot_leg(
+    opt: Mapping[str, Any], underlying: str, expiration: dt.date,
+    direction: str, strike: float, now: dt.datetime, max_age: float,
+) -> bool:
+    """Apply the pilot quote clock and verify the SPXW series independently of map keys."""
+    timestamp = opt.get("quoteTimeInLong")
+    if (
+        not isinstance(timestamp, (int, float)) or isinstance(timestamp, bool)
+        or not 0 <= now.timestamp() - timestamp / 1000 <= max_age
+    ):
+        return False
+    if underlying != "SPX":
+        return True
+    expected = f"SPXW  {expiration:%y%m%d}{direction[0]}{round(strike * 1000):08d}"
+    if "expirationDate" in opt:
+        try:
+            if dt.datetime.fromisoformat(opt["expirationDate"]).date() != expiration:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return (
+        opt.get("symbol") == expected
+        and opt.get("settlementType", "P") == "P"
+        and opt.get("putCall", direction) == direction
+        and opt.get("strikePrice", strike) == strike
+    )
+
+
 def _is_am_settled(opt: Mapping[str, Any]) -> bool:
     """True when the contract is explicitly AM-settled by settlementType or root."""
     if opt.get("settlementType") == "A":

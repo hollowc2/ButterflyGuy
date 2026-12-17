@@ -38,11 +38,12 @@ from butterfly_guy.core.time_utils import (
     MARKET_OPEN,
     get_0dte_expiration,
     now_eastern,
+    now_utc,
     previous_trading_day,
     session_date,
     time_in_window,
 )
-from butterfly_guy.data.chain_utils import iter_chain_options, valid_quote_prices
+from butterfly_guy.data.chain_utils import iter_chain_options, valid_pilot_leg, valid_quote_prices
 from butterfly_guy.data.db_chain_quotes import rows_to_option_quotes
 from butterfly_guy.data.providers import CollectorMarketDataProvider
 from butterfly_guy.data.schemas import (
@@ -1413,7 +1414,9 @@ class TradeService:
     ) -> list[OptionQuote]:
         """Parse Schwab chain response into OptionQuote objects."""
         underlying = self.config.strategy.underlying
-        require_valid_quotes = not self.config.execution.paper_trading
+        execution = self.config.execution
+        require_valid_quotes = not execution.paper_trading
+        received_at = now_utc()
         return [
             OptionQuote(
                 symbol=opt.get("symbol", ""),
@@ -1434,6 +1437,10 @@ class TradeService:
                 vega=opt.get("vega", 0),
             )
             for strike, option_type, opt in iter_chain_options(chain_data, expiration)
+            if execution.live_test_date is None or valid_pilot_leg(
+                opt, underlying, expiration, option_type, strike, received_at,
+                execution.live_test_quote_max_age_seconds,
+            )
             if not require_valid_quotes or valid_quote_prices(
                 opt.get("bid"), opt.get("ask"), opt.get("mark")
             )
