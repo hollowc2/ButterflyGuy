@@ -1504,3 +1504,22 @@ Paper, the ask ladder and exit pricing retain their established quote paths.
 
 Focused verification: **236 passed**, including both production pricing reads,
 the missing-value cases and the explicit-zero control. Ruff passed.
+
+### 06A — Unknown original signal after recovery
+
+**Confirmed.** Non-object, null and empty pending records became false in the
+monitor and acquired a new timestamp. A subsequent simulated broker fill could
+therefore receive a misleading four-second CONTINUE. Tests passed the original
+row through startup, the real monitor and order manager, the close metadata
+merge, and the production report. All 15 cases failed at least one assertion
+against the baseline (including cases where the verdict was already conservative
+but the durable uncertainty marker was missing).
+
+Recovery now turns any present pending record with absent, malformed or
+timezone-less timing into a durable pending record with an explicit unknown
+original time. The monitor retains it and propagates the marker in its signal
+event and final close. This preserves fill booking and prevents a resumed
+decision from fabricating the initial timestamp. The report may still use an
+independent earlier exact decision or a proven lower bound on latency.
+The focused suite passed **177 cases** including timely independent evidence,
+unknown timing and earlier failure evidence proving a late exit. Ruff passed.

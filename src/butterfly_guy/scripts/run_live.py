@@ -272,6 +272,16 @@ def _recovered_trade_record(row: dict[str, Any]) -> TradeRecord:
     """Restore the OPEN trade, its original exit signal and operator ownership."""
     metadata = _json_dict(row.get("metadata"))
     pending_exit = metadata.get("pending_exit")
+    if "pending_exit" in metadata:
+        pending_exit = dict(pending_exit) if isinstance(pending_exit, dict) else {}
+        try:
+            signal_time = dt.datetime.fromisoformat(pending_exit.get("signal_time"))
+            valid_signal = signal_time.utcoffset() is not None
+        except (TypeError, ValueError):
+            valid_signal = False
+        if not valid_signal or pending_exit.get("original_signal_time_unknown"):
+            # A prior decision exists. A new timestamp would understate its latency.
+            pending_exit.update(signal_time=None, original_signal_time_unknown=True)
     return TradeRecord(
         trade_id=row["id"],
         trade_date=row["trade_date"],

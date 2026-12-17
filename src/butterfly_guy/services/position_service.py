@@ -934,6 +934,9 @@ class PositionService:
                             "entry_price": pos_state.entry_price,
                             "exit_mark_parity": exit_mark_parity,
                             "signal_time": exit_attempt.get("signal_time"),
+                            "original_signal_time_unknown": exit_attempt.get(
+                                "original_signal_time_unknown", False
+                            ),
                         }, underlying=self.config.strategy.underlying),
                     )
 

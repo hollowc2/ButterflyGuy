@@ -117,10 +117,13 @@ def exit_row(trade, events=(), intents=()) -> dict | None:
 
     # A legacy decision event or intent creation happened after the decision. It
     # can bound the latency from below, but cannot supply an exact signal time.
-    signals = [_timestamp(pending.get("signal_time"))]
+    signals = []
+    if not pending.get("original_signal_time_unknown"):
+        signals.append(_timestamp(pending.get("signal_time")))
     bounds = [_timestamp(intent.get("created_at")) for intent in intents]
     for event, data in bot_events:
-        signals.append(_timestamp(data.get("signal_time")))
+        if not data.get("original_signal_time_unknown"):
+            signals.append(_timestamp(data.get("signal_time")))
         bounds.append(_timestamp(event["ts"]))
     known_signals = {t for t in signals if t is not None}
     signal = min(known_signals, default=None)
