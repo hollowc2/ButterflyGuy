@@ -535,3 +535,49 @@ def test_dated_monitor_skips_stale_leg_even_if_symbol_matches():
     candidate = _held_spx_candidate()
     chain = _spx_chain({"7180": [_opt(candidate.center_symbol, quote_time_ms=1)]})
     assert not service._extract_quotes(chain, THIRD_FRIDAY, candidate)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", ["entry", "exit"])
+async def test_quote_aging_during_intent_insert_cannot_reach_broker(monkeypatch, side):
+    from butterfly_guy.execution.order_manager import EntryWalkStoppedError
+
+    monkeypatch.setattr("butterfly_guy.core.time_utils.session_date", lambda: THIRD_FRIDAY)
+    monkeypatch.setattr(
+        "butterfly_guy.execution.order_manager.get_0dte_expiration", lambda: THIRD_FRIDAY
+    )
+    candidate = _held_spx_candidate()
+    chain = _spx_chain({
+        "7150": [_opt(candidate.lower_symbol, bid=10.0, ask=10.2, mark=10.1)],
+        "7180": [_opt(candidate.center_symbol, bid=4.0, ask=4.2, mark=4.1)],
+        "7210": [_opt(candidate.upper_symbol)],
+    })
+    om = _live_order_manager(chain)
+    now = now_utc()
+    monkeypatch.setattr("butterfly_guy.execution.order_manager.now_utc", lambda: now)
+
+    async def slow_insert(**kwargs):
+        nonlocal now
+        now += dt.timedelta(seconds=11)
+        return 55
+
+    om.intent_queries = AsyncMock()
+    om.intent_queries.create_intent.side_effect = slow_insert
+    om._operator_exit_conflict = AsyncMock(return_value=None)
+    om._entry_blocked_by_working_orders = AsyncMock(return_value=False)
+    om._assert_broker_flat_before_entry = AsyncMock(return_value=True)
+    om.schwab.place_order = AsyncMock(side_effect=AssertionError("stale order"))
+    if side == "exit":
+        async def reach_deadline(_delay):
+            nonlocal now
+            now += dt.timedelta(seconds=300)
+
+        monkeypatch.setattr("butterfly_guy.execution.order_manager.asyncio.sleep", reach_deadline)
+        assert await om.execute_exit(candidate, 3.0, trade_id=22) is None
+        om.schwab.get_option_chain.assert_awaited_once()
+        om.intent_queries.cancel_unsent_exit.assert_awaited_once_with(55)
+    else:
+        with pytest.raises(EntryWalkStoppedError):
+            await om.execute_single_attempt(candidate, 2.0, entry_can_submit=lambda: True)
+        om.intent_queries.cancel_unsent_entry.assert_awaited_once_with(55)
+    om.schwab.place_order.assert_not_awaited()

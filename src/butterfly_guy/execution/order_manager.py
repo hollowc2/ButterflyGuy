@@ -701,6 +701,17 @@ class OrderManager:
             log.warning("live_spread_fetch_failed", error=str(e))
             return None, None
 
+    def _pilot_quote_expired(self, now: dt.datetime) -> bool:
+        """Recheck the already validated quote after broker reads and durable writes."""
+        if self.settings.live_test_date is None:
+            return False
+        legs = (self._spread_observation or {}).get("legs", ())
+        return len(legs) != 3 or any(
+            not 0 <= now.timestamp() - leg["quote_time_ms"] / 1000
+            <= self.settings.live_test_quote_max_age_seconds
+            for leg in legs
+        )
+
     def _execution_observation(
         self, phase: str, limit_price: float | None = None
     ) -> dict[str, object]:
@@ -1141,7 +1152,8 @@ class OrderManager:
             await self._record_execution_quote(
                 candidate, intent_id, "before_submit", limit_price=limit_price
             )
-        if entry_can_submit is not None and not entry_can_submit():
+        expired = self._pilot_quote_expired(now_utc())
+        if expired or (entry_can_submit is not None and not entry_can_submit()):
             if local_intent:
                 try:
                     await self.intent_queries.cancel_unsent_entry(intent_id)
@@ -1149,6 +1161,8 @@ class OrderManager:
                     raise IntentPersistenceError(
                         f"entry not submitted; reconcile unsent intent {intent_id}"
                     ) from exc
+            if expired:
+                raise EntryWalkStoppedError("entry quote expired before submission")
             raise EntryWalkStoppedError("entry deadline or admission lock expired")
         orders_placed.labels(underlying=self.underlying, order_type="entry").inc()
         start_time = now_utc()
@@ -1309,7 +1323,8 @@ class OrderManager:
                 log.warning("exit_timeout")
                 return None
 
-            for i in range(max_steps):
+            i = 0
+            while i < max_steps:
                 if now_utc() >= deadline:
                     log.warning("exit_timeout")
                     return None
@@ -1349,6 +1364,8 @@ class OrderManager:
                     log.warning("exit_timeout", step=i)
                     return None
 
+                # A quote that expires during persistence must not move the walk anchors.
+                prior_bids, prior_mids = recent_bids.copy(), recent_mids.copy()
                 if spread is not None:
                     recent_bids.append(spread.bid)
                     recent_mids.append((spread.bid + spread.ask) / 2)
@@ -1397,16 +1414,24 @@ class OrderManager:
                 # Intent creation or quote recording may have consumed the remaining
                 # budget. No broker write has started, so this intent is safe to retire.
                 start_time = now_utc()
-                if start_time >= deadline:
-                    log.warning("exit_timeout_before_submit", step=i, intent_id=intent_id)
+                if start_time >= deadline or self._pilot_quote_expired(start_time):
+                    log.warning(
+                        "exit_timeout_before_submit" if start_time >= deadline
+                        else "exit_quote_expired_before_submit", step=i, intent_id=intent_id,
+                    )
                     if intent_id is not None and self.intent_queries is not None:
                         try:
                             await self.intent_queries.cancel_unsent_exit(intent_id)
                         except Exception as exc:
                             raise IntentPersistenceError(
-                                f"exit not submitted before deadline, reconcile intent {intent_id}"
+                                f"exit not submitted, reconcile intent {intent_id}"
                             ) from exc
-                    return None
+                    if start_time >= deadline:
+                        return None
+                    recent_bids = episode["recent_bids"] = prior_bids
+                    recent_mids = episode["recent_mids"] = prior_mids
+                    await asyncio.sleep(EXIT_QUOTE_RETRY_SECONDS)
+                    continue  # recheck broker and quote, same step and original deadline
 
                 episode["submissions"] += 1
                 step_trace.append({
@@ -1486,6 +1511,7 @@ class OrderManager:
                             ],
                         }
                     episode["progress_at"] = monotonic()  # this step is settled
+                    i += 1
 
                 except (
                     AmbiguousOrderError, BrokerFillError, PartialFillError,
