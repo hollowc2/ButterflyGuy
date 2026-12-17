@@ -281,3 +281,24 @@ async def test_durable_persistence_failure_does_not_schedule_reporting() -> None
 async def test_stop_background_tasks_safe_on_uninitialized_instance() -> None:
     """Defensive guard matching PositionService.stop_background_tasks."""
     await TradeService.__new__(TradeService).stop_background_tasks()
+
+
+@pytest.mark.asyncio
+async def test_real_sync_renderer_does_not_block_monitor_event_loop(monkeypatch):
+    import threading
+
+    f = _filled_live_entry()
+    f.service.market_data.get_intraday_bars = AsyncMock(return_value=[])
+    loop = asyncio.get_running_loop()
+    progressed = threading.Event()
+
+    def render(*args, **kwargs):
+        loop.call_soon_threadsafe(progressed.set)
+        return b"png" if progressed.wait(timeout=1) else b"blocked"
+
+    monkeypatch.setattr("butterfly_guy.services.trade_service.build_entry_chart_png", render)
+    chart = await f.service._build_entry_chart_png(
+        underlying="SPX", direction="CALL", best=f.best,
+        fill=f.order_manager.execute_single_attempt.return_value, spot_price=6000,
+    )
+    assert chart == b"png"

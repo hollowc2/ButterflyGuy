@@ -92,7 +92,11 @@ from butterfly_guy.services.position_data_diagnostics import (
     held_leg_evidence,
 )
 from butterfly_guy.services.position_quote_recovery import HeldQuoteRecovery
-from butterfly_guy.services.trade_chart import ButterflyChartSpec, summarize_exit_chart
+from butterfly_guy.services.trade_chart import (
+    ButterflyChartSpec,
+    render_chart,
+    summarize_exit_chart,
+)
 from butterfly_guy.strategy.exit_mark_parity import (
     DB_EXIT_PARITY_MAX_LAG_SECONDS,
     build_exit_mark_parity,
@@ -1861,7 +1865,9 @@ class PositionService:
             exit_price=float(row["exit_price"]) if row.get("exit_price") is not None else None,
         )
         marks = await load_fly_marks(self.trade_queries.db, row["id"])
-        return summarize_exit_chart(spec, candles, full_session=full_session, marks=marks)
+        return await render_chart(
+            summarize_exit_chart, spec, candles, full_session=full_session, marks=marks,
+        )
 
     async def _record_held_quote_recovery(self, evidence: dict) -> None:
         """Bounded diagnostics, after the exit action or when no valuation is possible."""

@@ -72,7 +72,11 @@ from butterfly_guy.execution.order_manager import (
 )
 from butterfly_guy.risk.risk_engine import RiskEngine
 from butterfly_guy.services.notifier import DiscordNotifier
-from butterfly_guy.services.trade_chart import ButterflyChartSpec, build_entry_chart_png
+from butterfly_guy.services.trade_chart import (
+    ButterflyChartSpec,
+    build_entry_chart_png,
+    render_chart,
+)
 from butterfly_guy.strategy.bias_filter import BiasScoreFilter
 from butterfly_guy.strategy.butterfly_builder import ButterflyBuilder
 from butterfly_guy.strategy.butterfly_builder import vix_expected_move as _vix_expected_move
@@ -1298,7 +1302,8 @@ class TradeService:
                 entry_time=fill_time,
                 entry_spot=spot_price,
             )
-            return build_entry_chart_png(
+            return await render_chart(
+                build_entry_chart_png,
                 spec,
                 candles,
                 start_time=self.config.entry.start_time,
