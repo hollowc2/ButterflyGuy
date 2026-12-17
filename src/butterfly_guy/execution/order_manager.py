@@ -23,7 +23,7 @@ from butterfly_guy.core.metrics import (
     orders_placed,
 )
 from butterfly_guy.core.time_utils import get_0dte_expiration, now_utc, session_date
-from butterfly_guy.data.chain_utils import iter_chain_options
+from butterfly_guy.data.chain_utils import iter_chain_options, valid_quote_prices
 from butterfly_guy.data.providers import OptionChainProvider
 from butterfly_guy.data.schemas import ButterflyCandidate
 from butterfly_guy.data.schwab_client import (
@@ -621,6 +621,11 @@ class OrderManager:
                 if strike in target_symbols and (
                     not match_symbols or opt.get("symbol") == target_symbols[strike]
                 ):
+                    if match_symbols and not valid_quote_prices(
+                        opt.get("bid"), opt.get("ask"), opt.get("mark")
+                    ):
+                        log.warning("live_spread_invalid_locked_quote", strike=strike)
+                        return None, None
                     bid = opt.get("bid", 0)
                     mark = opt.get("mark", 0)
                     ask = opt.get("ask", 0)

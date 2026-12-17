@@ -41,7 +41,7 @@ from butterfly_guy.core.time_utils import (
     session_date,
     time_in_window,
 )
-from butterfly_guy.data.chain_utils import iter_chain_options
+from butterfly_guy.data.chain_utils import iter_chain_options, valid_quote_prices
 from butterfly_guy.data.db_chain_quotes import rows_to_option_quotes
 from butterfly_guy.data.providers import CollectorMarketDataProvider
 from butterfly_guy.data.schemas import (
@@ -117,6 +117,10 @@ def _reprice_locked_fly(
         center_q = by_strike[locked.center_strike]
         upper_q = by_strike[locked.upper_strike]
     except KeyError:
+        return None
+    if match_symbols and not all(
+        valid_quote_prices(q.bid, q.ask, q.mark) for q in (lower_q, center_q, upper_q)
+    ):
         return None
     if any(q.bid < 0 or q.bid > q.ask for q in (lower_q, center_q, upper_q)):
         return None
@@ -1316,6 +1320,8 @@ class TradeService:
     ) -> list[OptionQuote]:
         """Parse Schwab chain response into OptionQuote objects."""
         underlying = self.config.strategy.underlying
+        live_walk = (not self.config.execution.paper_trading
+                     and self.config.execution.entry_pricing == "mid_walk")
         return [
             OptionQuote(
                 symbol=opt.get("symbol", ""),
@@ -1336,4 +1342,5 @@ class TradeService:
                 vega=opt.get("vega", 0),
             )
             for strike, option_type, opt in iter_chain_options(chain_data, expiration)
+            if not live_walk or valid_quote_prices(opt.get("bid"), opt.get("ask"), opt.get("mark"))
         ]

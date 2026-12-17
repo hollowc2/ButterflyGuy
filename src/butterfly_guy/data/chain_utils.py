@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from typing import Any, TypeVar
@@ -21,6 +22,15 @@ _ROOT_RE = re.compile(r"^([A-Z]+)")
 SNAPSHOT_CONTRACT_KEY = ("snapshot_time", "strike", "option_type")
 
 RowT = TypeVar("RowT", bound=Mapping[str, Any])
+
+
+def valid_quote_prices(bid: object, ask: object, mark: object) -> bool:
+    """Require explicit finite, nonnegative prices and an uncrossed market."""
+    return all(
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value) and value >= 0
+        for value in (bid, ask, mark)
+    ) and bid <= ask
 
 
 def _is_pm_settled(opt: dict) -> bool:

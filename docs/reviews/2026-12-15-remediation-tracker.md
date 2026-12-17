@@ -1484,3 +1484,23 @@ unsent-intent cancellation and reconciliation path serve both modes.
 Focused verification: **216 passed** across the entry loop, TradeService and
 OrderManager. Ruff passed. Existing live-entry fixtures now freeze the clock
 inside their simulated session so they exercise the intended order and lock paths.
+
+### 05D — Incomplete locked-leg quote evidence
+
+**Confirmed.** Both chain conversion and authoritative pre-submit pricing
+substituted zero for absent bid, ask and mark. A positive composite could therefore
+price successfully even when an identified contract carried no price evidence.
+Six of nine targeted cases failed against the baseline. Missing ask on the lower
+leg already failed the existing crossing check, and the explicit-zero control
+passed.
+
+Locked live mid-walk selection and its final authoritative quote check now require
+all three explicit, finite, nonnegative numeric prices, with an uncrossed bid/ask.
+Selection filters invalid raw legs before creating OptionQuote records, and
+locked repricing validates those records. The broker-side quote timestamp and
+exact-symbol checks remain in force. A legitimate zero bid is valid quote
+evidence and the configured zero-bid eligibility filter retains its behavior.
+Paper, the ask ladder and exit pricing retain their established quote paths.
+
+Focused verification: **236 passed**, including both production pricing reads,
+the missing-value cases and the explicit-zero control. Ruff passed.
