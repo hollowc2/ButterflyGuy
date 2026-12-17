@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import datetime as dt
 from time import monotonic
@@ -236,6 +237,162 @@ class TradeService:
         self.notifier = notifier
         self.regime = regime
         self.gap_regime_filter = gap_regime_filter
+        self._post_entry_tasks: set[asyncio.Task[None]] = set()
+
+    async def wait_for_background_tasks(self) -> None:
+        """Wait for detached post-entry reporting tasks to finish."""
+        tasks = list(getattr(self, "_post_entry_tasks", ()))
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stop_background_tasks(self) -> None:
+        """Cancel and join detached post-entry reporting before closing DB/broker clients."""
+        tasks = list(getattr(self, "_post_entry_tasks", ()))
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _schedule_post_entry_reporting(
+        self,
+        *,
+        trade_id: int,
+        underlying: str,
+        direction: str,
+        expiration: dt.date,
+        best: ButterflyCandidate,
+        fill: dict[str, Any],
+        spot_price: float,
+        previous_close: float,
+        vix_price: float | None,
+        selection_method: str,
+        step: int,
+        entry_attempts: list[dict[str, Any]],
+        selection_parity_report: dict[str, object] | None,
+    ) -> asyncio.Task[None]:
+        task = asyncio.create_task(
+            self._run_post_entry_reporting(
+                trade_id=trade_id,
+                underlying=underlying,
+                direction=direction,
+                expiration=expiration,
+                best=best,
+                fill=fill,
+                spot_price=spot_price,
+                previous_close=previous_close,
+                vix_price=vix_price,
+                selection_method=selection_method,
+                step=step,
+                entry_attempts=entry_attempts,
+                selection_parity_report=selection_parity_report,
+            ),
+            name=f"post_entry_report_{trade_id}",
+        )
+        tasks = getattr(self, "_post_entry_tasks", None)
+        if tasks is None:
+            tasks = set()
+            self._post_entry_tasks = tasks
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return task
+
+    async def _run_post_entry_reporting(
+        self,
+        *,
+        trade_id: int,
+        underlying: str,
+        direction: str,
+        expiration: dt.date,
+        best: ButterflyCandidate,
+        fill: dict[str, Any],
+        spot_price: float,
+        previous_close: float,
+        vix_price: float | None,
+        selection_method: str,
+        step: int,
+        entry_attempts: list[dict[str, Any]],
+        selection_parity_report: dict[str, object] | None,
+    ) -> None:
+        try:
+            await self.decision_queries.log_event(
+                "trade_entered",
+                {
+                    "trade_id": trade_id,
+                    "center": best.center_strike,
+                    "width": best.wing_width,
+                    "cost": fill["fill_price"],
+                    "fill_time": fill["fill_time"].isoformat(),
+                    "broker_fill_evidence": fill.get("broker_fill_evidence"),
+                    "direction": direction,
+                    "entry_step": step,
+                },
+                underlying=underlying,
+            )
+        except Exception as e:
+            log.error(
+                "post_fill_audit_failed",
+                audit_event="trade_entered",
+                trade_id=trade_id,
+                error=str(e),
+            )
+        try:
+            await self.decision_queries.log_event(
+                "entry_ladder_trace",
+                {
+                    "trade_id": trade_id,
+                    "selection_method": selection_method,
+                    "direction": direction,
+                    "entry_spot": spot_price,
+                    "prev_close": previous_close,
+                    "vix": vix_price,
+                    "selected_center": best.center_strike,
+                    "selected_width": best.wing_width,
+                    "entry_attempts": entry_attempts,
+                    "selection_parity": selection_parity_report,
+                },
+                underlying=underlying,
+            )
+        except Exception as e:
+            log.error(
+                "post_fill_audit_failed",
+                audit_event="entry_ladder_trace",
+                trade_id=trade_id,
+                error=str(e),
+            )
+
+        if self.notifier:
+            try:
+                chart_png = await self._build_entry_chart_png(
+                    underlying=underlying,
+                    direction=direction,
+                    best=best,
+                    fill=fill,
+                    spot_price=spot_price,
+                )
+                await self.notifier.notify_entry(
+                    trade_id=trade_id,
+                    underlying=underlying,
+                    direction=direction,
+                    expiration=expiration,
+                    lower_strike=best.lower_strike,
+                    center_strike=best.center_strike,
+                    upper_strike=best.upper_strike,
+                    wing_width=best.wing_width,
+                    entry_price=fill["fill_price"],
+                    spot=spot_price,
+                    order_id=str(fill.get("order_id", "")),
+                    entry_time=fill.get("fill_time"),
+                    mark_price=best.cost,
+                    ask_price=best.ask,
+                    selected_rr=best.reward_risk,
+                    vix=vix_price,
+                    selection_method=selection_method,
+                    entry_step=step,
+                    distance_from_spot=best.distance_from_spot,
+                    chart_png=chart_png,
+                )
+            except Exception as e:
+                log.warning("notify_entry_failed", error=str(e))
 
     async def _acquire_entry_lock(
         self, underlying: str, trade_date: dt.date
@@ -946,86 +1103,23 @@ class TradeService:
                 except Exception as e:
                     log.error("entry_metrics_failed_after_fill", trade_id=trade_id, error=str(e))
 
-                try:
-                    await self.decision_queries.log_event(
-                        "trade_entered",
-                        {
-                            "trade_id": trade_id,
-                            "center": best.center_strike,
-                            "width": best.wing_width,
-                            "cost": fill["fill_price"],
-                            "fill_time": fill["fill_time"].isoformat(),
-                            "broker_fill_evidence": fill.get("broker_fill_evidence"),
-                            "direction": direction,
-                            "entry_step": step,
-                        },
-                        underlying=underlying,
-                    )
-                except Exception as e:
-                    log.error(
-                        "post_fill_audit_failed",
-                        audit_event="trade_entered",
-                        trade_id=trade_id,
-                        error=str(e),
-                    )
-                try:
-                    await self.decision_queries.log_event(
-                        "entry_ladder_trace",
-                        {
-                            "trade_id": trade_id,
-                            "selection_method": selection_method,
-                            "direction": direction,
-                            "entry_spot": spot_price,
-                            "prev_close": previous_close,
-                            "vix": vix_price,
-                            "selected_center": best.center_strike,
-                            "selected_width": best.wing_width,
-                            "entry_attempts": entry_attempts,
-                            "selection_parity": selection_parity_report,
-                        },
-                        underlying=underlying,
-                    )
-                except Exception as e:
-                    log.error(
-                        "post_fill_audit_failed",
-                        audit_event="entry_ladder_trace",
-                        trade_id=trade_id,
-                        error=str(e),
-                    )
-
-                if self.notifier:
-                    try:
-                        chart_png = await self._build_entry_chart_png(
-                            underlying=underlying,
-                            direction=direction,
-                            best=best,
-                            fill=fill,
-                            spot_price=spot_price,
-                        )
-                        await self.notifier.notify_entry(
-                            trade_id=trade_id,
-                            underlying=underlying,
-                            direction=direction,
-                            expiration=expiration,
-                            lower_strike=best.lower_strike,
-                            center_strike=best.center_strike,
-                            upper_strike=best.upper_strike,
-                            wing_width=best.wing_width,
-                            entry_price=fill["fill_price"],
-                            spot=spot_price,
-                            order_id=str(fill.get("order_id", "")),
-                            entry_time=fill.get("fill_time"),
-                            mark_price=best.cost,
-                            ask_price=best.ask,
-                            selected_rr=best.reward_risk,
-                            vix=vix_price,
-                            selection_method=selection_method,
-                            entry_step=step,
-                            distance_from_spot=best.distance_from_spot,
-                            chart_png=chart_png,
-                        )
-                    except Exception as e:
-                        log.warning("notify_entry_failed", error=str(e))
+                # Secondary audit logging, chart rendering and Discord notification run
+                # detached so position monitoring begins immediately after durable persistence.
+                self._schedule_post_entry_reporting(
+                    trade_id=trade_id,
+                    underlying=underlying,
+                    direction=direction,
+                    expiration=expiration,
+                    best=best,
+                    fill=fill,
+                    spot_price=spot_price,
+                    previous_close=previous_close,
+                    vix_price=vix_price,
+                    selection_method=selection_method,
+                    step=step,
+                    entry_attempts=list(entry_attempts),
+                    selection_parity_report=selection_parity_report,
+                )
 
                 log.info(
                     "trade_entered",
