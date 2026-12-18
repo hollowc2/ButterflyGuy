@@ -1,5 +1,6 @@
 import datetime as dt
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -214,6 +215,38 @@ async def test_hypothetical_monitoring_load_uses_collector_only():
     )
 
     assert conn.fetch_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("monitor_symbol", "keep_monitor"),
+    [
+        ("SPXW  261218C07180000", True),
+        ("SPXW  261221C07180000", False),
+        ("SPXW  261218P07180000", False),
+    ],
+)
+async def test_pinned_monitoring_validates_occ_separately_from_collector(
+    monitor_symbol, keep_monitor
+):
+    ts = dt.datetime(2026, 12, 18, 15, tzinfo=dt.timezone.utc)
+    collector = {
+        "snapshot_time": ts, "strike": 7180.0, "option_type": "CALL",
+        "symbol": "SPXW  261218C07180000", "bid": 1.0, "ask": 1.2, "mark": 1.1,
+        "last": None, "volume": 0, "open_interest": 0, "iv": None, "delta": None,
+        "gamma": None, "theta": None, "vega": None,
+    }
+    # A simultaneous collector quote must survive even when the poll is rejected.
+    monitor = {**collector, "symbol": monitor_symbol, "mark": 1.15}
+    conn = AsyncMock()
+    conn.fetchval.return_value = True
+    conn.fetch.side_effect = [[collector], [monitor]]
+
+    chains = await run_backtest_db.load_monitoring_chains(
+        conn, ts.date(), "SPX", [7180.0], ["CALL"], trade_id=1,
+    )
+
+    assert [quote.mark for quote in chains[ts]] == ([1.1, 1.15] if keep_monitor else [1.1])
 
 
 class _DailyBarConnection:

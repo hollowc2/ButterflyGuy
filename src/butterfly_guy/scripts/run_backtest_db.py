@@ -735,7 +735,11 @@ async def load_monitoring_chains(
             underlying, date, strikes, option_types, trade_id,
         )
     chains: dict[dt.datetime, list[OptionQuote]] = defaultdict(list)
-    for r in [*select_pm_settled_rows(collector_rows, expiration=date), *monitor_rows]:
+    # A collector snapshot and a trade poll can share a timestamp and strike.
+    for r in [
+        *select_pm_settled_rows(collector_rows, expiration=date),
+        *select_pm_settled_rows(monitor_rows, expiration=date),
+    ]:
         ts = r["snapshot_time"]
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=dt.timezone.utc)
