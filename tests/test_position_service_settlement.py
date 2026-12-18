@@ -1190,3 +1190,135 @@ async def test_provisional_settlement_requires_the_final_session_bar(minute, boo
     )
 
     assert (settlement is not None) == books
+
+
+def _ndx_436_service(chain_data: dict, pos_state: PositionState | None = None) -> PositionService:
+    service = PositionService.__new__(PositionService)
+    service.config = MagicMock()
+    service.config.execution.paper_trading = True
+    service.config.strategy.underlying = "NDX"
+    service.config.risk.max_daily_loss = 500.0
+    service.market_data = AsyncMock()
+    service.market_data.get_option_chain.return_value = chain_data
+    service.trade_queries = MagicMock(close_trade=AsyncMock(return_value=True))
+    service.risk_engine = MagicMock()
+    service.position_manager = MagicMock()
+    if pos_state is not None:
+        service.position_manager.update_position_value.return_value = pos_state
+    service.state_machine = MagicMock()
+    service._settlement_spot_price = AsyncMock(side_effect=RuntimeError("bars unavailable"))
+    service._record_exit_metrics = AsyncMock()
+    service._extract_quotes = MagicMock(return_value=[])
+    service._last_persisted_peak = 8.5
+    return service
+
+
+@pytest.mark.asyncio
+async def test_paper_chain_fallback_uses_spot_intrinsic_when_available() -> None:
+    """Regression for NDX #436 (2026-11-27): chain spot 26726.39 settles 26290/26370/26450C at 0."""
+    from butterfly_guy.data.schemas import ButterflyCandidate
+
+    candidate = ButterflyCandidate(
+        direction="CALL",
+        wing_width=80,
+        center_strike=26370.0,
+        lower_strike=26290.0,
+        upper_strike=26450.0,
+        cost=5.98,
+        max_profit=74.02,
+        reward_risk=12.38,
+        lower_be=26295.98,
+        upper_be=26444.02,
+        distance_from_spot=173.87,
+        spot_price=26196.13,
+    )
+    trade = TradeRecord(
+        trade_id=436,
+        trade_date=dt.date(2026, 11, 27),
+        direction="CALL",
+        wing_width=80,
+        lower_strike=26290.0,
+        center_strike=26370.0,
+        upper_strike=26450.0,
+        entry_price=5.98,
+        peak_value=8.5,
+        quantity=1,
+    )
+    bogus_pos = _pos_state(current=221.75, peak=221.75, entry=5.98)
+    service = _ndx_436_service({"underlyingPrice": 26726.39}, pos_state=bogus_pos)
+
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=False
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration",
+        return_value=trade.trade_date,
+    ):
+        await service.monitor_loop(trade, candidate)
+
+    service.position_manager.update_position_value.assert_not_called()
+    args, kwargs = service.trade_queries.close_trade.await_args
+    assert args[0] == 436
+    assert args[1] == 0.0
+    assert args[3] == "cash_settled"
+    assert args[4] == pytest.approx(-5.98)
+    assert args[5] == 8.5
+    assert kwargs["metadata"]["settlement_source"] == "option_chain_spot_fallback"
+    assert kwargs["metadata"]["settlement_spot"] == pytest.approx(26726.39)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw_mark", "expected_settlement", "expected_peak"),
+    [(221.75, 80.0, 80.0), (-5.0, 0.0, 8.5)],
+)
+async def test_paper_chain_mark_fallback_clamps_to_payoff_bounds(
+    raw_mark: float,
+    expected_settlement: float,
+    expected_peak: float,
+) -> None:
+    from butterfly_guy.data.schemas import ButterflyCandidate
+
+    candidate = ButterflyCandidate(
+        direction="CALL",
+        wing_width=80,
+        center_strike=26370.0,
+        lower_strike=26290.0,
+        upper_strike=26450.0,
+        cost=5.98,
+        max_profit=74.02,
+        reward_risk=12.38,
+        lower_be=26295.98,
+        upper_be=26444.02,
+        distance_from_spot=173.87,
+        spot_price=26196.13,
+    )
+    trade = TradeRecord(
+        trade_id=436,
+        trade_date=dt.date(2026, 11, 27),
+        direction="CALL",
+        wing_width=80,
+        lower_strike=26290.0,
+        center_strike=26370.0,
+        upper_strike=26450.0,
+        entry_price=5.98,
+        peak_value=8.5,
+        quantity=1,
+    )
+    service = _ndx_436_service(
+        {}, pos_state=_pos_state(current=raw_mark, peak=max(raw_mark, 8.5), entry=5.98)
+    )
+
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=False
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration",
+        return_value=trade.trade_date,
+    ):
+        await service.monitor_loop(trade, candidate)
+
+    args, kwargs = service.trade_queries.close_trade.await_args
+    assert args[1] == expected_settlement
+    assert args[4] == pytest.approx(expected_settlement - 5.98)
+    assert args[5] == expected_peak
+    assert kwargs["metadata"]["settlement_source"] == "option_chain_mark_fallback"
+    assert kwargs["metadata"]["settlement_spot"] is None

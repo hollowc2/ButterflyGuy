@@ -909,6 +909,7 @@ async def entry_loop(
     token_reload_gate: BrokerStateGate | None = None,
     critical_notifier: AlertmanagerNotifier | None = None,
     active_monitor: ActiveMonitor | None = None,
+    allow_entries: bool = True,
 ) -> None:
     """Periodically attempt entries during the entry window."""
     active_trade: TradeRecord | None = recovered_trade
@@ -967,6 +968,10 @@ async def entry_loop(
                         return
                 active_trade = None
                 monitor_task = None
+
+            if active_trade is None and not allow_entries:
+                log.info("entry_loop_collector_only_complete")
+                return
 
             if not is_market_open():
                 await asyncio.sleep(30)
@@ -1507,22 +1512,32 @@ async def main() -> None:
                             name="gateway_market_data_readiness",
                         )
                     )
-                supervised.append(
-                    tg.create_task(
-                        entry_loop(
-                            trade_service,
-                            position_service,
-                            recovered_trade,
-                            recovered_candidate,
-                            recovered_peak,
-                            broker_gate,
-                            token_reload_gate,
-                            critical_notifier,
-                            active_monitor,
-                        ),
-                        name="entry_loop",
+                if config.collector.collector_only and recovered_trade is None:
+                    log.info("collector_only_mode_enabled", underlying=underlying)
+                else:
+                    if config.collector.collector_only and recovered_trade is not None:
+                        log.info(
+                            "collector_only_mode_draining_open_trade",
+                            underlying=underlying,
+                            trade_id=recovered_trade.trade_id,
+                        )
+                    supervised.append(
+                        tg.create_task(
+                            entry_loop(
+                                trade_service,
+                                position_service,
+                                recovered_trade,
+                                recovered_candidate,
+                                recovered_peak,
+                                broker_gate,
+                                token_reload_gate,
+                                critical_notifier,
+                                active_monitor,
+                                allow_entries=not config.collector.collector_only,
+                            ),
+                            name="entry_loop",
+                        )
                     )
-                )
                 if not config.execution.paper_trading:
                     supervised.append(
                         tg.create_task(

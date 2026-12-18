@@ -1950,3 +1950,39 @@ async def test_restart_open_trade_exposure_blocks_entry_until_closed(monkeypatch
 
     assert allowed, reason
     assert queries.state["realized_pnl"] == pytest.approx(-50.0)
+
+
+@pytest.mark.asyncio
+async def test_entry_loop_collector_only_exits_without_attempting_entry(monkeypatch):
+    trade_service = Mock()
+    trade_service.attempt_entry = AsyncMock()
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.is_market_open", lambda: True)
+
+    await entry_loop(trade_service, Mock(), allow_entries=False)
+
+    trade_service.attempt_entry.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_entry_loop_collector_only_drains_recovered_trade_then_exits(monkeypatch):
+    trade_service = Mock()
+    trade_service.attempt_entry = AsyncMock()
+    position_service = Mock()
+    position_service.monitor_loop = AsyncMock()
+    trade = TradeRecord(trade_id=42, trade_date=dt.date(2026, 12, 18), entry_price=2.0)
+    candidate = Mock()
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.is_market_open", lambda: True)
+
+    await entry_loop(
+        trade_service,
+        position_service,
+        recovered_trade=trade,
+        recovered_candidate=candidate,
+        recovered_peak=3.5,
+        allow_entries=False,
+    )
+
+    position_service.monitor_loop.assert_awaited_once_with(
+        trade, candidate, recovered_peak=3.5
+    )
+    trade_service.attempt_entry.assert_not_awaited()

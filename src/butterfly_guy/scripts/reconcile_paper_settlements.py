@@ -32,6 +32,7 @@ PROVISIONAL_SOURCES = (
     "market_data_final_regular_session_1m_close",
     "schwab_final_regular_session_1m_close",
     "market_data_spot_quote_fallback",
+    "option_chain_spot_fallback",
     "option_chain_mark_fallback",
 )
 

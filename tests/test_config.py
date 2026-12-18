@@ -327,3 +327,10 @@ def test_ndx_config_keeps_spx_style_rr_target_with_10pt_grid_wing_widths():
     assert config.strategy.rr_target == 10.0
     assert config.strategy.wing_widths == [80, 100, 150]
     assert config.strategy.max_cost_per_width[100] == 8.0
+
+
+def test_collector_only_defaults_false_and_is_enabled_for_ndx():
+    assert AppConfig().collector.collector_only is False
+    assert load_config(config_path="configs/config.yaml").collector.collector_only is False
+    assert load_config(config_path="configs/config_xsp.yaml").collector.collector_only is False
+    assert load_config(config_path="configs/config_ndx.yaml").collector.collector_only is True

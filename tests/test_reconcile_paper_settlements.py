@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from butterfly_guy.scripts.reconcile_paper_settlements import official_settlement
+from butterfly_guy.scripts.reconcile_paper_settlements import (
+    PROVISIONAL_SOURCES,
+    official_settlement,
+)
 
 
 def _trade(**overrides):
@@ -41,3 +44,23 @@ def test_revalues_settlement_at_official_close_and_keeps_originals():
 
 def test_no_change_when_provisional_value_already_matches():
     assert official_settlement(_trade(exit_price=13.97, pnl=11.96), 7706.03) is None
+
+
+def test_option_chain_spot_fallback_is_provisional_and_reconciles():
+    assert "option_chain_spot_fallback" in PROVISIONAL_SOURCES
+    change = official_settlement(
+        _trade(
+            metadata={
+                "settlement_source": "option_chain_spot_fallback",
+                "settlement_spot": 7708.55,
+            }
+        ),
+        7706.03,
+    )
+    assert change is not None
+    assert change["exit_price"] == pytest.approx(13.97)
+    assert change["metadata"]["settlement_source"] == "official_daily_close"
+    assert (
+        change["metadata"]["settlement_correction"]["original_settlement_source"]
+        == "option_chain_spot_fallback"
+    )

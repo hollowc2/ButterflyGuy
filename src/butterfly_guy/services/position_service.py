@@ -1243,10 +1243,17 @@ class PositionService:
                         expiration,
                     )
                     settlement_spot = _chain_spot_price(chain_data)
-                    quotes = self._extract_quotes(chain_data, expiration, candidate)
-                    pos_state = self.position_manager.update_position_value(candidate, quotes)
-                    settlement_value = pos_state.current_value
-                    peak = pos_state.peak_value
+                    if settlement_spot is not None:
+                        settlement_source = "option_chain_spot_fallback"
+                        settlement_value = fly_settlement_value(candidate, settlement_spot)
+                        peak = max(peak, settlement_value)
+                    else:
+                        quotes = self._extract_quotes(chain_data, expiration, candidate)
+                        pos_state = self.position_manager.update_position_value(candidate, quotes)
+                        settlement_value = min(
+                            max(pos_state.current_value, 0.0), float(candidate.wing_width)
+                        )
+                        peak = max(peak, settlement_value)
                 except Exception as fallback_error:
                     log.error("eod_valuation_failed", error=str(fallback_error))
                     set_readiness("settlement_evidence_unavailable")

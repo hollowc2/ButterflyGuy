@@ -183,6 +183,8 @@ class RiskSettings(ConfigModel):
 
 class CollectorSettings(ConfigModel):
     snapshot_interval_seconds: int = 60
+    # When true, run_live collects chains/spots/daily bars without opening new trades.
+    collector_only: bool = False
     # Record quote event times, fetch timings and omitted contracts (migration 011).
     record_timing: bool = False
     # Collect on a fixed wall-clock grid (HH:MM:00 + offset ET) instead of sleeping
