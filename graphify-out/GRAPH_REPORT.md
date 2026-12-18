@@ -1,17 +1,17 @@
-# Graph Report - Butterflyguy  (2026-12-14)
+# Graph Report - Butterflyguy-fill-aware-replay  (2026-12-18)
 
 ## Corpus Check
-- 902 files · ~1,322,152 words
+- 934 files · ~1,408,087 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 87 file(s) not represented in the graph (top: .jsonl 21, .xml 17, .parquet 15)
+- Unclassified: 88 file(s) not represented in the graph (top: .jsonl 21, .xml 17, .parquet 15)
 
 ## Summary
-- 14660 nodes · 34192 edges · 987 communities (588 shown, 399 thin omitted)
-- Extraction: 89% EXTRACTED · 11% INFERRED · 0% AMBIGUOUS · INFERRED: 3678 edges (avg confidence: 0.91)
+- 15774 nodes · 37941 edges · 979 communities (601 shown, 378 thin omitted)
+- Extraction: 89% EXTRACTED · 11% INFERRED · 0% AMBIGUOUS · INFERRED: 4025 edges (avg confidence: 0.91)
 - Token cost: 8,165 input · 30,495 output
 
 ## Graph Freshness
-- Built from commit: `12b0209d`
+- Built from commit: `1b1bdeea`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -20,42 +20,41 @@
 - files
 - files
 - test_order_manager.py
-- PositionService
+- test_position_service_settlement.py
 - exits.py
-- DatabasePool
+- trade_chart.py
 - butterfly_gateway_acceptance.py
-- test_research_learning.py
-- research/exit_pricing.py
+- test_review_20261215_phase1b.py
+- exit_ladder_pricing_study.py
 - synthetic_chain.py
 - test_gateway_shadow_reads.py
 - r0
 - source_sha256
 - spx_snapshot.py
-- ndx02-continuation-run-01.json
+- itsdangerous@2.2.0
 - Schwab Gateway Credential Proof
-- test_research_session_ledger.py
+- dataset.py
 - test_research_protocol.py
 - schwab_gateway_session_soak.py
 - et_us
-- check_ndx_target_restore.py
+- TimescaleDB and default-off NDX observer — implementation review
 - export.py
 - reports/daily_report_card.py
 - ndx_baseline.py
 - ndx02-provenance-run.json
-- realization.py
+- pandas
 - Registry
-- history.py
+- Dataset
 - test_risk_engine.py
-- dependencies
+- ndx02-continuation-run-01.json
 - ProfitStateMachine
 - test_run_backtest_db.py
 - MinuteBar
 - output_sha256
 - research/shadow.py
 - test_trade_service.py
-- simulation_engine.py
 - Codex Project State
-- DayMarket
+- ndx_width_study.py
 - fidelity.py
 - Schwab Gateway Migration Plan
 - source_sha256
@@ -66,7 +65,7 @@
 - output_sha256
 - source_hashes
 - test_position_quote_recovery.py
-- ButterflyCandidate
+- run_paper_replay.py
 - Target Trading Platform
 - ndx02-observer-verification.json
 - Window A — Token re-authorization (mandatory)
@@ -75,7 +74,7 @@
 - weekend_review.py
 - source_sha256
 - NDX strategy development — living research plan
-- numpy
+- test_xsp_quote_evidence.py
 - Standalone SchwabGateway Extraction Plan
 - SchwabClientWrapper
 - test_position_monitoring.py
@@ -97,29 +96,29 @@
 - test_live_trade_accounting.py
 - strategy_parameters
 - execution_accounting.py
-- .open
+- set_readiness
 - Architecture
 - dependencies
 - Options strategy discovery report
 - parse_args
 - 9) Capture equity candles and Level II for trade review
 - Shared SPX candidate fleet
-- test_research_fidelity.py
+- test_review_20261215_finding10.py
 - test_schwab_token_keepalive.py
 - dependencies
 - SimulationEngine
-- direction_oos_test.py
+- numpy
 - dependencies
 - Re-authorization checklist — Saturday 2026-08-15
 - pair_report
 - Capability recorder design
-- DiscordNotifier
+- test_notifier.py
 - schwab_gateway_v046_readiness_soak.py
-- os
+- DatabasePool
 - observer
 - SimulationEngine
 - .generate_chain
-- test_grafana_exit_trigger.py
+- evidence.py
 - environment
 - test_research_thetadata.py
 - ndx_recording.py
@@ -129,7 +128,7 @@
 - Regime
 - AGENTS.md
 - test_run_live.py
-- test_research_local.py
+- import_local
 - ButterflyGuy data sources and data types
 - SPX 0-DTE history vendors: readiness comparison, adapter spec and validation plan
 - environment
@@ -137,13 +136,13 @@
 - launch_schwab_gateway_readiness_soak_20260909.sh
 - thetadata_download.py
 - f2_shadow_report.py
-- test_exit_trials.py
+- models.py
 - Schwab gateway deployment options
 - test_ndx_postgres_recording.py
 - ThetaDataSource
 - prospective_execution.py
 - mechanism.py
-- send_realized_vs_implied.py
+- realized_vs_implied.py
 - Schwab gateway current status
 - files
 - Schwab Gateway Foundation Smoke Test
@@ -164,7 +163,7 @@
 - Stage-named proof failure and an unpaused restoration — 2026-08-06
 - Schwab Gateway Multi-Consumer Foundation
 - GatewayMarketDataError
-- Findings, in recommended order
+- SessionProfile
 - Helios PAPER gateway cutover — 2026-08-25
 - source_hashes
 - spx-prospective-2026-09-22/manifest.json
@@ -183,10 +182,10 @@
 - ThetaData data-quality plan and validation amendment (2026-09-28)
 - _MetricsHandler
 - butterfly mark
-- Preflight stops on the host-executed release — 2026-08-06
-- Implementation prompt: SPX session quality and exclusion ledger
-- test_live_incident_replay.py
-- Host-executed proof step
+- load_config
+- test_gateway_token_manager.py
+- test_intent_faults_db.py
+- FlySpec
 - files
 - SchwabDataLoader
 - inputs
@@ -207,9 +206,9 @@
 - DbDataLoader
 - 3) Start the SPX stack in Docker
 - run_backtest_db.py
-- read_jsonl
+- test_review_20261215_phase2b.py
 - 2026-09-21 — SPX executable-side accounting on the settlement-correct replay
-- fixture
+- types
 - 2026-09-29 — ThetaData development window: E0 baseline, drafted hypotheses, power (in-sample; nothing registered)
 - Prospective execution validation — spx-prospective-v2-2026-10-02
 - pathlib
@@ -220,7 +219,7 @@
 - ndx02-fidelity-run.json
 - discover_options_strategy.py
 - Window C — the two token writers resolved (2026-08-08)
-- Dataset
+- test_review_20261215_finding11.py
 - .pool
 - ButterflyGuy AI Review State
 - yaml
@@ -229,10 +228,10 @@
 - files
 - test_instance_role.py
 - Live Runbook
-- report.py
+- test_weekend_review.py
 - continuation
 - Offline ThetaData research
-- quality.py
+- _filled_live_entry
 - run_live_performance_cron.sh
 - decision_rules
 - Compare Real vs Synthetic Chains
@@ -272,8 +271,8 @@
 - sessions/2026-07-13/clock.parquet
 - test_prospective_execution.py
 - sessions.parquet
-- forex_calendar.py
-- test_intent_faults_db.py
+- _assert_broker_state_matches_db
+- fill_aware/cli.py
 - reconcile_paper_settlements.py
 - _build_payload
 - spx_paired.py
@@ -288,7 +287,7 @@
 - _broker_event_log
 - spx_live_db.py
 - test_daily_report_card.py
-- _repair_filled_entry_intent
+- position_service.py
 - source_sha256
 - _redacted_order_audit
 - output_sha256
@@ -296,8 +295,8 @@
 - parent_hashes
 - ndx-strategy-development.md
 - SchwabGateway option-chain latency investigation (2026-09-04)
-- PostgresRecorder
-- pytest
+- rows_to_option_quotes
+- test_spx_live_settle_expired.py
 - NDX-01 reproducible baseline
 - Window F — the refresh token re-authorized, six days early (2026-08-08)
 - platform
@@ -309,8 +308,8 @@
 - daily_report_card_format.py
 - 2026-07-14 — data audit and research design
 - target
-- 2026-09-28 — stage 4: housekeeping, provider-independent vendor tooling, hypothesis rules (no vendor data)
-- ChainObservation
+- HistorySource
+- BrokerStateGate
 - exit_trials/PLAN.md
 - app_ndx
 - GatewayAuthoritativeMarketDataProvider
@@ -318,39 +317,39 @@
 - All 108 historical entries: executed exit experiments
 - Native gateway response and PostgreSQL research integration — 2026-10-15
 - Next-stage prompt: exact TimescaleDB validation and default-off NDX observer
-- manifest.json
-- parent_hashes
-- test_trade_chart.py
+- spx-exits-2026-09-12/manifest.json
+- fill_aware/accounting.py
+- AccountMonitor
 - Monitor cadence, exit confirmation and leg fetch: plan and pre-registration
-- session
+- Concurrent paper + live SPX: design
 - report_exit_mark_parity.py
 - timescaledb
-- test_research_quality.py
+- research/exit_pricing.py
 - butterfly-guy
 - config_xsp_protection.yaml
-- test_xsp_independent_reversion.py
+- install_shutdown_handler
 - test_collector_cadence.py
-- Butterfly Guy Research and Backtest Pipeline Review — 2026-09-27
-- simulate.py
+- test_position_quote_recovery.py
+- SessionLoader
 - platform
 - observer-runtime-v1/README.md
 - INITIALIZATION-CORRECTION-3.md
 - platform
-- health_monitor.py
+- _IntentTable
 - platform
 - Observer target validation and operational review — 2026-10-15
-- First token read, and a read-only container filesystem — 2026-08-06
-- Operator-named absolute token path
-- ExecutionSettings
+- parametrize
+- test_strategy_page.py
+- strategy_page.py
 - argparse
 - app_xsp
 - logging.py
-- AlertmanagerNotifier
+- trade_accounting.py
 - app_spx
 - parent_hashes
 - Option A deployment runbook — Helios, containerized
-- StrategySettings
-- session_ledger.py
+- OptionQuote
+- test_runtime_reconciles_fill_before_trade_insert_without_duplicate_entry
 - test_xsp_settlement_data.py
 - Implementation prompt: finish local ThetaData backtesting support
 - postgres_binary_sha256
@@ -360,14 +359,14 @@
 - ButterflyOrderBuilder
 - ci.yml
 - 2026-09-25 — direction-rule tests, live/backtest selection parity, and gap-input fix (development data only)
-- test_research_tieset.py
+- datetime
 - config_xsp.yaml
 - 2026-10-01 — trail start and breakeven floor (Ernie @0DTE comparison; development data only)
-- CsvDataLoader
+- test_exit_pricing.py
 - common.sh
 - quote_rules
 - ndx_observer_review
-- fly_settlement_value
+- Phases
 - assumptions
 - Prospective cohort validation, version 2
 - endpoint
@@ -382,18 +381,19 @@
 - 2. Phase A: evidence
 - versioned_artifact_sha256
 - test_research_mechanism.py
-- run_prospective_execution.py
+- run_export
 - environment
 - collector-phases-2026-10-21.md
 - INITIALIZATION-CORRECTION.md
 - environment
 - render_one_dte_report.py
 - test_gateway_order_book.py
+- GatewayAuthoritativeMarketDataProvider
 - strategy
-- test_xsp_batman_history.py
-- Concurrent paper + live SPX: design
+- 4. Quantitative assessment
+- statistics
 - Live exit order pricing: plan and pre-registration
-- app_spx
+- 3. ButterflyGuy-owned TimescaleDB data
 - Exact-SHA Deployment Proof - 2026-07-15
 - XSP Manual-Flatten Evidence - 2026-07-16
 - chain_cache.py
@@ -408,9 +408,9 @@
 - generate_live_performance.py
 - Implementation prompt: a designed position-monitor cadence, exit confirmation and leg fetch
 - run_schwab_fidelity_daily.sh
-- cli.py
+- research/cli.py
 - spot_ticks.parquet
-- get_time_regime
+- Butterfly Guy Code Review — 2026-09-25
 - config.yaml
 - max_cost_per_width
 - capture-20261123T160919Z/manifest.json
@@ -424,13 +424,14 @@
 - capture-20261123T164731Z/manifest.json
 - json
 - candidate.yaml
-- Ernie (@0DTE) comparison — variant plan (not run)
+- 1. Charles Schwab API
 - grafana-sql-cpu-2026-10-06.md
 - ExitNotifications
-- Concurrent paper + live SPX: Phase 0 verification
+- Phases 2–6: verified, not implemented
 - execution
 - strategy
-- Monitor cadence and exit confirmation: pilot-set results
+- December 1 supervised SPX test: reporting and replay handoff
+- test_xsp_realization_results.py
 - profit_management
 - SPX activation filters — retrospective study, 2026-10-18
 - docs/README.md
@@ -446,9 +447,9 @@
 - morning
 - Supervised SPX live pilot — November 11, 2026
 - docker-compose.spx-live.yml
-- gateway_minute_backfill.py
+- 3. Live execution and operational safety
 - SPXW end-of-day 1-DTE study — November 12, 2026
-- 2026-09-29 (later) — owner's decisions: no registration yet; stressed exits floored at $0
+- 12. Recommended development roadmap
 - environment
 - environment
 - services
@@ -470,12 +471,12 @@
 - capture-20261123T212008Z/manifest.json
 - providers
 - test_ndx_entry_coverage.py
-- test_research_sweep_ports.py
+- Independent review 2026-12-15: remediation tracker
 - strategy
 - profit_management
 - Implementation prompt: how the live exit order is priced
 - execution
-- get_source
+- parse_margin_equity
 - ThetaData durable backtesting execution — 2026-10-01
 - test_spx_live_pricing_report.py
 - Stage B recording preparation — isolated SQLite implementation
@@ -484,28 +485,28 @@
 - First observer capture — Monday 2026-10-19
 - contextlib
 - files
-- test_an_undrained_entry_keeps_even_a_flat_looking_bot_running
-- test_failed_verification_keeps_managing_a_fly_that_filled_meanwhile
+- test_live_entry_loop_halts_when_its_monitor_dies_of_any_error
+- _db_tool_calls
 - Documentation map
-- _up_files
+- _StatefulRiskQueries
 - healthcheck
-- test_failed_stop_keeps_health_monitoring_on
+- render_activation_report.py
 - Historical data management
 - strategy
 - files
 - files
 - files
 - Offline safety-drill record — 2026-07-13
-- test_failed_entry_halt_keeps_the_bot_managed_and_alerts_until_resolved
+- assert_paper_never_changed
 - profit_management
 - Implementation prompt: SPX session quality and exclusion ledger
 - Bounded causal use of independent NDX minute evidence
 - files
-- Proposed one-shot Helios capture — not activated
+- Work plan
 - profit_management
 - 2026-09-29 (later) — D4: gate 1's level calibrated on development data (Revision 4; nothing registered)
 - 2026-09-29 (later) — D9: the pre-registered holdout evaluation command (built; nothing run)
-- Path
+- XSP independent butterfly research — completed November 11–12, 2026
 - observer-weekend-install-v1/README.md
 - profit_management
 - round2.py
@@ -513,32 +514,32 @@
 - scrape_configs
 - 2026-09-28 — stage 3: event calendar, term-structure features, descriptive diagnostics, vendor readiness (development data only)
 - config_ndx.yaml
-- 2026-09-29 (later) — D2: a pass must also make money (gate 6, Revision 5; nothing registered)
+- 10. What ButterflyGuy does particularly well
 - 2026-10-02 — edge search: hold to settlement with a VIX floor (development + validation; nothing registered)
 - test_discrepancy_metric_labels_cover_every_declared_code
 - afternoon
 - test_entry_halt_alert_repeats_beside_an_earlier_health_problem
-- 2026-09-20 — SPX cash-settlement parity correction
-- 2026-09-29 (later) — D5: held trades settle on early closes (development re-run; nothing registered)
+- database-smoke.yml
+- Phase 2C — Review of 22f27c1
 - risk
 - files
-- __getattr__
-- main
+- test_commit_reply_loss_stays_unknown_until_inventory
+- TradeService
 - SchwabGateway order-book release full-session acceptance — 2026-09-01
 - late_morning
 - Research core
 - risk
 - strategy
 - files
-- Registration decision package — 2026-09 (for the owner; nothing is registered)
+- timescaledb
 - strategy
 - test_comparison_stats.py
-- Live order pricing: mid-walk entries and standing mid-walk exits
-- Next SPX sweep on vendor history — pre-registration DRAFT (not registered)
-- archive_cli.py
+- _redacted_order_audit
+- MemoryDatabase
+- volumes
 - execution
 - late_morning
-- test_db_pool_close.py
+- unittest_mock
 - profitprotector
 - late_morning
 - broker_intent_counts.jsonl
@@ -608,14 +609,14 @@
 - afternoon
 - execution
 - profitprotector
-- ThetaData backtesting readiness and completion plan
+- SPX 0-DTE Fill-Aware Offline Replay
 - DockerExecSource
-- report_selection_parity.py
-- load_report_gateway_settings
+- asyncpg
+- SPX prospective execution validation v2 registration
 - afternoon
 - entry
 - morning
-- Window E — C3 declined, and a live token-mount defect found and fixed (2026-08-08)
+- 17. The architecture has accumulated avoidable complexity
 - entry
 - late_morning
 - morning
@@ -631,66 +632,45 @@
 - collector
 - risk
 - NDX prospective provenance v1 — offline specification
-- test_non_shadowed_reads_are_pure_delegation
+- Equity candles and order-book recording
 - inventory
 - services
-- aiosignal@1.4.0
-- annotated-types@0.7.0
-- anyio@4.12.1
-- asyncpg@0.31.0
-- attrs@25.4.0
-- Authlib@1.7.1
-- beautifulsoup4@4.14.3
-- blinker@1.9.0
+- 5. Market data and replay integrity
+- Phase 1F (2026-12-16, local only)
+- PostgresSource
+- test_alertmanager_payload_has_stable_redacted_fingerprint
+- Phase 2D — Independent review of b529b87
+- market_data_access
+- test_gateway_config.py
+- _capture_alert
 - butterfly-guy@0.1.0
 - certifi@2026.2.25
-- charset-normalizer@3.4.5
-- click@8.3.1
-- curl_cffi@0.15.0
-- cycler@0.12.1
+- 1. System understanding
+- 9. Assessment of individual trading products
+- Phase 1D: corrections after Codex's review of Phase 1C (2026-12-16, local only)
+- next_session
 - dill@0.4.1
 - Flask@3.1.3
-- frozenlist@1.8.0
-- httpcore@1.0.9
-- httpx@0.28.1
-- idna@3.11
-- joserfc@1.6.4
+- test_activation_requires_readiness_not_just_a_live_metrics_port
+- aiohappyeyeballs@2.6.1
+- Jinja2@3.1.6
+- python-dateutil@2.9.0.post0
+- ruff@0.15.5
 - kiwisolver@1.5.0
-- markdown-it-py@4.0.0
+- schwab-gateway-sdk@0.8.0
 - matplotlib@3.10.9
 - mdurl@0.1.2
-- multidict@6.7.1
-- multiprocess@0.70.19
+- soupsieve@2.8.3
+- urllib3@2.6.3
 - multitasking@0.0.12
-- numpy@2.4.3
-- packaging@26.0
-- pandas@3.0.1
-- peewee@4.0.1
-- pillow@12.2.0
-- pluggy@1.6.0
-- prometheus_client@0.24.1
-- propcache@0.4.1
+- test_closeout_with_an_undrained_entry_leaves_live_running
 - protobuf@7.34.0
-- pyarrow@25.0.1
-- pycodestyle@2.14.0
 - pycparser@3.0
-- pydantic@2.12.5
-- pytest-asyncio@1.3.0
-- pytest-cov@7.0.0
-- python-dotenv@1.2.2
 - pytz@2026.1.post1
-- PyYAML@6.0.3
 - requests@2.33.1
-- rich@15.0.0
-- schwab-py@1.5.1
 - scipy@1.17.1
-- six@1.17.0
-- structlog@25.5.0
 - typing_extensions@4.15.0
 - typing-inspection@0.4.2
-- websockets@16.0
-- Werkzeug@3.1.6
-- yarl@1.23.0
 - yfinance@1.3.0
 - annotated-types@0.7.0
 - attrs@25.4.0
@@ -995,25 +975,25 @@
 1. `files` - 348 edges
 2. `r0` - 348 edges
 3. `files` - 348 edges
-4. `output_sha256` - 144 edges
+4. `ButterflyCandidate` - 150 edges
 5. `output_sha256` - 144 edges
-6. `source_sha256` - 143 edges
-7. `Dataset` - 140 edges
-8. `source_sha256` - 139 edges
-9. `ButterflyCandidate` - 134 edges
-10. `RunContext` - 123 edges
+6. `output_sha256` - 144 edges
+7. `source_sha256` - 143 edges
+8. `make_order_manager()` - 140 edges
+9. `source_sha256` - 139 edges
+10. `AppConfig` - 136 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `5.5 Historical minute CSVs` --references--> `CsvDataLoader`  [INFERRED]
-  docs/data-sources-inventory.md → src/butterfly_guy/backtest/csv_loader.py
-- `Facts and constraints to carry forward` --references--> `CsvDataLoader`  [INFERRED]
-  docs/research/thetadata-backtesting-implementation-prompt.md → src/butterfly_guy/backtest/csv_loader.py
-- `3.2 Sweeps rank on the wrong accounting and the wrong metric` --references--> `sharpe()`  [INFERRED]
-  docs/reviews/2026-09-27-research-pipeline-review.md → src/butterfly_guy/backtest/metrics.py
-- `Start-date correction before the first cohort` --references--> `CohortSpec`  [INFERRED]
-  docs/research/strategy-discovery-journal.md → src/butterfly_guy/backtest/prospective_execution.py
-- `Phase 4: link the stages` --references--> `evaluate_gates()`  [INFERRED]
-  docs/research/workflow-unification-plan.md → src/butterfly_guy/backtest/prospective_execution.py
+- `10. Contract identity insufficiently validated (Phase 2)` --references--> `select_strike_contract()`  [INFERRED]
+  docs/reviews/2026-12-15-remediation-tracker.md → src/butterfly_guy/data/chain_utils.py
+- `Runtime boundaries` --references--> `GatewayAuthoritativeMarketDataProvider`  [INFERRED]
+  docs/architecture/schwab-gateway-current-status.md → src/butterfly_guy/data/providers.py
+- `Phase 1 — provider boundary` --references--> `SchwabClientWrapper`  [INFERRED]
+  docs/archive/schwab-gateway/architecture/schwab-gateway-migration.md → src/butterfly_guy/data/schwab_client.py
+- `Repository Findings` --references--> `SchwabClientWrapper`  [INFERRED]
+  docs/archive/schwab-gateway/CODEX_STATE.md → src/butterfly_guy/data/schwab_client.py
+- `Phase 3: implementation and rollout (after approval)` --references--> `SchwabClientWrapper`  [INFERRED]
+  docs/research/monitor-cadence-exit-design-prompt.md → src/butterfly_guy/data/schwab_client.py
 
 ## Import Cycles
 - None detected.
@@ -1025,7 +1005,7 @@
 - **hyperedge:logo_brand_system** — brand:butterflyguy, visual:butterfly_mark, visual:network_geometry, visual:cyan_purple_gradient, visual:dark_background [INFERRED 0.80]
 - **Monitoring Stack** — infra_prometheus_butterfly_scrapes, infra_grafana_provisioning_datasources_datasources_prometheus, infra_grafana_provisioning_datasources_datasources_timescaledb, infra_grafana_provisioning_dashboards_dashboards_butterfly_provider [INFERRED 0.86]
 
-## Communities (987 total, 399 thin omitted)
+## Communities (979 total, 378 thin omitted)
 
 ### Community 0 - "source_sha256"
 Cohesion: 0.01
@@ -1041,39 +1021,39 @@ Nodes (348): raw/build_report.py, raw/coverage.csv, raw/coverage.sql, raw/deploy
 
 ### Community 3 - "test_order_manager.py"
 Cohesion: 0.07
-Nodes (118): LiveSpread, PartialFillError, _assert_one_order_at_a_time(), broker_fill(), _exit_limits_for_bids(), _exit_limits_for_rule(), fake_clock(), filled_order() (+110 more)
+Nodes (123): LiveSpread, PartialFillError, _assert_one_order_at_a_time(), broker_fill(), _exit_limits_for_bids(), _exit_limits_for_rule(), fake_clock(), filled_order() (+115 more)
 
-### Community 4 - "PositionService"
-Cohesion: 0.04
-Nodes (67): Verification results, M10 — Live settlement wait has no bound, and post-close failures surface late, clear_readiness(), readiness_snapshot(), TradeRecord, send_async(), _expired_trade_has_broker_settlement(), broker_cash_settlement_from_transactions() (+59 more)
+### Community 4 - "test_position_service_settlement.py"
+Cohesion: 0.08
+Nodes (42): BrokerCashSettlement, _run_one_poll(), test_each_monitor_start_appends_its_quote_path(), test_provenance_write_failure_cannot_stop_monitoring(), _candle(), _live_fly_candidate(), _live_fly_trade(), _monitor_patches() (+34 more)
 
 ### Community 5 - "exits.py"
-Cohesion: 0.06
-Nodes (28): ProfitProtectorSettings, TimeRegime, effective_drawdown_threshold(), ProfitPolicyDecision, profitprotector_floor_decision(), AbsoluteLossStop, config_exit_rules(), ExitDecision (+20 more)
+Cohesion: 0.05
+Nodes (22): AbsoluteLossStop, config_exit_rules(), ExitDecision, monitor(), MonitorState, Observation, PreCloseExit, StopLoss (+14 more)
 
-### Community 6 - "DatabasePool"
-Cohesion: 0.12
-Nodes (27): trade_pnl_dollars(), _load_trade(), main(), build_entry_chart_png(), build_exit_chart_png(), ButterflyChartSpec, candles_to_series(), _draw_mark_panel() (+19 more)
+### Community 6 - "trade_chart.py"
+Cohesion: 0.09
+Nodes (37): build_entry_chart_png(), build_exit_chart_png(), ButterflyChartSpec, candles_to_series(), _draw_mark_panel(), _draw_spot_panel(), _draw_strike_overlays(), entry_chart_window() (+29 more)
 
 ### Community 7 - "butterfly_gateway_acceptance.py"
 Cohesion: 0.14
 Nodes (14): _endpoints(), test_identity_checks_paper_gateway_and_no_shadow_invariants(), test_preopen_accepts_retried_market_data_unavailable(), test_preopen_allows_documented_after_hours_strategy_readiness(), test_preopen_never_suppresses_other_endpoint_failures(), test_preopen_rejects_every_other_readiness_failure(), endpoint_violations(), http_json() (+6 more)
 
-### Community 8 - "test_research_learning.py"
-Cohesion: 0.15
-Nodes (13): Variant, _ctx(), _decisions(), _loader(), Probe, _quiet(), _Recording, test_a_learning_rule_cannot_decide_without_the_runner_history() (+5 more)
+### Community 8 - "test_review_20261215_phase1b.py"
+Cohesion: 0.06
+Nodes (70): _recovered_trade_record(), ExitPersistenceError, _closed_by(), _closing(), _exit_reason(), _handoffs(), _persisting(), _reads() (+62 more)
 
-### Community 9 - "research/exit_pricing.py"
-Cohesion: 0.08
-Nodes (24): Candidate, fly_quotes(), max_gap(), Outcome, path_from(), qualifies(), select(), simulate() (+16 more)
+### Community 9 - "exit_ladder_pricing_study.py"
+Cohesion: 0.20
+Nodes (13): build_exits(), cmd_extract(), cmd_run(), _csv(), main(), _polls_sql(), _read(), replay_415() (+5 more)
 
 ### Community 10 - "synthetic_chain.py"
-Cohesion: 0.10
+Cohesion: 0.09
 Nodes (20): bs_call_price(), bs_delta(), bs_gamma(), bs_put_price(), bs_theta(), bs_vega(), _d1(), _d2() (+12 more)
 
 ### Community 11 - "test_gateway_shadow_reads.py"
-Cohesion: 0.12
-Nodes (29): ShadowComparingMarketDataProvider, test_shadow_failure_is_observed_without_changing_the_direct_result(), chain_response(), _comparisons(), _discrepancies(), RecordingGateway, spot_response(), test_a_direct_payload_that_cannot_be_summarized_is_a_parsing_discrepancy() (+21 more)
+Cohesion: 0.13
+Nodes (26): Multi-Agent Review Remediation (offline, still unwired), chain_response(), _comparisons(), _discrepancies(), RecordingGateway, spot_response(), test_a_direct_payload_that_cannot_be_summarized_is_a_parsing_discrepancy(), test_a_disabled_shadow_records_no_metrics_at_all() (+18 more)
 
 ### Community 12 - "r0"
 Cohesion: 0.01
@@ -1087,41 +1067,37 @@ Nodes (121): source_sha256, pyproject.toml, src/butterfly_guy/backtest/_cache_ut
 Cohesion: 0.11
 Nodes (31): _atm_straddle(), Bar, _bar(), _breadth(), collect_spx_snapshot(), _daily_bars(), _fly_sample(), format_spx_snapshot() (+23 more)
 
-### Community 15 - "ndx02-continuation-run-01.json"
-Cohesion: 0.06
-Nodes (33): command, config_sha256, created_utc, coverage@7.13.4, cryptography@47.0.0, frozendict@2.4.7, iniconfig@2.3.0, itsdangerous@2.2.0 (+25 more)
-
 ### Community 16 - "Schwab Gateway Credential Proof"
-Cohesion: 0.06
-Nodes (33): Accepted runtime-baseline proof adapter, Candidate capture safety stop — 2026-08-05, Candidate failure diagnosis and scope correction, Candidate new-baseline capture remediation, Command, Compose-hash ambiguity remediation, Content-verified mount result — 2026-08-05, Corrected candidate capture safety stop — 2026-08-05 (+25 more)
+Cohesion: 0.05
+Nodes (43): Accepted runtime-baseline proof adapter, Candidate capture safety stop — 2026-08-05, Candidate failure diagnosis and scope correction, Candidate new-baseline capture remediation, Command, Compose-hash ambiguity remediation, Content-verified mount result — 2026-08-05, Corrected candidate capture safety stop — 2026-08-05 (+35 more)
 
-### Community 17 - "test_research_session_ledger.py"
-Cohesion: 0.10
-Nodes (17): cmd_cache_inputs(), dataset_hash(), Manifest, test_v1_manifest_loads_and_resaves_byte_identically(), evidence(), reconcile(), save(), test_audit_import_supporting_conflict_is_visible() (+9 more)
+### Community 17 - "dataset.py"
+Cohesion: 0.04
+Nodes (55): `DataSource` adapter spec, cmd_cache_inputs(), chain_to_table(), dataset_hash(), dense_chain_from_rows(), Manifest, session_dir(), SessionChain (+47 more)
 
 ### Community 18 - "test_research_protocol.py"
-Cohesion: 0.07
-Nodes (35): _blocks(), calibrate_gate1(), check_fitted(), check_registered(), check_rerun(), describe(), gates(), markdown_section() (+27 more)
+Cohesion: 0.06
+Nodes (45): 4. Metric and decision rule (fixed in advance), Baseline, Data and split (fixed now, before any vendor data is seen), Hypotheses, Next SPX sweep on vendor history — pre-registration DRAFT (not registered), Out of scope for this sweep, Primary metric and gate, block_bootstrap_indices() (+37 more)
 
 ### Community 19 - "schwab_gateway_session_soak.py"
-Cohesion: 0.11
-Nodes (34): Prepared read-only tools, adjudicate_transient_non_200(), assert_production_identity(), background_context(), cache_consistency_result(), canonical_market_data(), _confirm_surfaces(), _filtered_gateway_logs() (+26 more)
+Cohesion: 0.07
+Nodes (55): Prepared read-only tools, Path, adjudicate_transient_non_200(), assert_production_identity(), background_context(), cache_consistency_result(), canonical_market_data(), _confirm_surfaces() (+47 more)
 
 ### Community 20 - "et_us"
-Cohesion: 0.08
-Nodes (32): Volatility term structure, default_cache_root(), DailyVol, IntradayVol, daily_table(), export_daily(), ingest_intraday(), intraday_table() (+24 more)
+Cohesion: 0.06
+Nodes (35): Definitions (shared), default_cache_root(), EventCalendar, DailyVol, IntradayVol, SessionFeatures, daily_table(), export_daily() (+27 more)
 
-### Community 21 - "check_ndx_target_restore.py"
-Cohesion: 0.11
-Nodes (13): Activation and rollback review — pending facts, Concrete consumer and identities, Ledger units, drops and recovery, Lifecycle, bounds and permissions, Proposed capture, retention and restore — not activated, Registered verification and reproduction, TimescaleDB and default-off NDX observer — implementation review, Upstream ownership and unchanged research gates (+5 more)
+### Community 21 - "TimescaleDB and default-off NDX observer — implementation review"
+Cohesion: 0.17
+Nodes (9): Activation and rollback review — pending facts, Ledger units, drops and recovery, Lifecycle, bounds and permissions, Proposed capture, retention and restore — not activated, Registered verification and reproduction, TimescaleDB and default-off NDX observer — implementation review, Upstream ownership and unchanged research gates, services (+1 more)
 
 ### Community 23 - "export.py"
-Cohesion: 0.13
-Nodes (20): What is wrong today (verified 2026-10-04 by reading the code), bars_changes(), _bars_key(), chain_sql(), clock_sql(), daily_bars_sql(), DataSource, export_session() (+12 more)
+Cohesion: 0.20
+Nodes (14): What is wrong today (verified 2026-10-04 by reading the code), bars_changes(), _bars_key(), chain_sql(), clock_sql(), daily_bars_sql(), _git_sha(), _history_entry() (+6 more)
 
 ### Community 24 - "reports/daily_report_card.py"
-Cohesion: 0.14
-Nodes (27): AccountBalances, ActivitySummary, build_daily_report_card(), CashMovement, count_rejected_orders(), detect_problems(), _extract_order_id(), _extract_trade_leg() (+19 more)
+Cohesion: 0.15
+Nodes (25): AccountBalances, ActivitySummary, build_daily_report_card(), CashMovement, count_rejected_orders(), detect_problems(), _extract_order_id(), _extract_trade_leg() (+17 more)
 
 ### Community 25 - "ndx_baseline.py"
 Cohesion: 0.10
@@ -1131,37 +1107,37 @@ Nodes (37): coverage(), event_accounting(), exit_prices(), fill_after(), identit
 Cohesion: 0.06
 Nodes (31): command, config_sha256, created_utc, attrs@25.4.0, cryptography@47.0.0, frozendict@2.4.7, Jinja2@3.1.6, markdown-it-py@4.0.0 (+23 more)
 
-### Community 27 - "realization.py"
-Cohesion: 0.09
-Nodes (39): Series, entry(), path(), fly_path(), research_entry(), stamp(), test_accepted_entry_without_old_exit_remains_eligible_for_center_realization(), test_geometry_reports_internal_parquet_microsecond_gap_in_seconds() (+31 more)
+### Community 27 - "pandas"
+Cohesion: 0.04
+Nodes (88): test_all_losing_sample_has_no_top_winners(), test_history_is_prior_only_and_resets_across_missing_history(), test_losses_avoided_are_separate_from_winners_missed_and_no_trade_days(), test_missing_feature_keeps_trade_and_comparator_boundary_is_exact(), test_early_close_expiry_timestamp_and_zero_direction_exclusions(), test_dst_weeks_are_listed_and_the_minute_file_crosscheck_reports_differences(), proxy(), test_excursion_needs_full_range_from_midpoint_and_later_reversal() (+80 more)
 
 ### Community 28 - "Registry"
-Cohesion: 0.10
-Nodes (24): cmd_port(), HoldoutSealedError, verify_unseal(), _canonical(), record_hash(), Registry, RegistryError, _append() (+16 more)
+Cohesion: 0.13
+Nodes (17): _canonical(), record_hash(), Registry, RegistryError, _append(), test_catalog_fails_on_a_broken_chain(), test_catalog_lists_hashes_registries_and_counts(), test_history_counts_events_for_the_exact_definition() (+9 more)
 
-### Community 29 - "history.py"
-Cohesion: 0.04
-Nodes (41): The holdout (`holdout.py`), 2026-09-28 — stage 5: corrected data decision, housekeeping, ThetaData readiness (stubbed), H-TS1 mechanism check (development window, descriptive), Data decision (corrected), H-TS1 mechanism check (DESCRIPTIVE — development window — not a rule evaluation), Housekeeping, ThetaData readiness (stubbed, nothing bought, nothing downloaded), _age_fields(), build_session() (+33 more)
+### Community 29 - "Dataset"
+Cohesion: 0.03
+Nodes (94): Fidelity validation (`validate.py`), The adapter (`history.py`), The holdout evaluation (`protocol.py`, `holdout`; D9, built 2026-09-29), The holdout (`holdout.py`), Vendor history (ThetaData, subscribed 2026-09-28), add_commands(), _artifact(), _clean() (+86 more)
 
 ### Community 30 - "test_risk_engine.py"
 Cohesion: 0.25
 Nodes (15): make_risk_engine(), test_can_trade_blocks_low_buying_power(), test_can_trade_blocks_quantity_above_max_position_size(), test_can_trade_halted(), test_can_trade_market_closed(), test_can_trade_max_loss(), test_can_trade_max_trades(), test_can_trade_ok() (+7 more)
 
-### Community 31 - "dependencies"
-Cohesion: 0.06
-Nodes (35): dependencies, aiohappyeyeballs@2.6.1, aiohttp@3.13.5, autopep8@2.3.2, cffi@2.0.0, contourpy@1.3.3, fonttools@4.63.0, h11@0.16.0 (+27 more)
+### Community 31 - "ndx02-continuation-run-01.json"
+Cohesion: 0.02
+Nodes (139): command, config_sha256, created_utc, dependencies, aiohttp@3.13.5, aiosignal@1.4.0, annotated-types@0.7.0, anyio@4.12.1 (+131 more)
 
 ### Community 32 - "ProfitStateMachine"
-Cohesion: 0.11
-Nodes (31): QuoteQualitySettings, PositionState, ExitSignal, ProfitState, ProfitStateMachine, test_actual_instrument_monitor_path_reproduces_signal_but_minute_path_does_not(), replay(), test_xsp_candidate_protects_october_8_giveback_after_confirmation() (+23 more)
+Cohesion: 0.14
+Nodes (28): QuoteQualitySettings, ExitSignal, ProfitState, ProfitStateMachine, test_xsp_candidate_protects_october_8_giveback_after_confirmation(), make_pos(), make_settings(), test_absolute_loss_stop_fires_without_profit_tent() (+20 more)
 
 ### Community 33 - "test_run_backtest_db.py"
-Cohesion: 0.09
-Nodes (18): fetch_prev_close(), _fitted_density_counts(), _print_pnl_histogram(), _DailyBarConnection, test_entry_window_direction_ma_uses_sma_of_prior_closes(), test_entry_window_skips_stale_vix_and_uses_first_fresh_snapshot(), fake_vix(), test_fitted_density_counts_returns_bucket_heights() (+10 more)
+Cohesion: 0.08
+Nodes (19): fetch_prev_close(), _fitted_density_counts(), _print_pnl_histogram(), _DailyBarConnection, test_entry_window_direction_ma_uses_sma_of_prior_closes(), test_entry_window_skips_stale_vix_and_uses_first_fresh_snapshot(), fake_vix(), test_fitted_density_counts_returns_bucket_heights() (+11 more)
 
 ### Community 34 - "MinuteBar"
-Cohesion: 0.07
-Nodes (13): load_day(), _parse_bar(), MinuteBar, select_direction_bar(), BiasScoreFilter, RegimeFilter, make_bar(), make_pre_entry_bars() (+5 more)
+Cohesion: 0.06
+Nodes (20): Constraints, D — direction, Data route (pending owner decision), E — entry trigger (structural levels), Ernie (@0DTE) comparison — variant plan (not run), Ernie's rules, as stated, Order, P — strike placement (+12 more)
 
 ### Community 35 - "output_sha256"
 Cohesion: 0.01
@@ -1169,27 +1145,23 @@ Nodes (144): output_sha256, contract.json, input.json, input-response.json, meas
 
 ### Community 36 - "research/shadow.py"
 Cohesion: 0.10
-Nodes (23): Shadow on the open cohort, canonical_hash(), sha256_text(), trade_key(), check_records(), CohortLedger, default_ref(), _git() (+15 more)
+Nodes (24): Shadow on the open cohort, canonical_hash(), sha256_text(), trade_key(), check_records(), CohortLedger, compare_with_cohort(), default_ref() (+16 more)
 
 ### Community 37 - "test_trade_service.py"
-Cohesion: 0.08
-Nodes (40): _session_open_from_intraday_candles(), _attempt_on(), _bid_quote(), _blocked_payloads(), _candle(), _filled_live_entry(), _fly(), _lock_service() (+32 more)
-
-### Community 38 - "simulation_engine.py"
-Cohesion: 0.07
-Nodes (23): setup_logging(), main(), parse_args(), print_help(), fmt_candidate(), get_prev_close(), get_vix(), load_bars_from_db() (+15 more)
+Cohesion: 0.12
+Nodes (25): _session_open_from_intraday_candles(), fly(), _attempt_on(), _blocked_payloads(), _candle(), _fly(), _lock_service(), _prev_close_service() (+17 more)
 
 ### Community 39 - "Codex Project State"
 Cohesion: 0.05
-Nodes (36): C3 default-off deployment and gateway hardening (2026-08-10), Candidate-feed authentication proven (2026-08-10), Candidate-feed hot reload built locally (2026-08-10, NOT deployed), Candidate-feed hot reload deployed (2026-08-10T16:54:27Z), Codex Project State, Correction 1 — A3 as written cannot work on Helios, Correction 2 — `easy_client` silently no-ops the re-authorization, Correction to Window H part 1 (+28 more)
+Nodes (41): C3 default-off deployment and gateway hardening (2026-08-10), Candidate-feed authentication proven (2026-08-10), Candidate-feed hot reload built locally (2026-08-10, NOT deployed), Candidate-feed hot reload deployed (2026-08-10T16:54:27Z), Codex Project State, Correction 1 — A3 as written cannot work on Helios, Correction 2 — `easy_client` silently no-ops the re-authorization, Correction to Window H part 1 (+33 more)
 
-### Community 40 - "DayMarket"
+### Community 40 - "ndx_width_study.py"
 Cohesion: 0.08
-Nodes (13): DayMarket, all_days(), arm_config(), base_config(), build_chain(), chunk(), file_for(), last_at_or_before() (+5 more)
+Nodes (16): Phase 1: code (no data pulled), round_to_seconds(), Series, _et_to_utc_us(), pnl(), all_days(), arm_config(), base_config() (+8 more)
 
 ### Community 41 - "fidelity.py"
-Cohesion: 0.08
-Nodes (21): Accumulator, Agreement, _bucket(), compare_session(), fly_widths(), FlyStats, _fmt(), Hist (+13 more)
+Cohesion: 0.04
+Nodes (46): Baseline (required in PR 1), Build on what exists, Deliver, Part C: daily Schwab-vs-ThetaData fidelity check (PR 1), Tests, Accumulator, Agreement, _bucket() (+38 more)
 
 ### Community 42 - "Schwab Gateway Migration Plan"
 Cohesion: 0.09
@@ -1200,8 +1172,8 @@ Cohesion: 0.02
 Nodes (108): source_sha256, pyproject.toml, src/butterfly_guy/backtest/_cache_utils.py, src/butterfly_guy/backtest/chain_cache.py, src/butterfly_guy/backtest/csv_loader.py, src/butterfly_guy/backtest/data_loader.py, src/butterfly_guy/backtest/db_loader.py, src/butterfly_guy/backtest/execution_accounting.py (+100 more)
 
 ### Community 44 - "observer"
-Cohesion: 0.05
-Nodes (39): create_host_path, path, required, NDX_OBSERVER_CONTEXT_FILE, NDX_OBSERVER_ENABLED, NDX_OBSERVER_GATEWAY_URL, driver, options (+31 more)
+Cohesion: 0.08
+Nodes (26): path, required, NDX_OBSERVER_CONTEXT_FILE, NDX_OBSERVER_ENABLED, NDX_OBSERVER_GATEWAY_URL, driver, options, cap_drop (+18 more)
 
 ### Community 45 - "ndx02-native-postgres-run.json"
 Cohesion: 0.05
@@ -1213,7 +1185,7 @@ Nodes (39): create_host_path, path, required, NDX_OBSERVER_CONTEXT_FILE, NDX_OBS
 
 ### Community 47 - "equity_trade_chart.py"
 Cohesion: 0.13
-Nodes (29): TradeResult, build_equity_trade_chart_png(), chartable_equity_trades(), _compact_volume(), _draw_candles(), _draw_depth_overlay(), _draw_viewfinder(), _draw_volume() (+21 more)
+Nodes (28): TradeResult, build_equity_trade_chart_png(), chartable_equity_trades(), _compact_volume(), _draw_candles(), _draw_depth_overlay(), _draw_viewfinder(), _draw_volume() (+20 more)
 
 ### Community 48 - "output_sha256"
 Cohesion: 0.01
@@ -1224,12 +1196,12 @@ Cohesion: 0.05
 Nodes (40): source_hashes, pyproject.toml, src/butterfly_guy/backtest/chain_cache.py, src/butterfly_guy/backtest/data_loader.py, src/butterfly_guy/backtest/db_loader.py, src/butterfly_guy/backtest/execution_accounting.py, src/butterfly_guy/backtest/__init__.py, src/butterfly_guy/backtest/metrics.py (+32 more)
 
 ### Community 50 - "test_position_quote_recovery.py"
-Cohesion: 0.17
-Nodes (27): held_leg_evidence(), candidate(), chain_quotes(), observation(), response(), shadow(), test_completed_shadow_samples_are_rate_limited(), test_held_leg_records_the_filtered_quote_instead_of_losing_its_evidence() (+19 more)
+Cohesion: 0.25
+Nodes (17): held_leg_evidence(), candidate(), chain_quotes(), shadow(), test_completed_shadow_samples_are_rate_limited(), test_held_leg_records_the_filtered_quote_instead_of_losing_its_evidence(), test_missing_contract_and_chain_failure_are_distinct(), test_position_monitor_never_values_or_exits_using_shadow_prices() (+9 more)
 
-### Community 51 - "ButterflyCandidate"
-Cohesion: 0.03
-Nodes (90): Models and SDK coupling, W — widths (decided: apply live after the cohort endpoint), Evidence, Decision profiles, AppConfig, EntrySettings, VixWidthBucket, ButterflyCandidate (+82 more)
+### Community 51 - "run_paper_replay.py"
+Cohesion: 0.11
+Nodes (27): _butterfly_value(), _compute_spread(), detect_complete_days(), _elapsed(), EntryDecision, _et(), get_prev_close(), get_vix() (+19 more)
 
 ### Community 52 - "Target Trading Platform"
 Cohesion: 0.12
@@ -1244,39 +1216,39 @@ Cohesion: 0.10
 Nodes (20): A0 — Snapshot (read-only), A1 — Disable the keepalive, A2 — Stop the three trading services, A3 — Re-authorize, A4 — Verify the new document, A5 — Start the three services, A6 — Restore the keepalive, A7 — Verify (+12 more)
 
 ### Community 55 - "load_config"
-Cohesion: 0.06
-Nodes (37): Acquisition actually performed, Conditional end-to-end confirmation, Offline reproduction, Output map, Replay rules and costs, Reproduce the SPX exit-policy experiment, load_config(), ProfitManagementSettings (+29 more)
+Cohesion: 0.08
+Nodes (28): AppConfig, _regimes(), test_account_monitor_default_owner_is_paper_spx(), test_account_monitor_defaults_and_environment_optout(), test_account_monitor_environment_optout_overrides_yaml(), test_account_monitor_explicit_owner_override(), test_account_monitor_rejects_invalid_floor(), test_checked_in_configs_keep_default_regime_bounds() (+20 more)
 
 ### Community 56 - "strategy_parameters"
 Cohesion: 0.07
 Nodes (30): strategy_parameters, afternoon_dd, allow_late_entry_fallback, asset, bull_call_bias, csv, dd_schedule, direction (+22 more)
 
 ### Community 57 - "weekend_review.py"
-Cohesion: 0.07
-Nodes (51): TradePoint, load_fly_marks(), load_spot_series(), spot_rows_to_candles(), build_eod_chart_for_row(), calendar_month_to_date(), closed_trades_to_points(), fetch_closed_trades() (+43 more)
+Cohesion: 0.14
+Nodes (27): TradePoint, load_fly_marks(), build_eod_chart_for_row(), calendar_month_to_date(), closed_trades_to_points(), fetch_closed_trades(), format_chart_subtitle(), format_combined_performance_caption() (+19 more)
 
 ### Community 58 - "source_sha256"
 Cohesion: 0.01
 Nodes (139): source_sha256, pyproject.toml, src/butterfly_guy/backtest/_cache_utils.py, src/butterfly_guy/backtest/chain_cache.py, src/butterfly_guy/backtest/csv_loader.py, src/butterfly_guy/backtest/data_loader.py, src/butterfly_guy/backtest/db_loader.py, src/butterfly_guy/backtest/execution_accounting.py (+131 more)
 
 ### Community 59 - "NDX strategy development — living research plan"
-Cohesion: 0.06
-Nodes (36): 2026-10-15 — Living plan established, 2026-10-15 — Native gateway preservation and asyncpg research integration, 2026-10-15 — NDX-01 reproducible reference and coverage audit, 2026-10-15 — NDX-02 bounded execution/accounting attribution, 2026-10-15 — NDX-02 constituent fidelity and causal-use specification, 2026-10-15 — NDX-02 independent minute continuation import/cadence audit, 2026-10-15 — Prospective provenance contract and offline checker, 2026-10-15 — Stage B local recording implementation and source review (+28 more)
+Cohesion: 0.07
+Nodes (28): 2026-10-15 — Living plan established, 2026-10-15 — Native gateway preservation and asyncpg research integration, 2026-10-15 — NDX-01 reproducible reference and coverage audit, 2026-10-15 — NDX-02 bounded execution/accounting attribution, 2026-10-15 — NDX-02 constituent fidelity and causal-use specification, 2026-10-15 — NDX-02 independent minute continuation import/cadence audit, 2026-10-15 — Prospective provenance contract and offline checker, 2026-10-15 — Stage B local recording implementation and source review (+20 more)
 
-### Community 60 - "numpy"
-Cohesion: 0.05
-Nodes (57): test_all_losing_sample_has_no_top_winners(), test_history_is_prior_only_and_resets_across_missing_history(), test_losses_avoided_are_separate_from_winners_missed_and_no_trade_days(), test_missing_feature_keeps_trade_and_comparator_boundary_is_exact(), test_fly_quotes_and_stand_in_signals(), test_dense_grid_keeps_unrecorded_quotes_missing(), test_delayed_entry_after_cutoff_cannot_exit_backwards_in_time(), test_ending_data_before_setup_cutoff_is_unknown_not_no_trade() (+49 more)
+### Community 60 - "test_xsp_quote_evidence.py"
+Cohesion: 0.16
+Nodes (19): quote(), test_all_legs_must_have_necessary_closing_sides_for_unused_only_classification(), test_body_zero_bid_no_size_is_unused_for_buy_to_close(), test_missing_first_trigger_fill_does_not_use_trigger_or_after_cutoff(), test_missing_invalid_and_no_quote_are_different_reasons(), test_prefix_gap_audits_missing_minutes_not_recovery_timestamp(), test_proxy_missing_pairs_is_not_inferred_from_held_leg_validity(), test_reason_counts_are_snapshot_not_multiplied_by_legs() (+11 more)
 
 ### Community 61 - "Standalone SchwabGateway Extraction Plan"
 Cohesion: 0.10
 Nodes (19): Fixed defaults, Legacy-retirement approval packet — drafted, not executable, Phase 0 — Baseline and safety record, Phase 1 — Create the standalone repository, Phase 2 — Remove program-specific coupling, Phase 3 — Package and contract parity, Phase 4 — Prepare ButterflyGuy to consume shared packages, Phase 5 — Parallel Helios candidate (+11 more)
 
 ### Community 62 - "SchwabClientWrapper"
-Cohesion: 0.04
-Nodes (59): Authentication and token lifecycle, Shared-token risk, Candidate-feed reload follow-up (2026-08-10), Deployment addendum (2026-08-10), Production marker-change proof (2026-08-10), Recommendation, Reducing the weekly re-authorization cost — a scoping question, Stale-writer follow-up (2026-08-10) (+51 more)
+Cohesion: 0.03
+Nodes (73): Assumptions requiring verification, Authentication and token lifecycle, Configuration, secrets, and deployment assumptions, Current Schwab Integration, Database and messaging dependencies, Direct SDK construction and imports, Discord and operational dependencies, Equity and research paths (+65 more)
 
 ### Community 63 - "test_position_monitoring.py"
-Cohesion: 0.19
+Cohesion: 0.18
 Nodes (15): _candidate(), _gateway_contract(), _post_exit_service(), _quotes(), _service(), test_eod_chart_includes_the_trades_fly_marks(), test_intermittent_missing_held_leg_degrades_then_recovers_without_broker_write(), get_option_chain() (+7 more)
 
 ### Community 64 - "ndx02-recording-run-01.json"
@@ -1289,18 +1261,18 @@ Nodes (20): acquisition-complete.json, acquisition-start.json, cohort.json, cont
 
 ### Community 66 - "RunContext"
 Cohesion: 0.03
-Nodes (78): What the definition hash covers, Hypothesis rules (implemented, not registered), Rules that learn, ATMEntry, baseline_window(), BaselineEntry, BothSides, cached_entries() (+70 more)
+Nodes (96): Decisions only the owner can make, H-EV1 — skip pre-entry releases (`HEV1`), H-LV1 — skip low-VIX calls (`HLV1`), H-SN1 — σ-normalised selector (`HSN1`), H-TS1 — rich one-day implied (`HTS1`), Optional H-EV2 — skip FOMC statement days (not implemented), Registration decision package — 2026-09 (for the owner; nothing is registered), What the definition hash covers (+88 more)
 
 ### Community 67 - "OptionChainCollector"
-Cohesion: 0.04
-Nodes (31): Equity and research paths, Market-data flow, Primary options runtime, Dependency map, 1. Background claims: confirmed, corrected, new, M5 — Chain parser takes `options[0]` per strike with no root filter (Needs verification), iter_chain_options(), next_tick() (+23 more)
+Cohesion: 0.05
+Nodes (18): Dependency map, 2.1 Chain call sites (SPX), Provider, PositionDataSettings, next_tick(), OptionChainCollector, fetch_chain(), _wall_clock() (+10 more)
 
 ### Community 68 - "ndx02-recording-run-02.json"
 Cohesion: 0.07
 Nodes (28): command, config_sha256, created_utc, aiohttp@3.13.5, blinker@1.9.0, charset-normalizer@3.4.5, kiwisolver@1.5.0, pandas@3.0.1 (+20 more)
 
 ### Community 69 - "sim.py"
-Cohesion: 0.07
+Cohesion: 0.06
 Nodes (47): baseline_entry(), open_spot(), bucket(), main(), directions(), ema(), hma_series(), hourly_closes_before() (+39 more)
 
 ### Community 70 - "exit_trials/manifest.json"
@@ -1316,8 +1288,8 @@ Cohesion: 0.14
 Nodes (22): database(), vix(), row(), summary(), test_all_winning_sample_passes_profit_factor_gate(), test_cash_settlement_equals_cohort_under_every_model(), test_chronological_order_controls_drawdown_and_stop(), test_drawdown_exactly_at_limit_does_not_stop() (+14 more)
 
 ### Community 73 - "re"
-Cohesion: 0.18
-Nodes (19): test_migrations_add_decision_log_underlying_column(), bea_releases(), bls_releases(), capture_date(), Fetcher, fomc_rows(), hhmm(), main() (+11 more)
+Cohesion: 0.08
+Nodes (35): _cell_text(), _fetch_calendar_html(), fetch_usd_events(), ForexEvent, _format_event_line(), format_usd_calendar_text(), _impact_from_row(), _parse_day_label() (+27 more)
 
 ### Community 74 - "launch_schwab_gateway_session_soak_20260904.sh"
 Cohesion: 0.13
@@ -1328,8 +1300,8 @@ Cohesion: 0.05
 Nodes (43): dependencies, aiohappyeyeballs@2.6.1, anyio@4.12.1, asyncpg@0.31.0, blinker@1.9.0, certifi@2026.2.25, cryptography@47.0.0, fonttools@4.63.0 (+35 more)
 
 ### Community 76 - "Branch Review and Integration Plan"
-Cohesion: 0.11
-Nodes (17): Branch Review and Integration Plan, Decision and Findings Log, Delegated Workstreams, Final Integration Gates, Frozen Starting Snapshot, Initial Verification Baseline, Progress, Proposed Integration Shape (+9 more)
+Cohesion: 0.09
+Nodes (21): Branch Review and Integration Plan, Consolidated Validated Findings, Decision and Findings Log, Delegated Workstreams, Final Integration Gates, Frozen Starting Snapshot, High — open blockers, Initial Verification Baseline (+13 more)
 
 ### Community 77 - "run-03.json"
 Cohesion: 0.07
@@ -1340,20 +1312,20 @@ Cohesion: 0.05
 Nodes (39): account_return_sharpe_marked_drawdown, baseline_scenario_regressions, command, created_utc, dependency_lock_sha256, environment_variables, git_sha, input_hashes (+31 more)
 
 ### Community 79 - "test_live_trade_accounting.py"
-Cohesion: 0.13
-Nodes (29): posted_trade_accounting(), trade_notifier(), test_exit_reports_transport_acceptance(), test_fee_reconciliation_is_reporting_only_and_reuses_the_outbox(), test_fee_update_is_clearly_distinct_from_an_exit(), test_live_receipt_distinguishes_posted_fees_from_pending(), test_stale_cash_receipt_formats_unknown_fees_and_still_sends(), test_standalone_live_without_declared_role_uses_live_channel() (+21 more)
+Cohesion: 0.14
+Nodes (27): posted_trade_accounting(), test_exit_timeout_redacts_exception_details(), test_fee_reconciliation_is_reporting_only_and_reuses_the_outbox(), test_fee_update_is_clearly_distinct_from_an_exit(), test_live_receipt_distinguishes_posted_fees_from_pending(), test_reconstructed_exit_uses_persisted_time_quantity_and_role(), test_stale_cash_receipt_formats_unknown_fees_and_still_sends(), test_standalone_live_without_declared_role_uses_live_channel() (+19 more)
 
 ### Community 80 - "strategy_parameters"
 Cohesion: 0.06
 Nodes (31): strategy_parameters, afternoon_dd, allow_late_entry_fallback, asset, bull_call_bias, csv, dd_schedule, direction (+23 more)
 
 ### Community 81 - "execution_accounting.py"
-Cohesion: 0.12
-Nodes (22): _entry_debit(), _exit_credit(), _fill_prices(), _finite_quote_side(), inspect_quote_market(), price_frozen_trade(), QuoteMarket, snapshot_at_or_before() (+14 more)
+Cohesion: 0.11
+Nodes (23): _entry_debit(), ExecutableTrade, _exit_credit(), _fill_prices(), _finite_quote_side(), inspect_quote_market(), price_frozen_trade(), QuoteMarket (+15 more)
 
-### Community 82 - ".open"
-Cohesion: 0.10
-Nodes (26): HistoryPlan, write_history(), FakeSource, synthetic_day(), _plan(), test_a_pull_before_the_validation_window_needs_a_passing_quality_run(), test_a_recorded_dataset_resamples_onto_the_grid_through_the_vendor_mapping(), test_a_session_without_a_real_spx_or_vix_is_skipped_not_derived() (+18 more)
+### Community 82 - "set_readiness"
+Cohesion: 0.04
+Nodes (48): Corrections to the Window H brief, set_readiness(), start_metrics_server(), test_health_stays_live_while_ready_reports_degraded(), test_readiness_recovery_clears_only_its_own_reason(), test_readiness_tracks_degraded_reason(), _debit_close(), _exit_intent() (+40 more)
 
 ### Community 83 - "Architecture"
 Cohesion: 0.10
@@ -1369,7 +1341,7 @@ Nodes (10): Best observed candidate (rejected), Bootstrap, Monte Carlo, and risk
 
 ### Community 86 - "parse_args"
 Cohesion: 0.07
-Nodes (33): Entry-point inventory and fate, Open owner decisions, Phase 0: land what exists, Phase 1: one command surface, Phase 2: one exit kernel, Phase 3: commit the analysis that decisions rest on, Phase 4: link the stages, Phase 5: data upkeep (+25 more)
+Nodes (34): 1. The prospective cohort's daily update was failing (P0), 2. Statistical power (P0 for research planning), 3.1 Consolidate the simulators, 3.2 Sweeps rank on the wrong accounting and the wrong metric, 3.3 Make fly-choice robustness a standard output, 3. Research infrastructure (P1), 4. Data and features known before entry (P1), 5. Live/backtest parity (P2) (+26 more)
 
 ### Community 87 - "9) Capture equity candles and Level II for trade review"
 Cohesion: 0.67
@@ -1379,25 +1351,25 @@ Nodes (3): 9) Capture equity candles and Level II for trade review, code:bash (u
 Cohesion: 0.15
 Nodes (22): 4) Run the live orchestrator directly, 5) Smoke-test the backtest from Docker, 6) Inspect a historical entry decision, 7) Run the morning equity scan, 8) Generate or compare reports, Backtesting, code:bash (uv run python src/butterfly_guy/scripts/run_live.py --config), code:bash (docker exec butterfly_spx_app python -m butterfly_guy.script) (+14 more)
 
-### Community 89 - "test_research_fidelity.py"
-Cohesion: 0.16
-Nodes (14): chain_to_table(), sealed_holdout(), _chain(), _pair(), _spot(), test_exact_quotes_agree_everywhere(), test_histogram_quantiles_are_nearest_rank(), test_missing_snapshots_and_lateness() (+6 more)
+### Community 89 - "test_review_20261215_finding10.py"
+Cohesion: 0.05
+Nodes (63): iter_chain_options(), select_pm_settled_rows(), select_strike_contract(), _contract(), _parse_rows(), test_a_map_present_but_empty_produces_zero_everywhere(), test_a_non_numeric_strike_key_diverges_and_the_divergence_is_recorded(), test_a_strike_with_an_empty_option_list_is_excluded_by_all_three() (+55 more)
 
 ### Community 90 - "test_schwab_token_keepalive.py"
-Cohesion: 0.08
-Nodes (12): OAuthError, _run_with_stub_token(), test_token_keepalive_alert_follows_the_refresh(), test_token_keepalive_exits_when_the_token_lock_is_held(), test_token_keepalive_honours_schwab_token_path(), test_token_keepalive_refreshes_inside_the_token_lock(), test_token_keepalive_reports_alertmanager_failure(), test_token_keepalive_reports_alertmanager_state() (+4 more)
+Cohesion: 0.09
+Nodes (12): lock_events(), OAuthError, _run_with_stub_token(), test_token_keepalive_alert_follows_the_refresh(), test_token_keepalive_exits_when_the_token_lock_is_held(), test_token_keepalive_honours_schwab_token_path(), test_token_keepalive_refreshes_inside_the_token_lock(), test_token_keepalive_reports_alertmanager_failure() (+4 more)
 
 ### Community 91 - "dependencies"
 Cohesion: 0.07
 Nodes (29): dependencies, aiosignal@1.4.0, coverage@7.13.4, cryptography@47.0.0, idna@3.11, Jinja2@3.1.6, joserfc@1.6.4, multiprocess@0.70.19 (+21 more)
 
 ### Community 92 - "SimulationEngine"
-Cohesion: 0.09
-Nodes (22): 6. Canonical and derived analytical data types, Synthetic option-chain data, Why a plan is still needed, 6. Cleanup (P3), nearest_snapshot(), DayData, DayResult, RegimeDispatch (+14 more)
+Cohesion: 0.05
+Nodes (43): 6. Canonical and derived analytical data types, Synthetic option-chain data, Entry-point inventory and fate, Why a plan is still needed, 6. Cleanup (P3), load_day(), _parse_bar(), nearest_snapshot() (+35 more)
 
-### Community 93 - "direction_oos_test.py"
-Cohesion: 0.09
-Nodes (23): agree_flags(), analyze_a(), analyze_b(), boot_means(), build_b(), excess(), main(), minute_frame() (+15 more)
+### Community 93 - "numpy"
+Cohesion: 0.04
+Nodes (63): trade_metrics(), test_trade_metrics_top3_and_drawdown(), _quiet(), _quiet(), _quiet(), _cboe(), _dates(), mini() (+55 more)
 
 ### Community 94 - "dependencies"
 Cohesion: 0.06
@@ -1415,48 +1387,48 @@ Nodes (29): pair_report(), render_markdown(), _settled_live(), test_cash_settled
 Cohesion: 0.25
 Nodes (7): Capability recorder design, Evidence per observation, Output, Probes, Schedule, Schwab Capability Matrix, Stop conditions
 
-### Community 98 - "DiscordNotifier"
-Cohesion: 0.09
-Nodes (15): DiscordNotifier, test_exit_timeout_redacts_exception_details(), test_reconstructed_exit_uses_persisted_time_quantity_and_role(), test_alertmanager_payload_has_stable_redacted_fingerprint(), test_cancelled_checked_telegram_cannot_deliver_later_in_a_worker(), test_checked_discord_send_reports_http_acceptance(), test_checked_discord_send_reports_transport_failure(), test_checked_telegram_has_one_total_http_deadline() (+7 more)
+### Community 98 - "test_notifier.py"
+Cohesion: 0.12
+Nodes (18): send_checked_async(), test_alertmanager_failed_resolution_retries_until_accepted(), send_alertmanager(), to_thread(), test_alertmanager_new_firing_cancels_stale_pending_resolution(), test_cancelled_checked_telegram_cannot_deliver_later_in_a_worker(), test_checked_discord_send_reports_http_acceptance(), test_checked_discord_send_reports_transport_failure() (+10 more)
 
 ### Community 99 - "schwab_gateway_v046_readiness_soak.py"
-Cohesion: 0.12
-Nodes (30): append_jsonl(), bounded_request(), candidate_observation(), diagnostic_probe(), docker_inspect(), endpoint_snapshot(), finalize(), flatness() (+22 more)
+Cohesion: 0.07
+Nodes (34): append_jsonl(), bounded_request(), candidate_observation(), diagnostic_probe(), docker_inspect(), endpoint_snapshot(), finalize(), flatness() (+26 more)
 
-### Community 100 - "os"
-Cohesion: 0.09
-Nodes (20): main(), DatabasePool, run_migrations(), test_account_monitor_state_lock_and_restart_with_postgres(), test_intent_insert_carries_its_before_submit_evidence_atomically(), test_migrations_and_weekly_pnl_query(), test_provisional_true_up_corrects_the_trade_and_its_risk_day_atomically(), test_settle_tool_closes_the_row_and_books_risk_in_one_transaction() (+12 more)
+### Community 100 - "DatabasePool"
+Cohesion: 0.04
+Nodes (37): 6. Decision 4: instance role guard (new, opt-in), Tests, now_pacific(), DatabasePool, run_migrations(), _close_runtime_resources(), _load_trade(), main() (+29 more)
 
 ### Community 101 - "observer"
 Cohesion: 0.06
 Nodes (32): path, required, NDX_OBSERVER_CONTEXT_FILE, NDX_OBSERVER_ENABLED, NDX_OBSERVER_GATEWAY_URL, driver, options, external (+24 more)
 
 ### Community 102 - "SimulationEngine"
-Cohesion: 0.10
-Nodes (13): 1. The latency claim is stale — the comparator does *not* add gateway latency, 2. The no-shadow-surface set is larger than "just history", C3 — wiring shadow reads into `run_live.py`, Implemented steps and remaining operator gate, Prerequisites, in order, Reachability and observability are resolved, The wiring point, Two corrections to the received design points (+5 more)
+Cohesion: 0.09
+Nodes (16): 1. The latency claim is stale — the comparator does *not* add gateway latency, 2. The no-shadow-surface set is larger than "just history", C3 — wiring shadow reads into `run_live.py`, Implemented steps and remaining operator gate, Prerequisites, in order, Reachability and observability are resolved, The wiring point, Two corrections to the received design points (+8 more)
 
 ### Community 103 - ".generate_chain"
 Cohesion: 0.11
 Nodes (9): IVModel, SyntheticChainGenerator, make_snapshot_time(), test_atm_call_price_reasonable(), test_generate_chain_has_both_types(), test_generate_chain_strike_count(), test_otm_put_iv_higher_than_otm_call(), test_price_decreases_as_dte_shrinks() (+1 more)
 
-### Community 104 - "test_grafana_exit_trigger.py"
-Cohesion: 0.31
-Nodes (12): _deployed_policies(), _policies(), _regimes(), test_chart_exit_level_is_tool_generated_for_the_session_on_screen(), test_refresh_changes_only_value_panel_and_accepts_deployed_policies(), test_refresh_preserves_other_annotations(), test_regime_markers_match_configs_and_only_appear_on_value_chart(), _value_panel_sql() (+4 more)
+### Community 104 - "evidence.py"
+Cohesion: 0.05
+Nodes (52): _build_live_fly_stream(), _build_mark_only_fly_snapshots(), _dedupe_combined_stream(), _extract_preopen_session_profile(), _fly_from_trade_row(), _load_app_config_yaml(), load_dec01_fixture(), load_pilot_audit_bundle() (+44 more)
 
 ### Community 105 - "environment"
 Cohesion: 0.10
 Nodes (29): build, env_file, environment, image, pull_policy, volumes, build, env_file (+21 more)
 
 ### Community 106 - "test_research_thetadata.py"
-Cohesion: 0.12
-Nodes (22): _cboe(), _day_quotes(), files(), _minute_rows(), _quote_csv(), _source(), Terminal, test_a_holdout_pull_stops_before_any_terminal_request() (+14 more)
+Cohesion: 0.14
+Nodes (18): _cboe(), _day_quotes(), files(), _minute_rows(), _quote_csv(), _source(), Terminal, test_a_holdout_pull_stops_before_any_terminal_request() (+10 more)
 
 ### Community 107 - "ndx_recording.py"
-Cohesion: 0.09
-Nodes (26): Leg, check_body(), export_receipt(), PublicationResult, Recorder, unique_pairs(), read(), recorder() (+18 more)
+Cohesion: 0.12
+Nodes (18): PublicationResult, Recorder, read(), recorder(), test_append_only_tables(), test_commit_failure_rolls_back_and_records_no_ack(), test_duplicate_and_correction_parent(), test_duplicate_json_key_and_body_budget() (+10 more)
 
 ### Community 108 - "_send_equity_trade_charts"
-Cohesion: 0.16
+Cohesion: 0.18
 Nodes (11): build_combined_performance_chart_png(), _cumulative(), _fig_to_png(), _money(), _plot_equity(), _plot_trade_bars(), _setup_axes(), test_build_combined_performance_chart_png_returns_png_bytes() (+3 more)
 
 ### Community 109 - "Window D — the gateway made reachable, started, and watched (2026-08-08)"
@@ -1468,28 +1440,28 @@ Cohesion: 0.18
 Nodes (10): Preconditions — verified 2026-08-22T15:45:36Z, Re-authorization checklist — Saturday 2026-08-22, Step 1 — mint on zeus, in a real terminal, Step 2 — stage on Helios, verify byte-identical, Step 3 — move into place under the C1 lock, Step 4 — watch the reloads; restart only on a *confirmed* failure, Step 5 — verify, host against containers, Step 6 — record (+2 more)
 
 ### Community 111 - "Regime"
-Cohesion: 0.20
-Nodes (6): GapRegimeFilter, Regime, TestBullCallBias, TestDefaultsAreNoop, TestMinGapPct, TestSkipBeforeOverride
+Cohesion: 0.09
+Nodes (16): 1. Background claims: confirmed, corrected, new, 3. Entry and exit dependencies on DB data, 4. Risk-check finding (today's behavior), 5. Load and storage (Helios), 6. Pilot script assumptions (template `b06cdb7` + 11-17 local copy), 7. Consumers of `butterfly_guy` SPX rows, 8. Helios state (2026-11-17 ~10:15 PT), Concurrent paper + live SPX: Phase 0 verification (+8 more)
 
 ### Community 112 - "AGENTS.md"
 Cohesion: 0.12
 Nodes (15): Architecture Map, code:bash (uv sync), code:bash (uv run pytest), code:bash (uv run ruff check .), code:bash (uv run python src/butterfly_guy/scripts/run_backtest_db.py 2), code:bash (uv run python src/butterfly_guy/scripts/inspect_entry.py 202), code:bash (uv run python src/butterfly_guy/scripts/refresh_equity_unive), code:bash (docker compose -f infra/docker-compose.yml --profile spx up ) (+7 more)
 
 ### Community 113 - "test_run_live.py"
-Cohesion: 0.03
-Nodes (119): 5. P2: position monitor outlived its supervisor during shutdown, Tests, set_readiness(), ActiveMonitor, _assert_broker_state_matches_db(), broker_reconciler_loop(), BrokerStateGate, _build_collector_market_data() (+111 more)
+Cohesion: 0.09
+Nodes (40): _run_daily_reset_once(), _synthetic_butterfly_snapshot(), _synthetic_position(), test_collector_market_data_shadow_is_opt_in_and_direct_authoritative(), test_daily_reset_keeps_regime_when_reclassification_fails(), test_daily_reset_reclassifies_regime_before_entry(), test_daily_reset_skips_regime_on_non_trading_day(), test_entry_loop_repeated_errors_degrade_and_recover() (+32 more)
 
-### Community 114 - "test_research_local.py"
-Cohesion: 0.22
-Nodes (16): normalize(), raw(), source(), test_a_spent_holdout_session_imports_and_is_counted(), test_alternate_instrument_identity_and_fractional_grid(), test_guard_before_any_raw_io_and_cli_construction(), fail(), test_incomplete_parquet_and_partial_export_are_not_published() (+8 more)
+### Community 114 - "import_local"
+Cohesion: 0.13
+Nodes (23): audit(), import_local(), LocalThetaDataSource, normalize(), OneFly, raw(), source(), test_a_spent_holdout_session_imports_and_is_counted() (+15 more)
 
 ### Community 115 - "ButterflyGuy data sources and data types"
-Cohesion: 0.04
-Nodes (48): 10. Repository evidence map, 1.1 Account-number resolution, 1.2 Option chains, 1.3 Single-symbol spot/index quotes, 1.4 Batched equity quotes, 1.5 Price-history candles, 1.6 Market movers, 1.7 Account snapshot, balances, and positions (+40 more)
+Cohesion: 0.07
+Nodes (27): 10. Repository evidence map, 2.1 Yahoo Finance (`yfinance`), 2.2 S&P 500 constituent dataset on GitHub, 2.3 Wikipedia Nasdaq-100 page, 2.4 Nasdaq Trader symbol directories, 2.5 SEC company ticker map and submissions, 2.6 Alpha Vantage earnings calendar and news sentiment, 2.7 Forex Factory economic calendar (+19 more)
 
 ### Community 116 - "SPX 0-DTE history vendors: readiness comparison, adapter spec and validation plan"
-Cohesion: 0.13
-Nodes (13): Access, credential and timestamps, Assessment, `DataSource` adapter spec, Endpoints and request plan, Licence (individual plans), Plans and prices (as read), Purchase checklist, SPX 0-DTE history vendors: readiness comparison, adapter spec and validation plan (+5 more)
+Cohesion: 0.17
+Nodes (11): Access, credential and timestamps, Assessment, Endpoints and request plan, Licence (individual plans), Plans and prices (as read), Purchase checklist, SPX 0-DTE history vendors: readiness comparison, adapter spec and validation plan, ThetaData: public-docs findings and purchase checklist (2026-09-28) (+3 more)
 
 ### Community 118 - "environment"
 Cohesion: 0.24
@@ -1504,40 +1476,40 @@ Cohesion: 0.20
 Nodes (10): die(), EVIDENCE_DIR, LAUNCHER, LOG, MONITOR, SESSION_DATE, launch_schwab_gateway_readiness_soak_20260909.sh script, TARGET_EPOCH (+2 more)
 
 ### Community 121 - "thetadata_download.py"
-Cohesion: 0.17
-Nodes (11): cboe_sessions(), expirations(), fetch(), file_path(), _get(), LargeRequestError, load_no_data(), main() (+3 more)
+Cohesion: 0.08
+Nodes (20): check_endpoint(), extract_service_name(), load_config(), main(), _now_et(), run_check_cycle(), send_discord_alert(), signal_handler() (+12 more)
 
 ### Community 122 - "f2_shadow_report.py"
 Cohesion: 0.25
 Nodes (9): _candidate(), check_previous(), completed_sample(), input_hashes(), load_cohort(), main(), score(), _stats() (+1 more)
 
-### Community 123 - "test_exit_trials.py"
-Cohesion: 0.25
-Nodes (17): ConfirmedMachine, replay(), variants(), points(), test_confirmation_does_not_delay_hard_end_of_day(), test_confirmation_missing_followup_is_censored(), test_confirmation_uses_elapsed_time_and_observed_fill(), test_frozen_baseline_matches_original_replay() (+9 more)
+### Community 123 - "models.py"
+Cohesion: 0.07
+Nodes (39): Modules, _aggregate_sim(), build_pilot_comparison(), _code_hashes(), _cohort_record(), _compute_fill_basis_ablations(), _csv_text(), _db_mark_at_entry() (+31 more)
 
 ### Community 124 - "Schwab gateway deployment options"
 Cohesion: 0.20
 Nodes (9): Explicitly not established here, Option A — Helios, containerized, Option B — zeus, containerized, Option C — a separate/new host, Option D — Helios, as a `systemd --user` service, not containerized, Reading, Schwab gateway deployment options, The one bounded read-only check to ask for next (+1 more)
 
 ### Community 125 - "test_ndx_postgres_recording.py"
-Cohesion: 0.17
-Nodes (18): capture(), read(), test_backend_termination_before_commit_rolls_back(), test_commit_reply_loss_stays_unknown_until_inventory(), __init__(), transaction(), test_deferred_server_commit_failure_is_known_rollback(), test_duplicate_and_parent_link_refuse_overwrite() (+10 more)
+Cohesion: 0.23
+Nodes (15): capture(), read(), test_backend_termination_before_commit_rolls_back(), test_deferred_server_commit_failure_is_known_rollback(), test_duplicate_and_parent_link_refuse_overwrite(), test_lost_ack_receipt_and_recreated_reader_are_separate(), test_metadata_failure_rolls_back_quote_copy_and_keeps_legacy_outcome(), test_reader_cannot_see_uncommitted_quote_and_metadata() (+7 more)
 
 ### Community 126 - "ThetaDataSource"
-Cohesion: 0.16
-Nodes (5): parse_cboe(), ThetaDataError, ThetaDataSource, _ymd(), test_after_the_files_end_spx_and_vix_come_from_the_recorded_dataset()
+Cohesion: 0.13
+Nodes (9): parse_cboe(), parse_quotes(), ThetaDataError, ThetaDataSource, _ymd(), test_after_the_files_end_spx_and_vix_come_from_the_recorded_dataset(), test_quotes_map_to_utc_and_types_and_a_0_0_row_is_no_quote(), test_source_satisfies_the_history_source_interface() (+1 more)
 
 ### Community 127 - "prospective_execution.py"
-Cohesion: 0.07
-Nodes (31): ExecutableTrade, append_jsonl(), append_unique(), _breakdown(), build_daily_run_record(), build_manifest(), build_trade_record(), _comparable() (+23 more)
+Cohesion: 0.06
+Nodes (65): Start-date correction before the first cohort, append_jsonl(), append_unique(), _breakdown(), build_daily_run_record(), build_manifest(), build_trade_record(), CohortError (+57 more)
 
 ### Community 128 - "mechanism.py"
-Cohesion: 0.05
-Nodes (37): block_bootstrap_indices(), paired_bootstrap(), trade_metrics(), bootstrap(), confine(), _f(), fetch_spx(), frame_sha256() (+29 more)
+Cohesion: 0.15
+Nodes (13): bootstrap(), confine(), _f(), fetch_spx(), frame_sha256(), _group(), markdown(), parse_spx_csv() (+5 more)
 
-### Community 129 - "send_realized_vs_implied.py"
-Cohesion: 0.12
-Nodes (21): atm_straddle(), _fmt(), format_message(), MoveSummary, SessionMove, summarize(), _summary_line(), verdict() (+13 more)
+### Community 129 - "realized_vs_implied.py"
+Cohesion: 0.16
+Nodes (16): atm_straddle(), _fmt(), format_message(), MoveSummary, SessionMove, summarize(), _summary_line(), verdict() (+8 more)
 
 ### Community 130 - "Schwab gateway current status"
 Cohesion: 0.25
@@ -1556,8 +1528,8 @@ Cohesion: 0.25
 Nodes (7): Fake-only verification, Integration gate, Proven schwab-py callback contract, Schwab Single-Token Manager, Scope, Transaction, Validation and states
 
 ### Community 134 - "._shadow_chain"
-Cohesion: 0.20
-Nodes (3): _error_code(), _mismatch_code(), _numbers_agree()
+Cohesion: 0.14
+Nodes (7): Phase 3 Shadow Surfaces (unwired, default off), _error_code(), _mismatch_code(), _numbers_agree(), ShadowComparingMarketDataProvider, test_non_shadowed_reads_are_pure_delegation(), test_shadow_stays_disabled_when_no_gateway_client_is_supplied()
 
 ### Community 135 - "Strategy Settings"
 Cohesion: 0.25
@@ -1568,8 +1540,8 @@ Cohesion: 0.11
 Nodes (18): archive_path, archive_run_sha256, model, sha256, broker-audit.json, compose.disabled.yaml, compose.yaml, contract.json (+10 more)
 
 ### Community 137 - "test_account_monitor.py"
-Cohesion: 0.07
-Nodes (45): AccountMonitorSettings, AccountMonitor, next_session(), parse_margin_equity(), at(), harness(), MemoryDatabase, snapshot() (+37 more)
+Cohesion: 0.15
+Nodes (27): at(), harness(), snapshot(), test_broker_failure_is_retried_and_sensitive_error_is_not_in_alert(), test_broker_timeout_alerts_unknown(), test_busy_account_lock_skips_without_touching_broker(), test_cancelled_check_releases_account_lock(), test_database_failure_and_stuck_lock_do_not_refresh_heartbeat() (+19 more)
 
 ### Community 138 - "Window G — SIGTERM handled, exit 137 eliminated (2026-08-08)"
 Cohesion: 0.12
@@ -1580,8 +1552,8 @@ Cohesion: 0.11
 Nodes (18): 1. Data and integrity, 2. Baseline E0 (descriptive; do not tune on it), 3. The hypotheses on the development window (in-sample), 4. Holdout size and power, 5. VIX-smoothing sensitivity, 6.1 Stressed exits below zero: decided, now floored (D3, draft Revision 1), 6.2 Gate 1 passed skip filters too often under the null: decided, now calibrated (D4, draft Revision 4), 6.3 A paired pass against a losing baseline: decided, gate 6 added (D2, draft Revision 5) (+10 more)
 
 ### Community 140 - "test_ndx_execution_audit.py"
-Cohesion: 0.21
-Nodes (14): ledger_row(), side_audit(), event(), test_cash_settlement_precision_and_no_close_fee(), test_entry_diagnostic_is_not_selection_signal(), test_independent_dollars_and_no_double_fee(), test_mark_fallback_194_hand_example(), test_missing_signal_is_not_reconstructed() (+6 more)
+Cohesion: 0.11
+Nodes (25): ledger_row(), side_audit(), _reset_readiness_after_provider_test(), settings(), contract(), spec(), contract(), event() (+17 more)
 
 ### Community 141 - "H-TR1 registration — trail armed at +75% with a breakeven floor"
 Cohesion: 0.08
@@ -1604,8 +1576,8 @@ Cohesion: 0.26
 Nodes (13): Width Selection, NDX Runtime Configuration, SPX Runtime Configuration, SPX VIX Width Buckets, XSP Runtime Configuration, NDX App Container, SPX App Container, XSP App Container (+5 more)
 
 ### Community 146 - "run_live.py"
-Cohesion: 0.03
-Nodes (66): Interfaces and contracts, Low / Info, M8 — Early closes are hard-coded for 2026 only, get_logger(), _easter_sunday(), get_0dte_expiration(), get_us_market_early_closes(), get_us_market_holidays() (+58 more)
+Cohesion: 0.02
+Nodes (84): Interfaces and contracts, M7 — Regime names are unvalidated and regime time bounds are ignored, M8 — Early closes are hard-coded for 2026 only, 11. Tests that would deliver the most value, 13. Final judgment, 14. Risk accounting mixes gross and net results, 2. Prioritized findings, 6. Risk management (+76 more)
 
 ### Community 147 - "Stage-named proof failure and an unpaused restoration — 2026-08-06"
 Cohesion: 0.29
@@ -1616,12 +1588,12 @@ Cohesion: 0.29
 Nodes (6): ButterflyGuy-first admission policy, Historical evidence classification, Ownership and contracts, Schwab Gateway Multi-Consumer Foundation, Status and safety boundary, Trust model
 
 ### Community 149 - "GatewayMarketDataError"
-Cohesion: 0.15
-Nodes (9): ContractTiming, _finite_number(), GatewayMarketDataError, _nonnegative_integer(), _now_eastern(), OmittedContract, _optional_number(), _require_usable_observation() (+1 more)
+Cohesion: 0.12
+Nodes (8): ContractTiming, _finite_number(), GatewayMarketDataError, _nonnegative_integer(), OmittedContract, _optional_number(), _require_usable_observation(), _same_symbol()
 
-### Community 150 - "Findings, in recommended order"
-Cohesion: 0.33
-Nodes (6): 1. High — reconcile risk accounting before trusting risk dashboards, 2. High — the trailer and exit-quality floor conflict for modest peaks, 3. High — the existing DB replay is not complete XSP exit parity, 4. Medium — SPX proxy selection policy still governs XSP widths, 5. Medium — execution and settlement need their own evidence gates, Findings, in recommended order
+### Community 150 - "SessionProfile"
+Cohesion: 0.08
+Nodes (32): _exit_executor(), evaluate_step_fill(), _fly_quote_from_chain(), _make_decision_event(), simulate_entry_lifecycle(), simulate_exit_lifecycle(), _snapshot_available_ts(), ChainSnapshot (+24 more)
 
 ### Community 151 - "Helios PAPER gateway cutover — 2026-08-25"
 Cohesion: 0.29
@@ -1684,28 +1656,28 @@ Cohesion: 0.12
 Nodes (15): asset, cohort_id, config, path, sha256, created_at, database_tables, git (+7 more)
 
 ### Community 166 - "ThetaData data-quality plan and validation amendment (2026-09-28)"
-Cohesion: 0.12
-Nodes (15): Artifacts referenced, Decisions for the owner, P&L replay (report only, 2026-09-29), Phase 1: code (no data pulled), Phase 1 implementation notes (2026-09-28), Phase 2: re-pull the validation window, then check quality, Phase 2 re-run and Phase 3 result (2026-09-28), Phase 2 result (2026-09-28): FAIL on Q4 (+7 more)
+Cohesion: 0.10
+Nodes (18): After Parts A and B, Headline numbers, How approximate this is, Run, Schwab recording fidelity baseline (2026-10-04), Artifacts referenced, Decisions for the owner, P&L replay (report only, 2026-09-29) (+10 more)
 
 ### Community 168 - "butterfly mark"
 Cohesion: 0.20
 Nodes (7): BUTTERFLYGUY, butterfly mark, central cyan glow, cyan-to-purple neon palette, dark navy background, node-and-line network geometry, uppercase geometric wordmark style
 
-### Community 169 - "Preflight stops on the host-executed release — 2026-08-06"
-Cohesion: 0.67
-Nodes (3): Credential exposure during the window, Preflight stops on the host-executed release — 2026-08-06, Release
+### Community 169 - "load_config"
+Cohesion: 0.07
+Nodes (34): load_config(), _build_chain_fly_stream(), run_independent_simulation(), SimulationInput, _build_put_snapshot(), _fly_obs(), _occ(), _put_fly() (+26 more)
 
-### Community 170 - "Implementation prompt: SPX session quality and exclusion ledger"
+### Community 170 - "test_gateway_token_manager.py"
 Cohesion: 0.13
 Nodes (26): increment_callback(), manager(), _process_refresh(), delayed_increment(), test_callback_failure_preserves_original_and_redacts_error_and_logs(), test_concurrent_managers_serialize_the_entire_refresh_callback(), first_refresh(), second_refresh() (+18 more)
 
-### Community 171 - "test_live_incident_replay.py"
-Cohesion: 0.11
-Nodes (9): Clock, IntentDB, _one_order_at_a_time(), _restart(), test_1119_exit_replayed_settles_the_pending_cancel_and_fills_the_next_step(), test_cancel_that_never_settles_halts_restarts_and_resumes_only_once_final(), test_entry_the_operator_replaced_halts_and_startup_waits_for_the_runbook(), test_runbook_resolution_of_a_replaced_exit_intent_lets_the_next_startup_adopt() (+1 more)
+### Community 171 - "test_intent_faults_db.py"
+Cohesion: 0.08
+Nodes (23): inserts_blocked(), intent_count(), places(), scratch_db(), test_asyncpg_command_timeout_on_the_insert_halts_before_any_order(), test_backend_killed_mid_insert_halts_before_any_order(), test_deadline_releases_only_a_definitively_unsent_exit(), test_live_walk_admission_is_visible_after_unlock_and_scoped_by_asset_and_day() (+15 more)
 
-### Community 172 - "Host-executed proof step"
-Cohesion: 0.67
-Nodes (3): Host-executed proof step, Release, Workflow consequence the next window must plan for
+### Community 172 - "FlySpec"
+Cohesion: 0.08
+Nodes (36): FlySpec, OrderLifecycleResult, OrderStepRecord, parse_occ_spxw_symbol(), PositionReplayResult, _build_result(), _evaluate_obs_state(), ExitAttemptCallback (+28 more)
 
 ### Community 173 - "files"
 Cohesion: 0.08
@@ -1720,8 +1692,8 @@ Cohesion: 0.12
 Nodes (16): container-source.tar.gz, continuation-inventory.sql, extract.csv, repository-hashes.txt, inputs, /mnt/Repos/Trading/Butterflyguy/docs/research/ndx-strategy/evidence/2026-10-15/continuation-inventory-manifest.json, /mnt/Repos/Trading/Butterflyguy/docs/research/ndx-strategy/evidence/2026-10-15/runtime-source-manifest.json, /mnt/Repos/Trading/Butterflyguy/docs/research/ndx-strategy/evidence/2026-10-15/snapshot.json (+8 more)
 
 ### Community 177 - "position_manager.py"
-Cohesion: 0.12
-Nodes (19): PeakTrackingSettings, fly_bid_value(), _max_leg_spread_to_mark_ratio(), PositionManager, PositionQuotesUnavailableError, _quote_quality_ok(), replay_trade(), make_quote() (+11 more)
+Cohesion: 0.06
+Nodes (37): Assumptions, Corrected implementation fingerprints, Reproduction commands, Result, Settlement evidence and reconciliation, SPX frozen baseline: cash-settlement correction, 2026-09-20 — SPX cash-settlement parity correction, Evidence, assumptions, and exclusions (+29 more)
 
 ### Community 179 - "snapshots"
 Cohesion: 0.12
@@ -1732,8 +1704,8 @@ Cohesion: 0.17
 Nodes (11): Accounting models, Coverage, Decision gates, Prospective execution validation — spx-prospective-2026-09-22, Registered endpoint, Sessions, stressed_marketable by direction, stressed_marketable by exit_reason (+3 more)
 
 ### Community 181 - "test_spx_live_scripts.py"
-Cohesion: 0.05
-Nodes (37): assert_paper_never_changed(), test_activation_starts_live_and_proves_paper_untouched(), test_bad_exit_pricing_aborts_before_anything_starts(), test_closeout_failed_stop_returns_failure_and_leaves_monitoring_active(), test_closeout_notification_failure_is_not_reported_as_success(), test_closeout_reports_artifact_failure_after_stopping_safely(), test_closeout_when_flat_exports_reports_and_stops_live(), test_closeout_when_not_flat_leaves_live_running() (+29 more)
+Cohesion: 0.06
+Nodes (12): test_an_undrained_entry_keeps_even_a_flat_looking_bot_running(), test_default_live_session_runs_mid_walk_entries_and_exits(), test_failed_activation_stop_leaves_health_watching(), test_failed_entry_halt_keeps_the_bot_managed_and_alerts_until_resolved(), test_health_confirmed_ready_warning_precedes_a_blocked_entry(), test_health_failed_halt_repeat_preserves_the_last_success_timestamp(), test_health_failed_recovery_post_keeps_state_for_the_next_run(), test_health_noop_entry_loop_recovery_does_not_prove_the_intent_cleared() (+4 more)
 
 ### Community 182 - "Repository Agent Instructions"
 Cohesion: 0.22
@@ -1744,20 +1716,20 @@ Cohesion: 0.25
 Nodes (6): BUTTERFLYGUY, Dark navy background, Futuristic uppercase wordmark, Geometric butterfly icon, Neon green accent color, Polygonal connected linework
 
 ### Community 184 - "test_spx_live_test.py"
-Cohesion: 0.08
-Nodes (47): assert_manual_close_recorded(), _critical_texts(), _IntentStore, live_service(), manual_close_order(), _open_row(), _persisted_metadata(), _recording_manager() (+39 more)
+Cohesion: 0.05
+Nodes (67): readiness_snapshot(), _bot_fill(), _closed_row(), _handoffs(), test_cancelled_entry_order_releases_the_lock(), test_complete_account_snapshot_still_reports_held_legs(), test_complete_account_without_spx_options_is_flat(), test_entry_flatness_check_blocks_on_an_unknown_account() (+59 more)
 
 ### Community 185 - "Next-session prompt: remaining NDX implementation"
 Cohesion: 0.11
 Nodes (17): 1. Read first and establish the starting state, 2. Preserve the completed baseline and its evidence boundaries, 3. Established findings: verify rather than hardcode membership, 4.1 Identify the actual consumer and causal boundary, 4.2 Specify the minimal record and field semantics, 4.3 Storage, failure behavior and feasibility, 4. Immediate deliverable: prospective provenance contract, 5. Offline verification and fixtures (+9 more)
 
 ### Community 186 - "Options strategy discovery journal"
-Cohesion: 0.14
-Nodes (14): 2026-07-14 — diminishing returns checkpoint, 2026-09-29/30 — Package review, provenance, D7, D10, 2026-09-29 (later) — D6: no Indices month, 2026-09-30 — H-TS1 registered and evaluated on the holdout: FAIL, 2026-10-01 — direction: gap rule vs Ernie's trend indicators (development data only), 2026-10-01 — entry trigger: GEX-wall bounce vs our 10:00 entry (development data only), 2026-10-01 — H-TR1 registered test: FAIL, 2026-10-01 — strike placement: VIX-sigma anchor vs Ernie's price rule (development data only) (+6 more)
+Cohesion: 0.06
+Nodes (32): 2026-07-14 — diminishing returns checkpoint, 2026-09-28 — stage 6: forward housekeeping and the registration decision package (no vendor data), 2026-09-29/30 — Package review, provenance, D7, D10, 2026-09-29 (later) — D2: a pass must also make money (gate 6, Revision 5; nothing registered), 2026-09-29 (later) — D5: held trades settle on early closes (development re-run; nothing registered), 2026-09-29 (later) — D6: no Indices month, 2026-09-29 (later) — owner's decisions: no registration yet; stressed exits floored at $0, 2026-09-30 — H-TS1 registered and evaluated on the holdout: FAIL (+24 more)
 
 ### Community 187 - "2026-09-21 — prospective execution-validation cohort (pre-registration)"
-Cohesion: 0.18
-Nodes (11): 2026-09-21 — prospective execution-validation cohort (pre-registration), Checkpoint results, Dry-run rehearsal, Exact commands, Implementation fingerprints at pre-registration, Ledgers and integrity, Pre-registered hypothesis, Quote-handling rules (+3 more)
+Cohesion: 0.20
+Nodes (10): 2026-09-21 — prospective execution-validation cohort (pre-registration), Checkpoint results, Dry-run rehearsal, Exact commands, Implementation fingerprints at pre-registration, Ledgers and integrity, Pre-registered hypothesis, Quote-handling rules (+2 more)
 
 ### Community 188 - "mini_spx/manifest.json"
 Cohesion: 0.20
@@ -1773,19 +1745,19 @@ Nodes (7): 3) Start the SPX stack in Docker, code:bash (docker compose -f infra/
 
 ### Community 192 - "run_backtest_db.py"
 Cohesion: 0.05
-Nodes (58): ChainDay, DrawdownWindow, _accounting_comparison_rows(), backtest_entry_price(), candidate_from_trade_row(), day_with_monitoring_bars(), _dd_schedule_label(), discover_dates() (+50 more)
+Nodes (62): ChainDay, max_drawdown(), DrawdownWindow, _accounting_comparison_rows(), _accounting_metrics(), backtest_entry_price(), candidate_from_trade_row(), day_with_monitoring_bars() (+54 more)
 
-### Community 193 - "read_jsonl"
-Cohesion: 0.33
-Nodes (16): daily_runs_path(), read_jsonl(), summarize_cohort(), trades_path(), current_summary(), _recorded_cohort(), test_deferred_backfill_does_not_understate_drawdown(), test_existing_cohort_accounting_results_are_preserved() (+8 more)
+### Community 193 - "test_review_20261215_phase2b.py"
+Cohesion: 0.20
+Nodes (21): make_chain_data(), _authoritative_chain(), clock_at(), live_walk(), run_entry_loop(), Store, test_admission_is_rechecked_under_the_lock_after_a_concurrent_scan(), test_ambiguous_broker_order_halts_outer_loop_and_consumes_admission() (+13 more)
 
 ### Community 194 - "2026-09-21 — SPX executable-side accounting on the settlement-correct replay"
 Cohesion: 0.29
 Nodes (7): 2026-09-21 — SPX executable-side accounting on the settlement-correct replay, Accounting models and deterministic data rules, Data provenance and coverage, Exact commands and implementation fingerprints, Frozen result, Pre-registered drawdown limit, Reproduction under the roll-forward exit rule
 
-### Community 195 - "fixture"
-Cohesion: 0.08
-Nodes (20): config(), FakeClient, no_sleep(), rec(), test_days_before_retention_and_holidays_are_not_problems(), test_dump_writes_one_research_format_record_per_symbol_and_weekday(), test_holes_errors_and_empty_symbols_are_problems(), _reset_readiness_after_provider_test() (+12 more)
+### Community 195 - "types"
+Cohesion: 0.18
+Nodes (7): test_run_entry_analysis_uses_config_dsn(), FakeClient, no_sleep(), rec(), test_days_before_retention_and_holidays_are_not_problems(), test_dump_writes_one_research_format_record_per_symbol_and_weekday(), test_holes_errors_and_empty_symbols_are_problems()
 
 ### Community 196 - "2026-09-29 — ThetaData development window: E0 baseline, drafted hypotheses, power (in-sample; nothing registered)"
 Cohesion: 0.25
@@ -1796,20 +1768,20 @@ Cohesion: 0.17
 Nodes (11): Accounting models, Coverage, Decision gates, Prospective execution validation — spx-prospective-v2-2026-10-02, Registered endpoint, Sessions, stressed_marketable by direction, stressed_marketable by exit_reason (+3 more)
 
 ### Community 198 - "pathlib"
-Cohesion: 0.03
-Nodes (101): main(), owner_minutes(), at(), audit(), cadence(), historical_inventory_group(), main(), normalize_group() (+93 more)
+Cohesion: 0.02
+Nodes (117): Concrete consumer and identities, at(), audit(), cadence(), historical_inventory_group(), main(), normalize_group(), number() (+109 more)
 
 ### Community 199 - "test_candidate_dashboards.py"
 Cohesion: 0.27
 Nodes (15): _dashboard(), _expressions(), _panels(), visit(), test_live_marks_check_eligible_trades_before_monitoring_history(), test_performance_trade_links_preserve_the_selected_strategy_datasource(), test_retired_experimental_runtime_is_absent_from_dashboards(), test_trade_detail_charts_follow_the_selected_trade_window() (+7 more)
 
 ### Community 200 - "monitor_replay_study.py"
-Cohesion: 0.10
-Nodes (32): run(), _summary(), test_causal_median_uses_only_the_trailing_window(), test_confirmation_rule(), test_current_rule_exits_on_first_breach(), test_exit_is_priced_at_the_raw_mark_not_the_smoothed_value(), test_ladder_price_is_natural_plus_offset_capped_at_mid(), test_post_exit_coverage_rejects_gaps_and_early_stops() (+24 more)
+Cohesion: 0.08
+Nodes (39): run(), _summary(), test_causal_median_uses_only_the_trailing_window(), test_confirmation_rule(), test_current_rule_exits_on_first_breach(), test_exit_is_priced_at_the_raw_mark_not_the_smoothed_value(), test_ladder_price_is_natural_plus_offset_capped_at_mid(), test_mid_entry_can_arm_a_drawdown_the_ask_entry_never_arms() (+31 more)
 
 ### Community 201 - "EventCalendar"
 Cohesion: 0.11
-Nodes (16): _date(), EventCalendar, MarketEvent, parse_row(), _row(), test_committed_calendar_has_a_scheduled_event_of_each_type_every_year(), test_committed_calendar_loads_and_covers_the_range(), test_event_published_on_or_after_the_session_is_invisible_to_it() (+8 more)
+Nodes (14): _date(), MarketEvent, parse_row(), _row(), test_committed_calendar_has_a_scheduled_event_of_each_type_every_year(), test_event_published_on_or_after_the_session_is_invisible_to_it(), test_file_level_checks(), test_hash_follows_content_and_version_follows_file_name() (+6 more)
 
 ### Community 202 - "Next-session prompt: NDX-02 constituent quote fidelity"
 Cohesion: 0.15
@@ -1820,52 +1792,52 @@ Cohesion: 0.18
 Nodes (10): command, config_sha256, created_utc, model, parent_hashes, baseline, continuation, execution (+2 more)
 
 ### Community 204 - "discover_options_strategy.py"
-Cohesion: 0.07
-Nodes (52): _is_pm_settled(), select_pm_settled_rows(), select_strike_contract(), _as_float(), _as_int(), rows_to_option_quotes(), atm_pair(), bootstrap_report() (+44 more)
+Cohesion: 0.19
+Nodes (26): atm_pair(), butterfly(), closest_delta(), credit_spread(), entry_cost(), exit_value(), iron_condor(), iron_fly() (+18 more)
 
 ### Community 205 - "Window C — the two token writers resolved (2026-08-08)"
 Cohesion: 0.25
 Nodes (8): C1 — the operator chose the shared lock, C3 plan produced, and a stale design point corrected, Durability decided, monitoring still open, Housekeeping, Multi-consumer shape — confirmed sound, with two wrinkles, Proven on the host by the production path, at zero extra token writes, Still open, Window C — the two token writers resolved (2026-08-08)
 
-### Community 206 - "Dataset"
-Cohesion: 0.05
-Nodes (56): cmd_replay(), _fit_for_registration(), Dataset, session_dir(), SessionChain, SessionClock, table_to_chain(), DecisionProfile (+48 more)
+### Community 206 - "test_review_20261215_finding11.py"
+Cohesion: 0.09
+Nodes (10): _attach_notifier(), test_background_reporting_failure_does_not_disrupt_monitor(), test_delayed_chart_generation_does_not_delay_monitor_startup(), test_delayed_notification_does_not_delay_monitor_startup(), monitor_loop(), test_durable_persistence_failure_does_not_schedule_reporting(), test_no_duplicate_monitor_or_reentry_while_reporting_is_pending(), test_real_sync_renderer_does_not_block_monitor_event_loop() (+2 more)
 
 ### Community 207 - ".pool"
-Cohesion: 0.07
-Nodes (4): Intended consumer and demonstrated boundary, RiskQueries, ConsecutiveLossNotifier, test_live_runtime_queries_never_see_paper_rows()
+Cohesion: 0.04
+Nodes (17): 2. Query inventory, Collector, Low / Info, 07. Phase 1B: confirmed, Phase 1B: corrections after Codex's review of Phase 1 (2026-12-15, local only), Phase 1B verification, session_date(), ChainQueries (+9 more)
 
 ### Community 208 - "ButterflyGuy AI Review State"
 Cohesion: 0.20
 Nodes (9): Active Work Item, ButterflyGuy AI Review State, Current Objective, Important Files Reviewed, Next Session Launch Prompt, Non-Negotiable Rules, Ranked Issues, Remaining Risks (+1 more)
 
 ### Community 209 - "yaml"
-Cohesion: 0.10
-Nodes (7): test_default_compose_binds_the_token_directory_never_the_document(), test_default_compose_token_binds_require_the_shared_token_directory(), test_each_strategy_has_an_independent_default_direct_gateway_toggle(), test_live_configs_leave_token_path_to_the_environment(), _ResetLoader, test_entry_mid_walk_overlay_sets_only_the_entry_rule(), test_mid_walk_overlay_sets_only_the_exit_rule()
+Cohesion: 0.09
+Nodes (9): test_allow_live_trading_requires_explicit_env(), test_load_config_from_yaml(), test_default_compose_binds_the_token_directory_never_the_document(), test_default_compose_token_binds_require_the_shared_token_directory(), test_each_strategy_has_an_independent_default_direct_gateway_toggle(), test_live_configs_leave_token_path_to_the_environment(), _ResetLoader, test_entry_mid_walk_overlay_sets_only_the_entry_rule() (+1 more)
 
 ### Community 210 - "quote_rules"
 Cohesion: 0.29
 Nodes (7): quote_rules, crossed_market, entry_gap, exit_gap, missing_market, selection, substitution
 
 ### Community 211 - "ndx_postgres_recording.py"
-Cohesion: 0.13
-Nodes (20): assess_native(), decode_body(), NativeCapture, preserve_buffered_response(), validate_capture(), PublishResult, ResearchGatewayHTTPClient, sha() (+12 more)
+Cohesion: 0.19
+Nodes (14): PublishResult, ResearchGatewayHTTPClient, capture(), context(), response(), test_disabled_client_and_invalid_native_response_use_sdk_validation(), test_duplicate_keys_budget_and_unbuffered_stream_refuse(), test_exact_body_and_missing_fields_remain_separate() (+6 more)
 
 ### Community 212 - "files"
 Cohesion: 0.29
 Nodes (7): rows, sha256, files, daily_bars.parquet, sessions/2026-07-13/chain.parquet, rows, sha256
 
 ### Community 213 - "test_instance_role.py"
-Cohesion: 0.08
-Nodes (24): check_config(), check_database(), instance_role(), InstanceRoleError, _capture_alert(), _config(), FakePool, _patch_main() (+16 more)
+Cohesion: 0.09
+Nodes (23): check_config(), check_database(), instance_role(), InstanceRoleError, _config(), FakePool, _patch_main(), schwab() (+15 more)
 
 ### Community 214 - "Live Runbook"
-Cohesion: 0.20
+Cohesion: 0.22
 Nodes (9): Deploy, During Session, Live Runbook, Manual Flatten, Rollback, SPX Live: Bot Halted With An Open Fly, Startup, Token Recovery (+1 more)
 
-### Community 215 - "report.py"
-Cohesion: 0.11
-Nodes (17): render(), compare_to_ledger(), us_to_datetime(), _ci(), _iso(), markdown(), _money(), _r() (+9 more)
+### Community 215 - "test_weekend_review.py"
+Cohesion: 0.13
+Nodes (21): previous_mon_fri(), _row(), test_calendar_month_to_date(), test_caption_and_recap_show_live_rule_exits(), test_caption_and_recap_show_paper_and_executable_side_by_side(), test_cash_settled_exit_uses_settlement_value(), test_combined_caption_labels_periods_and_accounting(), test_executable_pnl_is_none_without_recorded_prices() (+13 more)
 
 ### Community 216 - "continuation"
 Cohesion: 0.08
@@ -1875,9 +1847,9 @@ Nodes (24): acquisition-complete.json, acquisition-start.json, cohort.json, cont
 Cohesion: 0.20
 Nodes (8): Baseline and exposure, Commands, Lifecycles, accounting and limits, Mapping and access, Offline ThetaData research, Verification artifacts, Real private artifacts, ThetaData local implementation verification
 
-### Community 218 - "quality.py"
-Cohesion: 0.10
-Nodes (22): Baseline (required in PR 1), Build on what exists, Deliver, Part C: daily Schwab-vs-ThetaData fidelity check (PR 1), Tests, arbitrage(), _bad_cells(), _cells() (+14 more)
+### Community 218 - "_filled_live_entry"
+Cohesion: 0.14
+Nodes (14): test_any_failure_recording_a_broker_fill_is_an_ambiguous_order(), _filled_live_entry(), _patch_filled_entry(), test_a_returned_lease_is_never_terminated_again(), test_filled_entry_persistence_failure_stops_for_reconciliation(), test_live_entry_safety_error_releases_the_lock_without_another_step(), test_live_test_fly_above_the_live_debit_cap_stops_before_any_order(), test_paper_fill_at_width_cap_is_not_rejected_for_embedded_fees() (+6 more)
 
 ### Community 220 - "decision_rules"
 Cohesion: 0.22
@@ -1896,12 +1868,12 @@ Cohesion: 0.33
 Nodes (6): assumptions, commission_per_contract, contract_multiplier, contracts_per_butterfly, quantity, stressed_leg_slippage
 
 ### Community 225 - "test_cron_guard.py"
-Cohesion: 0.11
-Nodes (5): _capture_posts(), test_failure_alerts_with_job_exit_code_and_tail(), test_missing_command_binary_alerts(), test_success_passes_output_through_without_alert(), test_early_close_expiry_timestamp_and_zero_direction_exclusions()
+Cohesion: 0.24
+Nodes (4): _capture_posts(), test_failure_alerts_with_job_exit_code_and_tail(), test_missing_command_binary_alerts(), test_success_passes_output_through_without_alert()
 
 ### Community 226 - "Implementation prompt: SPX Schwab recording fidelity (timing, cadence, ThetaData check)"
-Cohesion: 0.12
-Nodes (14): After Parts A and B, Headline numbers, How approximate this is, Run, Schwab recording fidelity baseline (2026-10-04), Behavior, Check the impact on live reads, Goal (+6 more)
+Cohesion: 0.15
+Nodes (13): Behavior, Check the impact on live reads, Goal, Hard constraints, Implementation prompt: SPX Schwab recording fidelity (timing, cadence, ThetaData check), Out of scope, Part A: timing metadata (PR 2), Part B: fixed minute cadence (PR 3) (+5 more)
 
 ### Community 227 - "endpoint"
 Cohesion: 0.40
@@ -1916,8 +1888,8 @@ Cohesion: 0.40
 Nodes (5): export, min_session_snapshots, spot_underlyings, strike_margin, underlying
 
 ### Community 230 - "replay.py"
-Cohesion: 0.20
-Nodes (4): _source(), test_compose_keeps_each_strategy_default_direct_with_staged_gateway_opt_in(), test_default_settings_construct_no_gateway_client(), test_standalone_packages_remain_pinned_and_consumers_import_them_directly()
+Cohesion: 0.18
+Nodes (4): _source(), test_compose_keeps_each_strategy_default_direct_with_staged_gateway_opt_in(), test_shadow_failure_is_observed_without_changing_the_direct_result(), test_standalone_packages_remain_pinned_and_consumers_import_them_directly()
 
 ### Community 231 - "NDX-02 execution/accounting audit — 2026-10-15"
 Cohesion: 0.25
@@ -1944,7 +1916,7 @@ Cohesion: 0.25
 Nodes (8): Exact next bounded action, Remaining NDX implementation gates, Stage B — Implement prospective recording, then separately approve activation, Stage C — Finish NDX-02 evidence and liquidity calibration, Stage D — NDX-03 entry-liquidity comparison, Stage E — NDX-04 late-session protection, Stage F — NDX-05 volatility and width, Stage G — NDX-06 integrated replay and fresh observation
 
 ### Community 237 - "ThetaData option history (raw)"
-Cohesion: 0.29
+Cohesion: 0.33
 Nodes (6): Conventions, Layout, Reading, Sets, The spent holdout (2024-07-01 to 2026-03-12), ThetaData option history (raw)
 
 ### Community 238 - "exit_limit"
@@ -1956,15 +1928,15 @@ Cohesion: 0.50
 Nodes (4): fill_models, corrected_midpoint, marketable, stressed_marketable
 
 ### Community 240 - "DirectProvider"
-Cohesion: 0.13
-Nodes (4): DirectProvider, FailingDirectProvider, test_get_option_chain_returns_before_a_slow_gateway_responds(), get_chain_metadata()
+Cohesion: 0.11
+Nodes (5): DirectProvider, FailingDirectProvider, test_direct_result_is_unchanged_when_the_gateway_times_out_in_real_time(), test_get_option_chain_returns_before_a_slow_gateway_responds(), get_chain_metadata()
 
 ### Community 241 - "test_exit_notifications_db.py"
-Cohesion: 0.18
+Cohesion: 0.17
 Nodes (19): insert_live_fixture(), insert_trade(), state(), test_acceptance_before_failed_receipt_commit_can_duplicate(), test_ambiguous_cash_stops_automatic_fee_reads(), test_concurrent_workers_skip_owned_closed_row(), test_failure_restart_then_acceptance_is_not_retried(), test_late_posted_fees_update_an_accepted_receipt_once_without_rebooking() (+11 more)
 
 ### Community 242 - "live_performance.py"
-Cohesion: 0.09
+Cohesion: 0.08
 Nodes (35): _built_at(), chart_payload(), compute_stats(), cumulative_equity(), drawdown_series(), DrawdownPoint, duration_minutes(), executable_pnl_points() (+27 more)
 
 ### Community 243 - "entry_pricing.py"
@@ -2020,40 +1992,40 @@ Cohesion: 0.67
 Nodes (3): sessions/2026-07-13/clock.parquet, rows, sha256
 
 ### Community 256 - "test_prospective_execution.py"
-Cohesion: 0.15
-Nodes (33): manifest_path(), write_manifest(), _baseline(), _candidate(), _cohort(), _mock_cohort_update(), _quotes(), _record() (+25 more)
+Cohesion: 0.11
+Nodes (38): executable_side(), leg_provenance(), LegQuote, _baseline(), _candidate(), _cohort(), _mock_cohort_update(), _quotes() (+30 more)
 
 ### Community 257 - "sessions.parquet"
 Cohesion: 0.67
 Nodes (3): sessions.parquet, rows, sha256
 
-### Community 258 - "forex_calendar.py"
-Cohesion: 0.14
-Nodes (16): _cell_text(), _fetch_calendar_html(), fetch_usd_events(), ForexEvent, _format_event_line(), format_usd_calendar_text(), _impact_from_row(), _parse_day_label() (+8 more)
+### Community 258 - "_assert_broker_state_matches_db"
+Cohesion: 0.22
+Nodes (21): _assert_broker_state_matches_db(), broker_fill_payload(), _filled_entry_without_trade(), _filled_exit_with_open_trade(), test_filled_entry_intent_rejects_wrong_broker_ratio(), test_filled_entry_intent_rejects_zero_quantity(), test_filled_entry_intent_repair_can_be_disabled(), test_filled_entry_intent_repairs_open_trade_only_with_matching_legs_and_fill() (+13 more)
 
-### Community 259 - "test_intent_faults_db.py"
-Cohesion: 0.19
-Nodes (11): inserts_blocked(), intent_count(), places(), test_asyncpg_command_timeout_on_the_insert_halts_before_any_order(), test_backend_killed_mid_insert_halts_before_any_order(), test_real_unique_indexes_block_a_second_active_intent(), test_server_statement_timeout_is_definitive_and_the_retry_trades_normally(), waiting_insert_pid() (+3 more)
+### Community 259 - "fill_aware/cli.py"
+Cohesion: 0.18
+Nodes (14): _add_shared_scenario_args(), _attach_subcommands(), build_parser(), cmd_compare(), _cmd_compare_impl(), cmd_reconstruct(), _cmd_reconstruct_impl(), cmd_simulate() (+6 more)
 
 ### Community 260 - "reconcile_paper_settlements.py"
-Cohesion: 0.33
-Nodes (5): official_settlement(), reconcile(), test_no_change_when_provisional_value_already_matches(), test_revalues_settlement_at_official_close_and_keeps_originals(), _trade()
+Cohesion: 0.26
+Nodes (7): main(), official_settlement(), reconcile(), _run(), test_no_change_when_provisional_value_already_matches(), test_revalues_settlement_at_official_close_and_keeps_originals(), _trade()
 
 ### Community 261 - "_build_payload"
 Cohesion: 0.29
 Nodes (11): _allowed_roots(), _build_payload(), _order_symbols(), _status_category(), _summarize(), test_payload_counts_parent_and_descendant_statuses(), test_payload_excludes_non_spx_orders(), test_payload_filters_explicit_ndx_underlying() (+3 more)
 
 ### Community 262 - "spx_paired.py"
-Cohesion: 0.12
-Nodes (25): _attempt_report(), _blocks(), _diff(), _execution_summary(), fetch_session_intents(), fetch_side(), intent_execution_details(), intent_order_marks() (+17 more)
+Cohesion: 0.17
+Nodes (20): _attempt_report(), _blocks(), _diff(), _execution_summary(), fetch_session_intents(), fetch_side(), intent_execution_details(), intent_order_marks() (+12 more)
 
 ### Community 263 - "SPX paper-trade review — September 12, 2026"
 Cohesion: 0.33
 Nodes (5): Evidence and scope, Findings, Mechanism worth testing, Research pipeline and proposed experiment, SPX paper-trade review — September 12, 2026
 
 ### Community 264 - "strategy-discovery-journal.md"
-Cohesion: 0.06
-Nodes (29): Definition, Endpoint and gates (fixed now, judged only at the endpoint), Evidence that motivated it (all in-sample or partly used), F2 prospective shadow registration — 2026-10-02, How it is scored, Operation, F2 draft scorer review — 2026-10-03, Evidence and verification (+21 more)
+Cohesion: 0.08
+Nodes (21): Definition, Endpoint and gates (fixed now, judged only at the endpoint), Evidence that motivated it (all in-sample or partly used), F2 prospective shadow registration — 2026-10-02, How it is scored, Operation, F2 draft scorer review — 2026-10-03, Evidence and verification (+13 more)
 
 ### Community 265 - "2026-09-25 — SPX idea sweep and low-VIX diagnosis (development data only)"
 Cohesion: 0.33
@@ -2064,8 +2036,8 @@ Cohesion: 0.14
 Nodes (13): description, summary, groups, name, rules, notify, project, severity (+5 more)
 
 ### Community 268 - "test_research_accounting.py"
-Cohesion: 0.08
-Nodes (50): price_trade(), PeakTrailer, fly_quotes(), make_chain(), minute(), _blown_out(), _clock_session(), _delayed() (+42 more)
+Cohesion: 0.09
+Nodes (47): price_trade(), PeakTrailer, fly_quotes(), make_chain(), minute(), _blown_out(), _clock_session(), _delayed() (+39 more)
 
 ### Community 269 - "source_sha256"
 Cohesion: 0.18
@@ -2076,16 +2048,16 @@ Cohesion: 0.22
 Nodes (9): close_promptly(), fail_release_before_the_lease_returns(), live_service(), lock_is_free(), scratch_pool(), test_a_lease_release_never_returned_keeps_the_halt_and_cannot_hang_shutdown(), test_a_saved_fill_survives_a_lease_release_never_returned(), test_an_ordinary_reset_failure_is_freed_by_asyncpg_alone() (+1 more)
 
 ### Community 272 - "spx_live_db.py"
-Cohesion: 0.10
-Nodes (22): 2. P1: activation rollback stopped an open position's manager, Round 2: Codex review of `d81f887` (hold for three P1s), addressed, DatabaseSettings, entry_lock_key(), bootstrap(), check(), compare(), connect_read_only() (+14 more)
+Cohesion: 0.11
+Nodes (21): 2. P1: activation rollback stopped an open position's manager, 17. Accumulated complexity (Phase 6), DatabaseSettings, bootstrap(), check(), compare(), connect_read_only(), copy_live_trade() (+13 more)
 
 ### Community 273 - "test_daily_report_card.py"
-Cohesion: 0.11
-Nodes (17): DailyReportCardSettings, load_daily_report_card_config(), ReportCardThresholds, candles_to_series(), _no_trade_card(), test_build_daily_report_card_detects_problems(), test_build_equity_trade_chart_png_returns_png_bytes(), test_build_report_messages_no_trades_keeps_watchlist_issues() (+9 more)
+Cohesion: 0.10
+Nodes (23): DailyReportCardSettings, load_daily_report_card_config(), ReportCardThresholds, parse_trade_transactions(), candles_to_series(), _no_trade_card(), test_build_daily_report_card_detects_problems(), test_build_equity_trade_chart_png_returns_png_bytes() (+15 more)
 
-### Community 274 - "_repair_filled_entry_intent"
-Cohesion: 0.11
-Nodes (22): 1. P1: post-fill audit failure strands a confirmed fill, 3. P1: restart forgot permanent operator exit ownership, 4. P2: failed stop permanently suppressed session health, 6. P2: paired report counted settlement fees as execution cost, Codex review handoff: concurrent paper/live SPX review fixes, The six fixes, where to look, and what to challenge, What to send back, Why this PR exists (+14 more)
+### Community 274 - "position_service.py"
+Cohesion: 0.03
+Nodes (65): Current architecture, M10 — Live settlement wait has no bound, and post-close failures surface late, M11 — A restart with an open trade double-counts the entry cost in daily P&L, M1 — The daily-bar refresh marks itself done after a failure, M2 — Ambiguity handlers can mask `AmbiguousOrderError` with a DB error, M3 — Runtime reconciler repair leaves an unmonitored, uncounted trade, M4 — Price-increment rounding is $0.01; SPX complex orders likely require $0.05 (Needs verification), M5 — Chain parser takes `options[0]` per strike with no root filter (Needs verification) (+57 more)
 
 ### Community 275 - "source_sha256"
 Cohesion: 0.13
@@ -2108,20 +2080,20 @@ Cohesion: 0.15
 Nodes (13): path, sha256, path, sha256, path, sha256, path, sha256 (+5 more)
 
 ### Community 280 - "ndx-strategy-development.md"
-Cohesion: 0.09
-Nodes (12): Reproduce the NDX minute-continuation audit, Read-only broker flatness audit — 2026-10-16 UTC, Reproduce NDX-provenance-v1 offline checks, Reproduce the NDX constituent fidelity audit, Pinned upstream source supplement — 2026-10-15, Offline NDX-02 execution/accounting audit, Initialized template extension — revision 4, Exact-target resources and restore — registered mechanisms (+4 more)
+Cohesion: 0.11
+Nodes (10): Reproduce the NDX minute-continuation audit, Read-only broker flatness audit — 2026-10-16 UTC, Reproduce NDX-provenance-v1 offline checks, Reproduce the NDX constituent fidelity audit, Pinned upstream source supplement — 2026-10-15, Offline NDX-02 execution/accounting audit, Initialized template extension — revision 4, Exact-target resources and restore — registered mechanisms (+2 more)
 
 ### Community 281 - "SchwabGateway option-chain latency investigation (2026-09-04)"
-Cohesion: 0.20
-Nodes (9): 2026-09-09 runtime follow-up, Cache TTL is hard-capped at 4s in code, not just config, Chain size correlation, Recommendation, Request path (cache miss), SchwabGateway option-chain latency investigation (2026-09-04), Where the time actually goes: scheduler queueing, not the Schwab call itself, XSP held-leg event-age correction (2026-09-11) (+1 more)
+Cohesion: 0.13
+Nodes (12): 2026-09-09 runtime follow-up, Cache TTL is hard-capped at 4s in code, not just config, Chain size correlation, Recommendation, Request path (cache miss), SchwabGateway option-chain latency investigation (2026-09-04), Where the time actually goes: scheduler queueing, not the Schwab call itself, XSP held-leg event-age correction (2026-09-11) (+4 more)
 
-### Community 282 - "PostgresRecorder"
-Cohesion: 0.17
-Nodes (7): Observation, ResearchObserver, PostgresRecorder, encode(), LocalClock, fingerprint(), restore_check()
+### Community 282 - "rows_to_option_quotes"
+Cohesion: 0.16
+Nodes (11): _as_float(), _as_int(), rows_to_option_quotes(), build_exit_mark_parity(), _fly_mark_from_quotes(), _legs_payload(), _candidate(), _quote() (+3 more)
 
-### Community 283 - "pytest"
-Cohesion: 0.05
-Nodes (43): test_auth_init_honours_schwab_token_path(), _held(), order(), test_close_out_gate_ignores_only_expired_legs(), test_deploy_gate_checks_replacement_independently(), _static(), test_candidates_offer_the_natural_no_later_than_today(), first_natural_seconds() (+35 more)
+### Community 283 - "test_spx_live_settle_expired.py"
+Cohesion: 0.14
+Nodes (17): _bar(), test_an_operator_settlement_before_schwab_posts_stays_provisional(), test_close_near_or_inside_the_strikes_waits_for_schwab(), test_posted_expiration_transactions_settle_like_the_bot(), test_refuses_a_closed_row_and_a_partly_closed_fly(), test_refuses_a_trade_that_is_not_spx(), test_refuses_opening_legs_that_are_not_the_fly(), test_spx_close_comes_only_from_the_final_session_bar() (+9 more)
 
 ### Community 284 - "NDX-01 reproducible baseline"
 Cohesion: 0.29
@@ -2152,12 +2124,12 @@ Cohesion: 0.09
 Nodes (21): apiVersion, datasources, access, database, editable, isDefault, jsonData, name (+13 more)
 
 ### Community 291 - "sha256"
-Cohesion: 0.20
-Nodes (9): model, sha256, capture-policy.json, compose.yaml, context.json, helios-context-observation.json, README.md, readonly-context-probe.py.txt (+1 more)
+Cohesion: 0.09
+Nodes (19): external, name, name, networks, monitoring_net, services, model, sha256 (+11 more)
 
 ### Community 292 - "daily_report_card_format.py"
-Cohesion: 0.21
-Nodes (17): DailyReportCard, effective_pnl(), effective_pnl_pct(), effective_start_balance(), build_report_messages(), _direction_emoji(), _fmt_money(), _fmt_pct() (+9 more)
+Cohesion: 0.25
+Nodes (15): DailyReportCard, effective_pnl(), effective_pnl_pct(), effective_start_balance(), build_report_messages(), _direction_emoji(), _fmt_money(), _fmt_pct() (+7 more)
 
 ### Community 293 - "2026-07-14 — data audit and research design"
 Cohesion: 0.29
@@ -2167,13 +2139,13 @@ Nodes (7): 2026-07-14 — data audit and research design, Data limitations and l
 Cohesion: 0.25
 Nodes (8): target, archived_runs, executed_tests, extension_tested, gate, image_resolved, reason, skipped_tests
 
-### Community 295 - "2026-09-28 — stage 4: housekeeping, provider-independent vendor tooling, hypothesis rules (no vendor data)"
-Cohesion: 0.29
-Nodes (7): 2026-09-28 — stage 4: housekeeping, provider-independent vendor tooling, hypothesis rules (no vendor data), Built (provider-independent, tested on synthetic data), Development coverage and in-sample E0, Housekeeping, Hypothesis rules (implemented, not registered), Validation results (readiness doc steps 1–4), What this means for the evidence plan
+### Community 295 - "HistorySource"
+Cohesion: 0.08
+Nodes (15): 2026-09-28 — stage 4: housekeeping, provider-independent vendor tooling, hypothesis rules (no vendor data), 2026-09-28 — stage 5: corrected data decision, housekeeping, ThetaData readiness (stubbed), H-TS1 mechanism check (development window, descriptive), Built (provider-independent, tested on synthetic data), Data decision (corrected), Development coverage and in-sample E0, H-TS1 mechanism check (DESCRIPTIVE — development window — not a rule evaluation), Housekeeping, Housekeeping (+7 more)
 
-### Community 296 - "ChainObservation"
-Cohesion: 0.12
-Nodes (11): Collector, Part A: timing metadata (PR 2), Provider, Research export, Schema (migration `011_snapshot_timing.sql`, idempotent like 004), Tests, PositionDataSettings, ChainObservation (+3 more)
+### Community 296 - "BrokerStateGate"
+Cohesion: 0.16
+Nodes (11): BrokerStateGate, token_reload_loop(), test_broker_state_gate_records_unsafe_reason(), test_failed_token_reload_blocks_new_entries(), test_runtime_reconciliation_degrades_readiness_on_dependency_failure(), test_runtime_reconciliation_resolution_rearms_alert(), test_runtime_reconciliation_sets_gate_unsafe_for_wrong_ratio(), stop_after_one_iteration() (+3 more)
 
 ### Community 297 - "exit_trials/PLAN.md"
 Cohesion: 0.40
@@ -2184,8 +2156,8 @@ Cohesion: 0.15
 Nodes (13): cap_drop, command, container_name, env_file, networks, ports, profiles, read_only (+5 more)
 
 ### Community 299 - "GatewayAuthoritativeMarketDataProvider"
-Cohesion: 0.15
-Nodes (27): GatewayAuthoritativeMarketDataProvider, _bar(), _contract(), _observation(), test_empty_extended_session_is_allowed_but_other_flags_remain_fatal(), test_gateway_provider_adapts_history_and_combines_sessions(), test_gateway_provider_adapts_typed_spot_and_full_chain(), test_gateway_provider_canonicalizes_chain_symbol_at_client_boundary() (+19 more)
+Cohesion: 0.20
+Nodes (25): _bar(), _contract(), _observation(), test_empty_extended_session_is_allowed_but_other_flags_remain_fatal(), test_gateway_provider_adapts_typed_spot_and_full_chain(), test_gateway_provider_canonicalizes_chain_symbol_at_client_boundary(), test_gateway_provider_defaults_normalized_null_time_value_to_zero(), test_gateway_provider_does_not_retry_deterministic_response_error() (+17 more)
 
 ### Community 300 - "platform"
 Cohesion: 0.50
@@ -2203,57 +2175,57 @@ Nodes (5): Concrete integration boundary, Native gateway response and PostgreSQL
 Cohesion: 0.17
 Nodes (12): 10. Verification and immutable handoff, 1. Establish the starting state, 2. Preserve the established result and its limitations, 3. Verify the parent packages and retain reproducibility, 4. Exact target-image validation — immediate prerequisite, 5. Least-privilege roles and pool ownership, 6. Smallest default-off observer integration, 7. Drop/failure accounting, resource budgets and retention (+4 more)
 
-### Community 304 - "manifest.json"
-Cohesion: 0.12
-Nodes (13): created_utc, entry_prices, exit_commission_points, files, raw/checkout-source-hashes.json, raw/deployment.txt, raw/export.jsonl, raw/monitor.jsonl (+5 more)
+### Community 304 - "spx-exits-2026-09-12/manifest.json"
+Cohesion: 0.09
+Nodes (19): created_utc, entry_prices, exit_commission_points, files, raw/checkout-source-hashes.json, raw/deployment.txt, raw/export.jsonl, raw/monitor.jsonl (+11 more)
 
-### Community 305 - "parent_hashes"
-Cohesion: 0.67
-Nodes (3): parent_hashes, /mnt/Repos/Trading/Butterflyguy/reports/research/ndx-01-20261015/run-03, /mnt/Repos/Trading/Butterflyguy/reports/research/ndx-02-20261015/run-02
+### Community 305 - "fill_aware/accounting.py"
+Cohesion: 0.20
+Nodes (11): book_simulated_cash(), _count_matching_trade_txns(), _decimal(), _dedupe_transactions(), _extract_symbols(), _parse_metadata(), reconcile_posted_cash(), _round2() (+3 more)
 
-### Community 306 - "test_trade_chart.py"
-Cohesion: 0.14
-Nodes (14): entry_chart_window(), parse_hhmm(), _sample_candles(), _spec(), test_build_entry_chart_png_returns_png_bytes(), test_build_exit_chart_png_returns_png_bytes(), test_candles_to_series_sorts_and_converts_timezone(), test_entry_chart_window_caps_end_at_start_when_fill_is_early() (+6 more)
+### Community 306 - "AccountMonitor"
+Cohesion: 0.24
+Nodes (9): AccountMonitorSettings, AccountMonitor, test_account_lock_prevents_concurrent_balance_requests(), pending_snapshot(), test_failed_channel_only_is_retried_after_restart(), test_last_success_metric_restored_from_state_after_restart(), test_same_account_same_database_has_one_daily_warning_across_runtimes(), test_state_and_lock_keys_have_no_account_number_derivation() (+1 more)
 
 ### Community 307 - "Monitor cadence, exit confirmation and leg fetch: plan and pre-registration"
 Cohesion: 0.07
-Nodes (27): 1. Data and split, 2. Candidate grid, 3. Exit pricing, 4. Primary metric and decision rule (fixed in advance), 5. Secondary diagnostics (per arm, descriptive), 6. Fetch design: three leg quotes vs full chain, 7. Backtest implications, Amendment 1 (owner-approved 2026-11-16, before any post-exit trade existed) (+19 more)
+Nodes (28): 1. Data and split, 2. Candidate grid, 3. Exit pricing, 4. Primary metric and decision rule (fixed in advance), 5. Secondary diagnostics (per arm, descriptive), 6. Fetch design: three leg quotes vs full chain, 7. Backtest implications, Amendment 1 (owner-approved 2026-11-16, before any post-exit trade existed) (+20 more)
 
-### Community 308 - "session"
-Cohesion: 0.11
-Nodes (15): Consolidated Validated Findings, High — open blockers, Low — cleanup, Medium — fix or explicitly defer, B1 — operator chose push-and-pull, with the framing corrected, B3 executed and verified by inode and digest, B3 was not ready — the runbook asserted code that did not exist, B4/B5/B6 (+7 more)
+### Community 308 - "Concurrent paper + live SPX: design"
+Cohesion: 0.07
+Nodes (27): B1 — operator chose push-and-pull, with the framing corrected, B3 executed and verified by inode and digest, B3 was not ready — the runbook asserted code that did not exist, B4/B5/B6, Finding — the containers were reading the host's token path, Follow-ups, none blocking, Window B Executed — gateway enabled, exercised, and rolled back (2026-08-08), 10. Pilot scripts v2 (+19 more)
 
 ### Community 309 - "report_exit_mark_parity.py"
 Cohesion: 0.26
 Nodes (12): Record, analyze_manual(), analyze_trade(), _compare_snapshots(), _fly_from_rows(), _leg_rows_at_snapshot(), main(), _nearest_snapshot_time() (+4 more)
 
 ### Community 310 - "timescaledb"
-Cohesion: 0.09
-Nodes (22): CI_DATABASE_URL, POSTGRES_DB, POSTGRES_PASSWORD, POSTGRES_USER, jobs, timescaledb, name, on (+14 more)
+Cohesion: 0.25
+Nodes (8): CI_DATABASE_URL, timescaledb, env, run, uses, runs-on, services, steps
 
-### Community 311 - "test_research_quality.py"
-Cohesion: 0.18
-Nodes (13): quality_passed(), _cboe(), _day(), test_a_clean_day_passes_every_gate(), test_a_quality_run_never_reads_the_holdout(), test_arbitrage_flags_executable_violations_only(), test_coverage_crossed_stale_and_timestamp_failures_are_caught(), test_dst_weeks_are_listed_and_the_minute_file_crosscheck_reports_differences() (+5 more)
+### Community 311 - "research/exit_pricing.py"
+Cohesion: 0.13
+Nodes (10): Candidate, fly_quotes(), max_gap(), Outcome, path_from(), qualifies(), select(), simulate() (+2 more)
 
 ### Community 313 - "config_xsp_protection.yaml"
 Cohesion: 0.11
 Nodes (17): collector, record_timing, snapshot_interval_seconds, entry, center_tolerance, end_time, start_time, strike_selection_method (+9 more)
 
-### Community 314 - "test_xsp_independent_reversion.py"
-Cohesion: 0.16
-Nodes (19): proxy(), test_excursion_needs_full_range_from_midpoint_and_later_reversal(), test_execution_is_strictly_after_signal_and_bounded_to_two_minutes(), test_failed_breakout_waits_for_completed_reentry_bar(), test_future_changes_cannot_change_first_signal(), test_future_proxy_gap_does_not_erase_existing_signal(), test_missing_prefix_is_excluded_instead_of_no_trade(), test_signed_negative_exit_cash_is_not_floored_and_fees_count_four_contracts() (+11 more)
+### Community 314 - "install_shutdown_handler"
+Cohesion: 0.11
+Nodes (7): install_shutdown_handler(), test_a_second_cancel_waits_for_the_monitor_cleanup(), monitor_loop(), test_shutdown_handler_tolerates_already_finished_tasks(), test_sibling_failure_stops_a_new_trade_monitor_and_still_propagates(), test_sigterm_cancels_supervised_loops_and_task_group_exits_cleanly(), test_sigterm_stops_a_recovered_monitor_before_resource_cleanup()
 
 ### Community 315 - "test_collector_cadence.py"
-Cohesion: 0.09
-Nodes (22): et(), FakeClock, _run(), StopLoopError, test_a_stall_alerts_once_and_never_catches_up(), test_first_tick_is_the_open_and_last_is_before_the_early_close(), test_next_tick(), test_offset_shifts_the_grid() (+14 more)
+Cohesion: 0.08
+Nodes (24): et(), FakeClock, _run(), StopLoopError, test_a_stall_alerts_once_and_never_catches_up(), test_first_tick_is_the_open_and_last_is_before_the_early_close(), test_next_tick(), test_offset_shifts_the_grid() (+16 more)
 
-### Community 324 - "Butterfly Guy Research and Backtest Pipeline Review — 2026-09-27"
-Cohesion: 0.17
-Nodes (11): 1. The prospective cohort's daily update was failing (P0), 2. Statistical power (P0 for research planning), 3.1 Consolidate the simulators, 3.2 Sweeps rank on the wrong accounting and the wrong metric, 3.3 Make fly-choice robustness a standard output, 3. Research infrastructure (P1), 4. Data and features known before entry (P1), Butterfly Guy Research and Backtest Pipeline Review — 2026-09-27 (+3 more)
+### Community 324 - "test_position_quote_recovery.py"
+Cohesion: 0.29
+Nodes (12): observation(), response(), recovery(), test_complete_fresh_response_recovers_all_legs_and_rate_limits(), test_monitor_only_evaluates_complete_fresh_recovery(), test_recovery_is_disabled_by_default_and_restricted_to_xsp_paper(), test_rejects_unusable_response_without_partial_or_stale_valuation(), test_request_failure_is_bounded_and_cancellation_propagates() (+4 more)
 
-### Community 325 - "simulate.py"
-Cohesion: 0.06
-Nodes (40): Costs, Fill, TradeFills, ExitRule, is_learning(), delayed_exit_index(), _describe(), fit_variants() (+32 more)
+### Community 325 - "SessionLoader"
+Cohesion: 0.03
+Nodes (93): Costs, Fill, TradeFills, _calibrate_for_registration(), _fit_for_registration(), _simulate(), breakdowns(), cell() (+85 more)
 
 ### Community 326 - "platform"
 Cohesion: 0.50
@@ -2263,9 +2235,9 @@ Nodes (4): platform, machine, release, system
 Cohesion: 0.50
 Nodes (4): platform, machine, release, system
 
-### Community 330 - "health_monitor.py"
-Cohesion: 0.14
-Nodes (8): check_endpoint(), extract_service_name(), load_config(), main(), _now_et(), run_check_cycle(), send_discord_alert(), signal_handler()
+### Community 330 - "_IntentTable"
+Cohesion: 0.16
+Nodes (14): _entry_intent(), _exit_intent(), _IntentTable, test_runtime_does_not_read_exit_intents_outside_the_session(), test_runtime_leaves_an_in_flight_entry_intent_to_its_attempt(), test_startup_accepts_final_entry_intents(), test_startup_accepts_the_filled_entry_of_its_open_trade(), test_startup_ignores_old_intents_that_hold_no_open_trade() (+6 more)
 
 ### Community 331 - "platform"
 Cohesion: 0.50
@@ -2275,25 +2247,33 @@ Nodes (4): platform, machine, release, system
 Cohesion: 0.33
 Nodes (6): Concrete default-off runtime artifact, Corrected exact-image verification, Dated read-only Helios review, Observer target validation and operational review — 2026-10-15, Remaining activation decisions and rollback, Target resources and restore
 
-### Community 335 - "ExecutionSettings"
-Cohesion: 0.17
-Nodes (13): CollectorSettings, ConfigModel, ExecutionSettings, MonitoringSettings, RiskSettings, _assert_live_config_supported(), test_live_config_allows_confirmed_xsp_canary(), test_live_config_allows_spx_live_when_explicitly_confirmed() (+5 more)
+### Community 333 - "parametrize"
+Cohesion: 0.11
+Nodes (16): test_bad_exit_pricing_aborts_before_anything_starts(), test_closeout_that_cannot_read_flatness_fails_instead_of_waiting(), test_closeout_that_reads_an_open_position_waits_with_exit_0(), test_default_session_stops_live_if_a_pricing_rule_did_not_reach_it(), test_failed_gate_starts_nothing(), test_failed_verification_stops_only_the_live_container(), test_health_alerts_when_the_live_bot_halts_or_entries_are_blocked(), test_health_halt_stays_sticky_despite_entry_intent_recovery() (+8 more)
+
+### Community 334 - "test_strategy_page.py"
+Cohesion: 0.16
+Nodes (9): _params(), test_generate_refuses_missing_strategy_config(), test_generate_writes_strategy_page_beside_report(), fake_build_report(), fake_connect(), test_page_has_no_inline_executable_script(), test_page_renders_config_values_and_no_leftover_tokens(), test_params_follow_the_spx_config() (+1 more)
+
+### Community 335 - "strategy_page.py"
+Cohesion: 0.28
+Nodes (12): _case_study(), _clock(), _entry_window_et(), _et_after_open(), _minutes_between(), _pct(), _regime_bar(), render_strategy_html() (+4 more)
 
 ### Community 336 - "argparse"
 Cohesion: 0.04
-Nodes (93): _et_to_utc_us(), parse_quotes(), at(), position(), proxy(), snapshot(), test_body_and_all_strikes_are_distinct_and_require_listed_wings(), test_combined_settlement_independently_sums_six_option_cashflows() (+85 more)
+Nodes (99): at(), bars(), record(), test_central_bar_end_is_available_at_end_not_one_minute_earlier(), test_extension_preserves_economic_rules_and_original_eight_cells(), test_invalid_ohlc_causes_causal_quarantine_and_resets_next_session(), test_overlapping_native_sources_must_agree_and_no_source_can_duplicate_a_date(), test_settlement_requires_exact_native_instrument_and_missing_is_missing() (+91 more)
 
 ### Community 337 - "app_xsp"
 Cohesion: 0.15
 Nodes (13): cap_drop, command, container_name, env_file, networks, ports, profiles, read_only (+5 more)
 
 ### Community 338 - "logging.py"
-Cohesion: 0.06
-Nodes (28): Streaming, Assumptions requiring verification, Configuration, secrets, and deployment assumptions, Current architecture, Current Schwab Integration, Database and messaging dependencies, Direct SDK construction and imports, Discord and operational dependencies (+20 more)
+Cohesion: 0.07
+Nodes (22): Streaming, Reusable components, Streaming flow, JsonlStreamRecorder, symbol_directory(), utc_now(), write_candle_snapshot(), async_main() (+14 more)
 
-### Community 339 - "AlertmanagerNotifier"
-Cohesion: 0.24
-Nodes (6): send_alertmanager(), AlertmanagerNotifier, test_alertmanager_failed_resolution_retries_until_accepted(), send_alertmanager(), to_thread(), test_alertmanager_new_firing_cancels_stale_pending_resolution()
+### Community 339 - "trade_accounting.py"
+Cohesion: 0.17
+Nodes (7): _decimal(), fill_costs_usd(), _metadata(), paper_execution_mark(), trade_accounting(), export(), redact()
 
 ### Community 340 - "app_spx"
 Cohesion: 0.18
@@ -2307,21 +2287,21 @@ Nodes (7): parent_hashes, provenance, recording, path, run_sha256, path, run_sha
 Cohesion: 0.14
 Nodes (13): 1. The internal keys file — Phase 3 dependency 4, 2. The token directory, 3. Credentials, Known limitations — accept or fix before a real shadow period, Option A deployment runbook — Helios, containerized, Preflight — read-only, no mutation, Prerequisites, Recorded preflight — 2026-08-06, read-only (+5 more)
 
-### Community 343 - "StrategySettings"
-Cohesion: 0.10
-Nodes (32): StrategySettings, ButterflyBuilder, ButterflySelector, select_cross_width_candidate(), make_chain(), make_quote(), _quote_filter_settings(), _single_fly_quotes() (+24 more)
+### Community 343 - "OptionQuote"
+Cohesion: 0.04
+Nodes (75): Evidence, Decision profiles, 02. Manual shutdown can race a live entry, 08. The live account confirmation is not independent, 15. Entry advisory locks are not released on every exceptional path, Phase 1: live trading safety, CollectorSettings, ConfigModel (+67 more)
 
-### Community 344 - "session_ledger.py"
+### Community 344 - "test_runtime_reconciles_fill_before_trade_insert_without_duplicate_entry"
 Cohesion: 0.20
-Nodes (8): add_command(), build(), canonical(), cmd_ledger(), Evidence, gate_status(), indexed(), reconcile()
+Nodes (8): ActiveMonitor, _run_reconciler_once(), test_active_monitor_reports_trade_only_while_task_runs(), test_runtime_reconciler_alerts_once_monitor_has_finished(), test_runtime_reconciler_defers_exit_to_active_monitor(), stop_after_one_iteration(), test_entry_loop_registers_recovered_monitor_for_reconciler(), test_runtime_reconciles_fill_before_trade_insert_without_duplicate_entry()
 
 ### Community 345 - "test_xsp_settlement_data.py"
-Cohesion: 0.14
-Nodes (17): test_cash_settlement_has_opening_fee_and_entry_stress_only(), test_symmetric_tent_matches_both_three_leg_intrinsic_ledgers(), test_unconfirmed_two_vs_three_decimal_rounding_changes_intrinsic_at_most_half_dollar(), native(), raw_files(), test_conflicting_native_sources_fail_and_identical_overlap_is_attributed(), test_duplicate_source_date_refused(), test_exact_native_identity_excludes_binary_nanos_and_spx() (+9 more)
+Cohesion: 0.12
+Nodes (20): test_cash_settlement_has_opening_fee_and_entry_stress_only(), test_symmetric_tent_matches_both_three_leg_intrinsic_ledgers(), test_unconfirmed_two_vs_three_decimal_rounding_changes_intrinsic_at_most_half_dollar(), native(), raw_files(), test_conflicting_native_sources_fail_and_identical_overlap_is_attributed(), test_duplicate_source_date_refused(), test_exact_native_identity_excludes_binary_nanos_and_spx() (+12 more)
 
 ### Community 346 - "Implementation prompt: finish local ThetaData backtesting support"
-Cohesion: 0.15
-Nodes (12): Completion checklist, Facts and constraints to carry forward, Implementation prompt: finish local ThetaData backtesting support, Objective, Phase 1 — establish the actual remaining work, Phase 2 — local raw-Parquet source and normalization, Phase 3 — supporting observations and coverage policy, Phase 4 — SPXW 0-DTE integration and execution verification (+4 more)
+Cohesion: 0.17
+Nodes (11): Completion checklist, Facts and constraints to carry forward, Implementation prompt: finish local ThetaData backtesting support, Objective, Phase 1 — establish the actual remaining work, Phase 3 — supporting observations and coverage policy, Phase 4 — SPXW 0-DTE integration and execution verification, Phase 5 — SPXW 1-DTE (+3 more)
 
 ### Community 347 - "postgres_binary_sha256"
 Cohesion: 0.40
@@ -2332,15 +2312,15 @@ Cohesion: 0.50
 Nodes (4): platform, machine, release, system
 
 ### Community 349 - "run_trials.py"
-Cohesion: 0.08
-Nodes (39): all_stresses(), assert_prior_result(), ledger_parity(), main(), paired_comparison(), select_sources(), points(), test_all_scenarios_equal_original_replays() (+31 more)
+Cohesion: 0.07
+Nodes (54): all_stresses(), assert_prior_result(), ledger_parity(), main(), paired_comparison(), select_sources(), points(), test_all_scenarios_equal_original_replays() (+46 more)
 
 ### Community 350 - "run_export"
 Cohesion: 0.24
 Nodes (5): ExportPlan, FakeSource, test_bars_only_refresh_records_the_landed_settlement(), test_recorded_quote_ages_and_event_times_are_exported(), test_sessions_without_quote_ages_export_exactly_as_before()
 
 ### Community 351 - "ButterflyOrderBuilder"
-Cohesion: 0.15
+Cohesion: 0.17
 Nodes (12): ButterflyOrderBuilder, make_spx_candidate(), test_close_order_credit(), test_order_has_required_schwab_fields(), test_order_leg_has_required_fields(), test_order_session_and_duration(), test_price_format_is_string(), make_candidate() (+4 more)
 
 ### Community 352 - "ci.yml"
@@ -2351,9 +2331,9 @@ Nodes (14): jobs, validate, name, on, pull_request, push, permissions, contents 
 Cohesion: 0.29
 Nodes (7): 2026-09-25 — direction-rule tests, live/backtest selection parity, and gap-input fix (development data only), Call-only entry filters, Moving-average direction versus the gap rule, Reproduction, Robustness to fly choice (near-tied flies), Setup and accounting, Why the backtest and live paper disagree
 
-### Community 354 - "test_research_tieset.py"
-Cohesion: 0.09
-Nodes (27): draw_keys(), two_stage_pick(), _collector(), _daily_candle(), test_daily_bars_failure_leaves_refresh_pending_and_retries(), test_daily_bars_skip_todays_in_progress_candle(), test_daily_bars_use_eastern_session_date_not_host_date(), _candidate() (+19 more)
+### Community 354 - "datetime"
+Cohesion: 0.05
+Nodes (40): draw_keys(), two_stage_pick(), sealed_holdout(), _collector(), _daily_candle(), test_daily_bars_failure_leaves_refresh_pending_and_retries(), test_daily_bars_skip_todays_in_progress_candle(), test_daily_bars_use_eastern_session_date_not_host_date() (+32 more)
 
 ### Community 355 - "config_xsp.yaml"
 Cohesion: 0.14
@@ -2363,13 +2343,13 @@ Nodes (13): entry, center_tolerance, end_time, start_time, strike_selection_meth
 Cohesion: 0.33
 Nodes (6): 2026-10-01 — trail start and breakeven floor (Ernie @0DTE comparison; development data only), Data and harness, Hypothesis for a future test (not applied), Post-hoc middle ground (defined after the table above), Pre-declared variants (written before running), Reproduction
 
-### Community 357 - "CsvDataLoader"
-Cohesion: 0.17
-Nodes (7): ButterflyGuy data sources — representative samples, External sources, Local durable data, Not data inputs, Repository and runtime inputs, CsvDataLoader, test_csv_loader_reads_chicago_bar_end_timestamps()
+### Community 357 - "test_exit_pricing.py"
+Cohesion: 0.18
+Nodes (11): _static(), test_candidates_offer_the_natural_no_later_than_today(), first_natural_seconds(), test_fly_quotes_and_stand_in_signals(), test_later_bid_rise_fills_a_resting_limit(), test_partial_probability_compounds_across_steps(), test_replay_on_a_static_quote_equals_the_paper_live_rule_estimate(), test_static_narrow_spread_today_waits_forty_seconds_for_mid() (+3 more)
 
 ### Community 358 - "common.sh"
-Cohesion: 0.17
-Nodes (17): act(), broker_flat(), compose(), container_env(), db_tool(), live_flat_for_stop(), notify(), paired_report() (+9 more)
+Cohesion: 0.12
+Nodes (14): act(), broker_flat(), compose(), container_env(), db_tool(), halt_entries(), live_flat_for_stop(), notify() (+6 more)
 
 ### Community 359 - "quote_rules"
 Cohesion: 0.29
@@ -2379,9 +2359,9 @@ Nodes (7): quote_rules, crossed_market, entry_gap, exit_gap, missing_market, sel
 Cohesion: 0.14
 Nodes (14): NDX_OBSERVER_ENABLED, cap_drop, command, cpus, environment, image, mem_limit, network_mode (+6 more)
 
-### Community 361 - "fly_settlement_value"
-Cohesion: 0.18
-Nodes (11): Assumptions, Corrected implementation fingerprints, Reproduction commands, Result, Settlement evidence and reconciliation, SPX frozen baseline: cash-settlement correction, fly_settlement_value(), make_candidate() (+3 more)
+### Community 361 - "Phases"
+Cohesion: 0.14
+Nodes (12): Open owner decisions, Phase 0: land what exists, Phase 1: one command surface, Phase 2: one exit kernel, Phase 3: commit the analysis that decisions rest on, Phase 4: link the stages, Phase 5: data upkeep, Phases (+4 more)
 
 ### Community 362 - "assumptions"
 Cohesion: 0.33
@@ -2396,8 +2376,8 @@ Cohesion: 0.40
 Nodes (5): endpoint, min_cash_settlements, min_stressed_winners, rule, target_trades
 
 ### Community 365 - "spx_live_pricing_report.py"
-Cohesion: 0.23
-Nodes (9): ask_rule_limit(), entry_row(), exit_row(), exit_spread_summary(), main(), _meta(), missed_entry(), verdicts() (+1 more)
+Cohesion: 0.15
+Nodes (14): 06. Pricing report can issue a misleading CONTINUE (Phase 2), ask_rule_limit(), _cash_resolution(), entry_row(), exit_row(), exit_spread_summary(), _live_cap(), main() (+6 more)
 
 ### Community 366 - "continuation"
 Cohesion: 0.50
@@ -2416,16 +2396,16 @@ Cohesion: 0.50
 Nodes (4): resource_run, path, run_sha256, summary_sha256
 
 ### Community 371 - "ButterflyCandidate"
-Cohesion: 0.05
-Nodes (26): Historical Cycle Checkpoints, Strengths worth keeping, entry_fill_within_limit(), now_utc(), OptionChainProvider, OrderRejectedError, OrderIntentQueries, AmbiguousOrderError (+18 more)
+Cohesion: 0.03
+Nodes (57): Historical Cycle Checkpoints, Primary options runtime, Unresolved defects and next implementation work, What the recorded prices measure, Strengths worth keeping, 01. Incomplete broker responses can transfer exit responsibility, 01. Phase 1B: confirmed, all three sub-findings, 01. Phase 1C (+49 more)
 
 ### Community 372 - "strategy"
 Cohesion: 0.15
 Nodes (13): 3, 4, 5, strategy, max_cost_per_width, min_debit, rr_min, spot_range (+5 more)
 
 ### Community 373 - "2. Phase A: evidence"
-Cohesion: 0.09
-Nodes (19): 1. Summary, 2.1 Chain call sites (SPX), 2.2 Every 429 with its owner and neighbours, 2.3 Per-second timing, 2.4 Baseline by day, 2.4a Gateway alone over 12 sessions, and load dependence, 2.5 Schwab's limits, 2.6 The gateway (+11 more)
+Cohesion: 0.11
+Nodes (18): 1. Summary, 2.2 Every 429 with its owner and neighbours, 2.3 Per-second timing, 2.4 Baseline by day, 2.4a Gateway alone over 12 sessions, and load dependence, 2.5 Schwab's limits, 2.6 The gateway, 2.7 The 07:00 fly divergence (+10 more)
 
 ### Community 374 - "versioned_artifact_sha256"
 Cohesion: 0.67
@@ -2435,9 +2415,9 @@ Nodes (3): versioned_artifact_sha256, ndx02-observer-runs.json, ndx02-observer-s
 Cohesion: 0.18
 Nodes (13): _inputs(), _sessions(), _synthetic(), test_bootstrap_is_deterministic(), test_cboe_spx_parser(), test_decision_rule_on_planted_and_null_effects(), test_first_session_uses_the_prior_development_session(), test_prior_values_come_from_the_previous_spx_session() (+5 more)
 
-### Community 376 - "run_prospective_execution.py"
-Cohesion: 0.10
-Nodes (24): CohortError, CohortSpec, deferred_runs_path(), load_manifest(), ManifestDriftError, require_frozen_manifest(), verify_cohort(), write_reports() (+16 more)
+### Community 376 - "run_export"
+Cohesion: 0.24
+Nodes (6): DataSource, export_session(), has_timing_columns(), _read_csv(), run_export(), _ts_us()
 
 ### Community 377 - "environment"
 Cohesion: 0.11
@@ -2455,25 +2435,29 @@ Nodes (12): aggregate(), esc(), load_evidence(), main(), metric_row(), money(), 
 Cohesion: 0.19
 Nodes (11): _recent_payload(), _snapshot(), test_client_rejects_unsafe_or_ambiguous_inputs(), test_recent_authenticates_and_validates_fresh_contract(), recent(), test_recent_fails_closed_when_gateway_reports_stale_feed(), test_recent_rejects_mismatched_snapshot(), test_stream_authenticates_and_yields_only_requested_contracts() (+3 more)
 
+### Community 383 - "GatewayAuthoritativeMarketDataProvider"
+Cohesion: 0.15
+Nodes (5): GatewayAuthoritativeMarketDataProvider, _now_eastern(), test_gateway_provider_adapts_history_and_combines_sessions(), test_gateway_provider_does_not_retry_authentication_failure(), test_observed_spot_returns_timing_and_price_is_unchanged()
+
 ### Community 384 - "strategy"
 Cohesion: 0.15
 Nodes (13): 3, 4, 5, strategy, max_cost_per_width, min_debit, rr_min, spot_range (+5 more)
 
-### Community 385 - "test_xsp_batman_history.py"
-Cohesion: 0.19
-Nodes (11): bars(), record(), test_central_bar_end_is_available_at_end_not_one_minute_earlier(), test_extension_preserves_economic_rules_and_original_eight_cells(), test_invalid_ohlc_causes_causal_quarantine_and_resets_next_session(), test_overlapping_native_sources_must_agree_and_no_source_can_duplicate_a_date(), test_settlement_requires_exact_native_instrument_and_missing_is_missing(), test_stale_signal_detection_preserves_earlier_entries_without_future_censoring() (+3 more)
+### Community 385 - "4. Quantitative assessment"
+Cohesion: 0.17
+Nodes (12): 4.1 Independent reconstruction of historical results, 4.2 The strategy depends heavily on expiration, 4.3 Prospective evidence is considerably weaker, 4.4 The prospective marketable model overstates some execution losses, 4.5 Historical evidence has already been heavily investigated, 4. Quantitative assessment, Contribution by month, Dependence on exceptional winners (+4 more)
 
-### Community 386 - "Concurrent paper + live SPX: design"
-Cohesion: 0.12
-Nodes (16): 10. Pilot scripts v2, 11. Compose for the live service (PR 2), 12. Paired comparison report, 13. Decisions for the owner, 14. Rollout and rollback, 15. PR plan (Phase 2), 16. Downstream notes, 1. Summary (+8 more)
+### Community 386 - "statistics"
+Cohesion: 0.30
+Nodes (9): bootstrap_report(), candidate_charts(), drawdown(), period_returns(), summarize(), Trade, write_candidate_report(), replay() (+1 more)
 
 ### Community 387 - "Live exit order pricing: plan and pre-registration"
-Cohesion: 0.12
-Nodes (15): 1. Candidate rules, 2. Fill model, 3. Data, 4. Metric and decision rule (fixed in advance), 5. Live evidence needed, and a proposed supervised protocol, 6. Paper reporting (review item L8), 7. Phase 2 deliverables (after approval), Amendment 1 (owner, 2026-11-16, after Step 1, before any Set B trade existed) (+7 more)
+Cohesion: 0.13
+Nodes (14): 1. Candidate rules, 2. Fill model, 3. Data, 5. Live evidence needed, and a proposed supervised protocol, 6. Paper reporting (review item L8), 7. Phase 2 deliverables (after approval), Amendment 1 (owner, 2026-11-16, after Step 1, before any Set B trade existed), Amendment 2 (owner, 2026-12-05, after pilot exit 1) (+6 more)
 
-### Community 388 - "app_spx"
-Cohesion: 0.15
-Nodes (10): Concurrent SPX live pilot scripts (v2), Per session, Prerequisites on Helios (one-time, each needs approval), build, command, image, pull_policy, restart (+2 more)
+### Community 388 - "3. ButterflyGuy-owned TimescaleDB data"
+Cohesion: 0.18
+Nodes (11): 3.10 `broker_order_intents`, 3.1 `option_chain_snapshots`, 3.2 `spot_prices`, 3.3 `butterfly_candidates`, 3.4 `butterfly_trades`, 3.5 `decision_log`, 3.6 `daily_risk_state`, 3.7 `daily_bars` (+3 more)
 
 ### Community 389 - "Exact-SHA Deployment Proof - 2026-07-15"
 Cohesion: 0.33
@@ -2484,20 +2468,20 @@ Cohesion: 0.33
 Nodes (5): Fail-closed proof, Post-action reconciliation and paper restore, Redacted evidence, Result, XSP Manual-Flatten Evidence - 2026-07-16
 
 ### Community 391 - "chain_cache.py"
-Cohesion: 0.10
-Nodes (35): chain_cache_path(), chain_journal_path(), load_chain_day(), save_snapshot(), _compress(), test_chain_cache_path_is_partitioned_by_underlying(), test_load_chain_day_falls_back_to_partitioned_spx_cache(), test_load_chain_day_finds_day_compressed_between_existence_checks() (+27 more)
+Cohesion: 0.08
+Nodes (41): chain_cache_path(), chain_journal_path(), _existing_files(), load_chain_day(), _open_text(), _read_each(), _read_journal(), _read_legacy() (+33 more)
 
 ### Community 392 - "test_xsp_fallback.py"
-Cohesion: 0.19
+Cohesion: 0.20
 Nodes (22): at(), entry(), native(), original_settlement(), test_anchor_missing_is_known_at_entry_and_completion_never_turns_missing_into_zero(), test_completion_rejects_mutated_entry_and_native_terminal_input(), test_failure_cannot_be_known_before_entry(), test_first_failed_fill_is_known_at_deadline_not_later_retry_or_settlement() (+14 more)
 
 ### Community 393 - "SPX paper rehearsal and verification on November 23 2026"
-Cohesion: 0.12
-Nodes (15): Actual after-close review and authorized release, 22:05 UTC onward, Actual end-of-day status: pending, not inferred success, Additional verification and evidence limits, Completed merge, migration and paper deployment, Evidence and release identity, Final local verification receipt, Helios handoff and pending end of day evidence, Paper trade and induced events (+7 more)
+Cohesion: 0.14
+Nodes (14): Actual after-close review and authorized release, 22:05 UTC onward, Actual end-of-day status: pending, not inferred success, Additional verification and evidence limits, Completed merge, migration and paper deployment, Evidence and release identity, Final local verification receipt, Helios handoff and pending end of day evidence, Paper trade and induced events (+6 more)
 
 ### Community 394 - "XSP improvements — sequential work record, October 6, 2026"
-Cohesion: 0.13
-Nodes (13): 1. Risk accounting — existing fix verified, 2. XSP exit replay — baseline established before tuning, 3. Earlier trailer — experiment fixed before execution, 4. Independent width policy — no recent behavioral difference, 5. Execution and settlement evidence — proxy discrepancy measured, Reproduce, Result: refine; do not activate this candidate, XSP improvements — sequential work record, October 6, 2026 (+5 more)
+Cohesion: 0.10
+Nodes (19): 1. Risk accounting — existing fix verified, 2. XSP exit replay — baseline established before tuning, 3. Earlier trailer — experiment fixed before execution, 4. Independent width policy — no recent behavioral difference, 5. Execution and settlement evidence — proxy discrepancy measured, Reproduce, Result: refine; do not activate this candidate, XSP improvements — sequential work record, October 6, 2026 (+11 more)
 
 ### Community 395 - "Live exit order pricing: Phase 2 results (Step 1, Set A)"
 Cohesion: 0.20
@@ -2520,8 +2504,8 @@ Cohesion: 0.50
 Nodes (4): fill_models, corrected_midpoint, marketable, stressed_marketable
 
 ### Community 400 - "generate_live_performance.py"
-Cohesion: 0.07
-Nodes (36): now_pacific(), _json_data_block(), performance_script(), render_placeholder_html(), best_trade(), _case_study(), _clock(), _entry_window_et() (+28 more)
+Cohesion: 0.18
+Nodes (14): no_trade_reason(), NoTradeDay, performance_script(), render_placeholder_html(), best_trade(), reference_spot(), build_report(), fetch_closed_trades() (+6 more)
 
 ### Community 401 - "Implementation prompt: a designed position-monitor cadence, exit confirmation and leg fetch"
 Cohesion: 0.15
@@ -2531,17 +2515,17 @@ Nodes (12): Background (verified 2026-11-16; re-verify every claim in Phase 0), 
 Cohesion: 0.67
 Nodes (3): BUTTERFLY_RESEARCH_CACHE, research(), run_schwab_fidelity_daily.sh script
 
-### Community 403 - "cli.py"
+### Community 403 - "research/cli.py"
 Cohesion: 0.06
-Nodes (62): build_parser(), evaluation_args(), _calibrate_for_registration(), cmd_calibrate(), cmd_catalog(), cmd_coverage(), cmd_diagnose(), cmd_exclude_sessions() (+54 more)
+Nodes (64): build_parser(), evaluation_args(), cmd_calibrate(), cmd_catalog(), cmd_coverage(), cmd_diagnose(), cmd_exclude_sessions(), cmd_export() (+56 more)
 
 ### Community 404 - "spot_ticks.parquet"
 Cohesion: 0.67
 Nodes (3): spot_ticks.parquet, rows, sha256
 
-### Community 405 - "get_time_regime"
-Cohesion: 0.06
-Nodes (24): Baseline, Butterfly Guy Code Review — 2026-09-25, Executive summary, Findings index, H1 — Public repository with a self-hosted runner that reaches production, H2 — Previous close silently falls back to the current spot price, H3 — The exit decision is gated on non-critical DB writes, with no query timeout, High (+16 more)
+### Community 405 - "Butterfly Guy Code Review — 2026-09-25"
+Cohesion: 0.17
+Nodes (11): Baseline, Butterfly Guy Code Review — 2026-09-25, Executive summary, Findings index, H1 — Public repository with a self-hosted runner that reaches production, H2 — Previous close silently falls back to the current spot price, H3 — The exit decision is gated on non-critical DB writes, with no query timeout, High (+3 more)
 
 ### Community 406 - "config.yaml"
 Cohesion: 0.18
@@ -2564,8 +2548,8 @@ Cohesion: 0.18
 Nodes (11): spx_live_db_tool, cap_drop, env_file, image, networks, profiles, pull_policy, read_only (+3 more)
 
 ### Community 411 - "Gap direction, VIX agreement and VIX regime — out-of-sample pre-registration"
-Cohesion: 0.17
-Nodes (11): Decision rule (fixed now), Definitions (shared), Gap direction, VIX agreement and VIX regime — out-of-sample pre-registration, Hypotheses and pass criteria, Procedure, Report-only (no pass/fail), Results (run 2026-10-29, once; plan commit 4c72a35), Test A — real options, 2020-01-02 → 2021-12-31 (+3 more)
+Cohesion: 0.18
+Nodes (10): Decision rule (fixed now), Gap direction, VIX agreement and VIX regime — out-of-sample pre-registration, Hypotheses and pass criteria, Procedure, Report-only (no pass/fail), Results (run 2026-10-29, once; plan commit 4c72a35), Test A — real options, 2020-01-02 → 2021-12-31, Test B — synthetic settlement payoff, 2003-07-01 → 2019-12-31 (+2 more)
 
 ### Community 412 - "test_xsp_independent_results.py"
 Cohesion: 0.22
@@ -2588,20 +2572,24 @@ Cohesion: 0.17
 Nodes (11): database, discord_receipts, host, induced_events, limitations, provider, retrieved_utc, session (+3 more)
 
 ### Community 417 - "json"
-Cohesion: 0.06
-Nodes (37): main(), result_table(), main(), money(), table(), dashboard(), live_targets(), test_live_panels_share_cohort_and_ignore_paper_filters() (+29 more)
+Cohesion: 0.04
+Nodes (72): main(), result_table(), main(), money(), table(), main(), owner_minutes(), ProfitManagementSettings (+64 more)
 
 ### Community 418 - "candidate.yaml"
 Cohesion: 0.17
 Nodes (11): collector, snapshot_interval_seconds, monitoring, log_level, metrics_port, risk, max_daily_loss, max_position_size (+3 more)
 
-### Community 419 - "Ernie (@0DTE) comparison — variant plan (not run)"
-Cohesion: 0.17
-Nodes (12): Constraints, D — direction, Data route (pending owner decision), E — entry trigger (structural levels), Ernie (@0DTE) comparison — variant plan (not run), Ernie's rules, as stated, Order, P — strike placement (+4 more)
+### Community 419 - "1. Charles Schwab API"
+Cohesion: 0.20
+Nodes (10): 1.1 Account-number resolution, 1.2 Option chains, 1.3 Single-symbol spot/index quotes, 1.4 Batched equity quotes, 1.5 Price-history candles, 1.6 Market movers, 1.7 Account snapshot, balances, and positions, 1.8 Orders and order status (+2 more)
 
-### Community 422 - "Concurrent paper + live SPX: Phase 0 verification"
-Cohesion: 0.22
-Nodes (8): 2. Query inventory, 3. Entry and exit dependencies on DB data, 4. Risk-check finding (today's behavior), 5. Load and storage (Helios), 6. Pilot script assumptions (template `b06cdb7` + 11-17 local copy), 7. Consumers of `butterfly_guy` SPX rows, 8. Helios state (2026-11-17 ~10:15 PT), Concurrent paper + live SPX: Phase 0 verification
+### Community 421 - "ExitNotifications"
+Cohesion: 0.21
+Nodes (5): ExitNotifications, test_exit_reports_transport_acceptance(), test_failed_fee_lookup_cannot_prevent_original_exit_delivery(), test_trade_channel_role_routing(), test_unavailable_fee_attribution_is_logged_once_for_manual_review()
+
+### Community 422 - "Phases 2–6: verified, not implemented"
+Cohesion: 0.20
+Nodes (10): 03. Prospective experiment stalled by early-close handling (Phase 4), 04. Historical execution models diverge from current trading (Phase 5), 05. Entry walk can restart after its stopping condition (Phase 2), 09. Recorded timestamps can precede data availability (Phase 3), 10. Contract identity insufficiently validated (Phase 2), 11. Position monitoring starts after secondary entry work (Phase 2), 12. Paper settlement can use an invalid closing observation (Phase 3), 13. Restart can change the exit decision (Phase 3) (+2 more)
 
 ### Community 423 - "execution"
 Cohesion: 0.25
@@ -2611,9 +2599,13 @@ Nodes (8): execution, order_timeout_seconds, paper_commission_per_contract, pape
 Cohesion: 0.25
 Nodes (8): strategy, rr_min, spot_range, underlying, vix_width_buckets, wing_widths, vix_max, widths
 
-### Community 425 - "Monitor cadence and exit confirmation: pilot-set results"
-Cohesion: 0.12
-Nodes (13): Confirmed defects and implementation, December 1 supervised SPX test: reporting and replay handoff, Evidence and reconciliation, Execution gaps, verification and next work, Proposed deployment steps — separate authorization required, Reproduced differences and expected behavior, Data, Decision (owner, 2026-11-16) (+5 more)
+### Community 425 - "December 1 supervised SPX test: reporting and replay handoff"
+Cohesion: 0.33
+Nodes (6): Confirmed defects and implementation, December 1 supervised SPX test: reporting and replay handoff, Evidence and reconciliation, Execution gaps, verification and next work, Proposed deployment steps — separate authorization required, Reproduced differences and expected behavior
+
+### Community 426 - "test_xsp_realization_results.py"
+Cohesion: 0.38
+Nodes (7): settlement_row(), test_independent_cash_audit_rejects_closing_fee_at_settlement(), test_independent_cash_audit_rejects_extra_exit_stress_at_settlement(), test_independent_cash_audit_rejects_wrong_published_settlement(), test_leg_by_leg_call_put_exercise_has_same_cash_payoff(), cash_check(), independent_payoff()
 
 ### Community 427 - "profit_management"
 Cohesion: 0.18
@@ -2625,7 +2617,7 @@ Nodes (7): Conditions worth refining, Coverage and baseline, Filters that sacrif
 
 ### Community 429 - "docs/README.md"
 Cohesion: 0.06
-Nodes (25): Canonical research datasets, Backfill candles, Equity candles and order-book recording, Historical limitation, Operational caution, Record a future BMNR session, Live WebSocket, Recent snapshots (+17 more)
+Nodes (25): Canonical research datasets, Concurrent SPX live pilot scripts (v2), Per session, Prerequisites on Helios (one-time, each needs approval), services, Live WebSocket, Recent snapshots, SchwabGateway order books (+17 more)
 
 ### Community 430 - "late_morning"
 Cohesion: 0.29
@@ -2675,17 +2667,17 @@ Nodes (5): Completion, Morning activation, Prepared release, Session, Supervised
 Cohesion: 0.33
 Nodes (5): external, name, networks, monitoring_net, services
 
-### Community 442 - "gateway_minute_backfill.py"
-Cohesion: 0.32
-Nodes (3): check(), dump(), main()
+### Community 442 - "3. Live execution and operational safety"
+Cohesion: 0.22
+Nodes (9): 01. Incomplete broker responses can transfer exit responsibility, 02. Manual shutdown can race a live entry, 03. The prospective validation experiment is stalled, 04. The execution models do not represent the same strategy, 05. The entry walk can restart after its documented stopping condition, 06. The pricing report can incorrectly recommend continuing, 07. A confirmed exit fill followed by a database failure can be swallowed, 08. The live account confirmation is not independent (+1 more)
 
 ### Community 443 - "SPXW end-of-day 1-DTE study — November 12, 2026"
 Cohesion: 0.40
 Nodes (4): Evidence and reproduction, Findings from corrected run-02, Frozen experiment, SPXW end-of-day 1-DTE study — November 12, 2026
 
-### Community 444 - "2026-09-29 (later) — owner's decisions: no registration yet; stressed exits floored at $0"
-Cohesion: 0.40
-Nodes (5): 2026-09-29 (later) — owner's decisions: no registration yet; stressed exits floored at $0, Decisions, How the floor is implemented (`7b1f229`), Re-run under the floor, Still open
+### Community 444 - "12. Recommended development roadmap"
+Cohesion: 0.22
+Nodes (9): 12. Recommended development roadmap, A. What is the actual cost of obtaining a position?, B. Does the exit policy add value?, C. Does execution improvement preserve the large winners?, D. Is performance robust across independent market conditions?, Phase 1 — Close the remaining live safety gaps, Phase 2 — Restore trustworthy research evidence, Phase 3 — Measure the economics of the current strategy (+1 more)
 
 ### Community 445 - "environment"
 Cohesion: 0.40
@@ -2716,8 +2708,8 @@ Cohesion: 0.83
 Nodes (3): broker_state_events(), ready_problem(), health.sh script
 
 ### Community 452 - "environment"
-Cohesion: 0.14
-Nodes (14): environment, ALLOW_LIVE_TRADING, EXECUTION__ALLOW_LIVE_TRADING, EXECUTION__LIVE_TEST_DATE, EXECUTION__LIVE_TEST_MAX_DEBIT, EXECUTION__LIVE_TEST_QUOTE_MAX_AGE_SECONDS, EXECUTION__PAPER_TRADING, EXECUTION__RECORD_LIVE_EXECUTION (+6 more)
+Cohesion: 0.10
+Nodes (20): build, command, environment, image, pull_policy, restart, ALLOW_LIVE_TRADING, EXECUTION__ALLOW_LIVE_TRADING (+12 more)
 
 ### Community 453 - "environment"
 Cohesion: 0.50
@@ -2740,11 +2732,11 @@ Cohesion: 0.18
 Nodes (11): 10, 20, 25, 30, 35, 40, 45, 50 (+3 more)
 
 ### Community 461 - "test_spx_snapshot.py"
-Cohesion: 0.24
+Cohesion: 0.19
 Nodes (5): _bar(), _contract(), _gateway(), handler(), test_snapshot_follows_open_and_volatility_rules_through_pinned_sdk()
 
 ### Community 462 - "NDX-01 evidence and baseline reconciliation — 2026-10-15"
-Cohesion: 0.20
+Cohesion: 0.18
 Nodes (8): Coverage and research eligibility, Freeze and identities, NDX-01 evidence and baseline reconciliation — 2026-10-15, Other fills and independent accounting examples, Tolerances and reproduction, Trade 222: August 6, Validation and next bounded task, M6 — A restart forgets `_ever_in_profit`, suppressing drawdown exits
 
 ### Community 463 - "capture-20261123T212008Z/manifest.json"
@@ -2759,9 +2751,9 @@ Nodes (9): apiVersion, path, providers, allowUiUpdates, disableDeletion, name, o
 Cohesion: 0.47
 Nodes (8): fly(), select(), settings(), test_baseline_can_select_a_center_inside_existing_range(), test_complete_target_recovers_center_beyond_fixed_scan_without_mutating_settings(), test_complete_target_still_enforces_price_and_target_constraints(), test_filter_before_ranking_selects_affordable_alternative(), test_no_fallback_to_over_cap_candidate_and_cap_boundary_is_inclusive()
 
-### Community 466 - "test_research_sweep_ports.py"
-Cohesion: 0.29
-Nodes (5): _published(), _row(), test_fitted_thresholds_match_the_published_ones(), test_learners_decide_only_from_earlier_sessions(), test_variant_reproduces_the_idea_sweep()
+### Community 466 - "Independent review 2026-12-15: remediation tracker"
+Cohesion: 0.22
+Nodes (9): Additional findings (Phase 6), Assessment of the review, Classification summary, Final Phase 2 verification, Independent review 2026-12-15: remediation tracker, Phase 1 verification (2026-12-15, local only), Phase 2 handoff review of Phase 1F, Phase 2A — Finding 06 (+1 more)
 
 ### Community 467 - "strategy"
 Cohesion: 0.22
@@ -2779,17 +2771,17 @@ Nodes (11): Background (verified 2026-11-16; re-verify every claim in Phase 0), 
 Cohesion: 0.22
 Nodes (9): execution, allow_live_trading, order_timeout_seconds, paper_fill_buffer, paper_slippage_per_spread, paper_trading, price_ladder_step, price_ladder_steps (+1 more)
 
-### Community 471 - "get_source"
-Cohesion: 0.50
-Nodes (4): 2026-09-28 — stage 6: forward housekeeping and the registration decision package (no vendor data), Housekeeping, Registration decision package (nothing registered), Tooling hygiene
+### Community 471 - "parse_margin_equity"
+Cohesion: 0.28
+Nodes (6): parse_margin_equity(), test_invalid_equity_is_unknown_not_zero(), test_margin_equity_uses_current_equity_not_buying_power_or_liquidation(), test_missing_equity_or_nonmargin_account_is_unknown(), test_required_check_metric_tracks_sessions_including_early_closes(), test_unresolved_local_trades_do_not_create_broker_equity_alerts()
 
 ### Community 472 - "ThetaData durable backtesting execution — 2026-10-01"
-Cohesion: 0.29
-Nodes (7): Code and experiment freeze, Full development eligibility audit, Normalization and frozen baseline — completed, Persistent inputs and provenance, Preserved research boundaries, Reproduce from durable inputs, ThetaData durable backtesting execution — 2026-10-01
+Cohesion: 0.09
+Nodes (20): Completed decision, Distinct datasets and source versions, Ernie comparison reconciliation — 2026-10-02, Provenance and access limits, Reproduce, SPX idea sweep — 2026-09-25, Code and experiment freeze, Full development eligibility audit (+12 more)
 
 ### Community 473 - "test_spx_live_pricing_report.py"
-Cohesion: 0.32
-Nodes (10): _attempt(), _exit_trade(), test_completed_exits_report_the_worst_delay_and_first_attempt_by_spread_and_urgency(), test_entry_row_caps_the_ask_rule_and_skips_ask_entries(), test_entry_row_measures_the_walk_against_the_ask_rule_first_limit(), test_exit_row_reads_trade_100003_as_a_mid_walk_exit(), test_exit_row_skips_operator_closes_and_bid_ladder_exits(), test_missed_entry_counts_only_walks_whose_ask_was_under_the_cap() (+2 more)
+Cohesion: 0.12
+Nodes (40): _attempt(), _cash_row(), _closing_fill_trade(), _exit_trade(), _run_report(), test_alternate_exit_resolutions_are_visible(), test_cash_settlement_without_exit_signal_is_not_missing_evidence(), test_closing_execution_quantities_must_match_reported_full_fill() (+32 more)
 
 ### Community 474 - "Stage B recording preparation — isolated SQLite implementation"
 Cohesion: 0.33
@@ -2800,7 +2792,7 @@ Cohesion: 0.22
 Nodes (9): execution, allow_live_trading, order_timeout_seconds, paper_fill_buffer, paper_slippage_per_spread, paper_trading, price_ladder_step, price_ladder_steps (+1 more)
 
 ### Community 477 - "First observer capture — Monday 2026-10-19"
-Cohesion: 0.29
+Cohesion: 0.33
 Nodes (6): Capture checks and acceptance, First observer capture — Monday 2026-10-19, Not covered, Outcome 2026-10-19, Prepare checks (any failure → `not_prepared`, nothing built), Timeline (UTC, PDT in effect)
 
 ### Community 478 - "contextlib"
@@ -2811,21 +2803,25 @@ Nodes (4): fake_db(), FakeConnection, test_changed_migration_fails_closed(), tes
 Cohesion: 0.18
 Nodes (11): sha256, files, container-sanitized.log, health.json, induced-test-config.yaml, ready.json, validation.json, sha256 (+3 more)
 
-### Community 481 - "test_failed_verification_keeps_managing_a_fly_that_filled_meanwhile"
-Cohesion: 0.50
-Nodes (3): _db_tool_calls(), test_failed_verification_halts_and_drains_entries_before_stopping_a_flat_bot(), test_failed_verification_keeps_managing_a_fly_that_filled_meanwhile()
+### Community 480 - "test_live_entry_loop_halts_when_its_monitor_dies_of_any_error"
+Cohesion: 0.28
+Nodes (6): _never_awaited(), test_entry_loop_alerts_after_monitor_safety_error(), create_task(), test_entry_loop_alerts_monitor_failure_after_market_close(), test_live_entry_loop_halts_when_its_monitor_dies_of_any_error(), stop()
+
+### Community 481 - "_db_tool_calls"
+Cohesion: 0.11
+Nodes (21): _db_tool_calls(), _is_stop(), _live_env(), _running_live(), test_a_rehearsal_stop_drains_only_todays_session(), test_closeout_halts_and_drains_entries_before_stopping(), test_closeout_with_a_failed_entry_halt_fails_and_leaves_live_running(), test_failed_verification_halts_and_drains_entries_before_stopping_a_flat_bot() (+13 more)
 
 ### Community 482 - "Documentation map"
 Cohesion: 0.22
 Nodes (9): Architecture, Archive, Artifact retention, Command ownership, Documentation map, Operations and data, Research, Reviews and agent handoffs (+1 more)
 
-### Community 483 - "_up_files"
-Cohesion: 0.50
-Nodes (4): test_default_live_session_runs_mid_walk_entries_and_exits(), test_observe_session_runs_the_live_bot_with_every_entry_blocked(), test_session_can_revert_both_sides_to_the_image_defaults(), _up_files()
-
 ### Community 484 - "healthcheck"
 Cohesion: 0.22
 Nodes (8): interval, retries, start_period, test, timeout, healthcheck, services, live
+
+### Community 485 - "render_activation_report.py"
+Cohesion: 0.43
+Nodes (3): chart_image(), money(), render()
 
 ### Community 486 - "Historical data management"
 Cohesion: 0.22
@@ -2851,6 +2847,10 @@ Nodes (11): sha256, sha256, files, config-on-disk.yaml, container-sanitized.log,
 Cohesion: 0.29
 Nodes (6): Drill findings fixed, Follow-up — 2026-07-14, Offline safety-drill record — 2026-07-13, Remaining do-now work, Result, Verification
 
+### Community 492 - "assert_paper_never_changed"
+Cohesion: 0.10
+Nodes (18): assert_paper_never_changed(), test_activation_starts_live_and_proves_paper_untouched(), test_closeout_failed_stop_returns_failure_and_leaves_monitoring_active(), test_closeout_notification_failure_is_not_reported_as_success(), test_closeout_reports_artifact_failure_after_stopping_safely(), test_closeout_when_flat_exports_reports_and_stops_live(), test_closeout_when_not_flat_leaves_live_running(), test_dry_run_prints_the_exact_compose_command_and_starts_nothing() (+10 more)
+
 ### Community 493 - "profit_management"
 Cohesion: 0.22
 Nodes (9): profit_management, exit_before_close_minutes, max_loss_from_cost, quote_quality, strategy, use_absolute_loss_stop, enabled, max_spread_width_ratio (+1 more)
@@ -2867,9 +2867,9 @@ Nodes (5): Bounded causal use of independent NDX minute evidence, Evidence neede
 Cohesion: 0.18
 Nodes (11): sha256, sha256, files, config-on-disk.yaml, container-sanitized.log, health.json, ready.json, session-status.json (+3 more)
 
-### Community 497 - "Proposed one-shot Helios capture — not activated"
-Cohesion: 0.50
-Nodes (4): Admission and execution after separately scoped approval, Concrete release proposal, Proposed one-shot Helios capture — not activated, Verification performed
+### Community 497 - "Work plan"
+Cohesion: 0.25
+Nodes (8): NDX-00 — Initial audit: complete, with limitations, NDX-01 — Reproducible baseline and usable data: complete, qualified, NDX-02 — Execution calibration and liquidity: accounting portion complete, NDX-03 — Entry liquidity experiment: pending NDX-01/02, NDX-04 — Late-session profit protection: hypothesis only, NDX-05 — NDX-specific volatility and width: deferred, NDX-06 — Integrated replay and fresh observation: pending candidates, Work plan
 
 ### Community 498 - "profit_management"
 Cohesion: 0.22
@@ -2883,9 +2883,9 @@ Nodes (6): 2026-09-29 (later) — D4: gate 1's level calibrated on development d
 Cohesion: 0.33
 Nodes (6): 2026-09-29 (later) — D9: the pre-registered holdout evaluation command (built; nothing run), Also changed, Readings the draft left open, now fixed in code, for the owner to review before registering, Refusals, all before any holdout session is replayed, Tests, The command
 
-### Community 501 - "Path"
-Cohesion: 0.07
-Nodes (37): main(), _existing_files(), _open_text(), _read_each(), _read_journal(), _read_legacy(), _read_snapshots(), Path (+29 more)
+### Community 501 - "XSP independent butterfly research — completed November 11–12, 2026"
+Cohesion: 0.25
+Nodes (8): 1. Entry hypotheses already tested, 2. Value-realization extension already tested, 3. Completed MR2 width-four fallback audit — final decision, Evidence, retained summary and reproduction, Quote and settlement findings to retain, Scope and shared assumptions, What remains genuinely untested, XSP independent butterfly research — completed November 11–12, 2026
 
 ### Community 502 - "observer-weekend-install-v1/README.md"
 Cohesion: 0.50
@@ -2915,9 +2915,9 @@ Nodes (6): 2026-09-28 — stage 3: event calendar, term-structure features, desc
 Cohesion: 0.25
 Nodes (7): monitoring, log_level, metrics_port, position_data, shadow_held_quotes, schwab, max_token_age
 
-### Community 509 - "2026-09-29 (later) — D2: a pass must also make money (gate 6, Revision 5; nothing registered)"
-Cohesion: 0.40
-Nodes (5): 2026-09-29 (later) — D2: a pass must also make money (gate 6, Revision 5; nothing registered), Consequences for H-TS1 alone (k = 1), Decision and change, Still open, Study before the decision
+### Community 509 - "10. What ButterflyGuy does particularly well"
+Cohesion: 0.25
+Nodes (8): 10. What ButterflyGuy does particularly well, Avoiding blind order resubmission, Durable broker order intents, Guarded trade closure and settlement corrections, Post-cancellation reconciliation, Recognition of monitoring-cadence bias, Research governance, Separate live and paper environments
 
 ### Community 510 - "2026-10-02 — edge search: hold to settlement with a VIX floor (development + validation; nothing registered)"
 Cohesion: 0.40
@@ -2931,13 +2931,13 @@ Nodes (8): confirmation_polls, drawdown_threshold, end_minutes_after_open, min_h
 Cohesion: 0.50
 Nodes (4): _activate_wrong_image_with_a_failed_halt(), _halt_posts(), test_entry_halt_alert_repeats_beside_an_earlier_health_problem(), test_entry_halt_alert_retries_a_failed_delivery_beside_another_problem()
 
-### Community 515 - "2026-09-20 — SPX cash-settlement parity correction"
-Cohesion: 0.50
-Nodes (4): 2026-09-20 — SPX cash-settlement parity correction, Evidence, assumptions, and exclusions, Exact commands and implementation fingerprints, Frozen result
+### Community 515 - "database-smoke.yml"
+Cohesion: 0.25
+Nodes (6): jobs, name, on, pull_request, push, branches
 
-### Community 516 - "2026-09-29 (later) — D5: held trades settle on early closes (development re-run; nothing registered)"
-Cohesion: 0.50
-Nodes (4): 2026-09-29 (later) — D5: held trades settle on early closes (development re-run; nothing registered), Decision and change, Results, Still open
+### Community 516 - "Phase 2C — Review of 22f27c1"
+Cohesion: 0.25
+Nodes (8): 05C — Live ask cutoff, 05D — Incomplete locked-leg quote evidence, 06A — Unknown original signal after recovery, 06B — Cash settlement and opening execution evidence, 06D — Defensive exit report validation, Final Phase 2C verification and recommendation, Phase 2C — Real database verification, Phase 2C — Review of 22f27c1
 
 ### Community 517 - "risk"
 Cohesion: 0.25
@@ -2947,13 +2947,13 @@ Nodes (8): risk, fail_safe_on_balance_error, max_consecutive_losses, max_daily_l
 Cohesion: 0.22
 Nodes (9): sha256, sha256, files, config-on-disk.yaml, container-sanitized.log, health.json, ready.json, sha256 (+1 more)
 
-### Community 519 - "__getattr__"
-Cohesion: 0.50
-Nodes (3): Standalone reviewed-subset correction — 2026-08-06, Current Phase, __getattr__()
+### Community 519 - "test_commit_reply_loss_stays_unknown_until_inventory"
+Cohesion: 0.22
+Nodes (6): Standalone reviewed-subset correction — 2026-08-06, Current Phase, test_commit_reply_loss_stays_unknown_until_inventory(), __getattr__(), __init__(), transaction()
 
-### Community 520 - "main"
-Cohesion: 0.05
-Nodes (18): Architecture Map, Corrections to the Window H brief, Round 3: Codex review of `2a0f9b0` (one P1, one P2), addressed, start_metrics_server(), CandidateQueries, MonitoringLegQueries, TentQueries, TradeQueries (+10 more)
+### Community 520 - "TradeService"
+Cohesion: 0.06
+Nodes (20): Architecture Map, Round 3: Codex review of `2a0f9b0` (one P1, one P2), addressed, EntryWalkStoppedError, _age_seconds(), _discard_unreleased_connection(), _fly_bid(), TradeService, entry_can_submit() (+12 more)
 
 ### Community 521 - "SchwabGateway order-book release full-session acceptance — 2026-09-01"
 Cohesion: 0.22
@@ -2964,8 +2964,8 @@ Cohesion: 0.25
 Nodes (8): confirmation_polls, drawdown_threshold, end_minutes_after_open, min_hold_minutes, min_peak_profit_ratio, start_minutes_after_open, regimes, late_morning
 
 ### Community 523 - "Research core"
-Cohesion: 0.15
-Nodes (13): Accounting and evaluation, Auxiliary inputs (manifest schema 2), Data, Diagnostics (descriptive only), Event calendar, Known differences, Mechanism check for H-TS1 (descriptive only), Modules (+5 more)
+Cohesion: 0.14
+Nodes (14): Accounting and evaluation, Auxiliary inputs (manifest schema 2), Data, Diagnostics (descriptive only), Event calendar, Known differences, Mechanism check for H-TS1 (descriptive only), Modules (+6 more)
 
 ### Community 524 - "risk"
 Cohesion: 0.25
@@ -2979,29 +2979,25 @@ Nodes (8): strategy, rr_min, spot_range, underlying, vix_width_buckets, wing_wid
 Cohesion: 0.25
 Nodes (8): supplement.csv, supplement.sql, trade-222-events.csv, trade-222-events.sql, /mnt/Repos/Trading/Butterflyguy/docs/research/ndx-strategy/evidence/2026-10-15/supplement-manifest.json, files, root, sha256
 
-### Community 527 - "Registration decision package — 2026-09 (for the owner; nothing is registered)"
+### Community 527 - "timescaledb"
 Cohesion: 0.25
-Nodes (7): Decisions only the owner can make, H-EV1 — skip pre-entry releases (`HEV1`), H-LV1 — skip low-VIX calls (`HLV1`), H-SN1 — σ-normalised selector (`HSN1`), H-TS1 — rich one-day implied (`HTS1`), Optional H-EV2 — skip FOMC statement days (not implemented), Registration decision package — 2026-09 (for the owner; nothing is registered)
+Nodes (8): POSTGRES_DB, POSTGRES_PASSWORD, POSTGRES_USER, timescaledb, env, image, options, ports
 
 ### Community 528 - "strategy"
 Cohesion: 0.25
 Nodes (8): strategy, rr_min, spot_range, underlying, vix_width_buckets, wing_widths, vix_max, widths
 
 ### Community 529 - "test_comparison_stats.py"
+Cohesion: 0.57
+Nodes (5): _capture(), _make_result(), test_no_trade_days_handled(), test_perfect_correlation(), test_stats_block_present()
+
+### Community 530 - "_redacted_order_audit"
 Cohesion: 0.46
-Nodes (6): _print_comparison_table(), _capture(), _make_result(), test_no_trade_days_handled(), test_perfect_correlation(), test_stats_block_present()
+Nodes (6): _order_symbols(), _order(), test_redacted_audit_excludes_other_underlyings(), test_redacted_audit_reports_active_unknown_missing_and_duplicate_nodes(), test_redacted_audit_treats_replaced_as_historical_terminal(), _redacted_order_audit()
 
-### Community 530 - "Live order pricing: mid-walk entries and standing mid-walk exits"
+### Community 532 - "volumes"
 Cohesion: 0.29
-Nodes (6): Exits: mid walk is the standing live rule, Live order pricing: mid-walk entries and standing mid-walk exits, Measures and stop rules (entries), The entry rule (`execution.entry_pricing: mid_walk`), The known risk, Why
-
-### Community 531 - "Next SPX sweep on vendor history — pre-registration DRAFT (not registered)"
-Cohesion: 0.29
-Nodes (6): Baseline, Data and split (fixed now, before any vendor data is seen), Hypotheses, Next SPX sweep on vendor history — pre-registration DRAFT (not registered), Out of scope for this sweep, Primary metric and gate
-
-### Community 532 - "archive_cli.py"
-Cohesion: 0.10
-Nodes (22): Fidelity validation (`validate.py`), The adapter (`history.py`), The holdout evaluation (`protocol.py`, `holdout`; D9, built 2026-09-29), Vendor history (ThetaData, subscribed 2026-09-28), add_commands(), _artifact(), _clean(), cmd_audit() (+14 more)
+Nodes (7): create_host_path, volumes, bind, read_only, source, target, type
 
 ### Community 533 - "execution"
 Cohesion: 0.29
@@ -3011,9 +3007,9 @@ Nodes (7): execution, order_timeout_seconds, paper_fill_buffer, paper_trading, p
 Cohesion: 0.29
 Nodes (7): confirmation_polls, drawdown_threshold, end_minutes_after_open, min_peak_profit_ratio, start_minutes_after_open, regimes, late_morning
 
-### Community 535 - "test_db_pool_close.py"
-Cohesion: 0.48
-Nodes (3): _db(), test_close_does_not_terminate_a_pool_that_closes(), test_close_terminates_a_pool_that_waits_on_a_leaked_lease()
+### Community 535 - "unittest_mock"
+Cohesion: 0.14
+Nodes (9): test_auth_init_honours_schwab_token_path(), _db(), test_close_does_not_terminate_a_pool_that_closes(), test_close_terminates_a_pool_that_waits_on_a_leaked_lease(), _held(), order(), test_close_out_gate_ignores_only_expired_legs(), test_deploy_gate_checks_replacement_independently() (+1 more)
 
 ### Community 536 - "profitprotector"
 Cohesion: 0.29
@@ -3228,8 +3224,8 @@ Cohesion: 0.29
 Nodes (7): profitprotector, breakeven_activation_profit, breakeven_floor_profit, large_peak_drawdown_threshold, large_peak_profit_ratio, profit_lock_activation_profit, profit_lock_floor_profit
 
 ### Community 589 - "run_classifier_sweep.py"
-Cohesion: 0.13
-Nodes (16): max_consecutive_losses(), max_drawdown(), profit_factor(), sharpe(), win_pct(), _accounting_metrics(), _summarize_combo(), main() (+8 more)
+Cohesion: 0.09
+Nodes (19): ButterflyGuy data sources — representative samples, External sources, Local durable data, Not data inputs, Repository and runtime inputs, CsvDataLoader, max_consecutive_losses(), profit_factor() (+11 more)
 
 ### Community 591 - "quote_quality"
 Cohesion: 0.29
@@ -3287,17 +3283,17 @@ Nodes (7): execution, order_timeout_seconds, paper_fill_buffer, paper_trading, p
 Cohesion: 0.29
 Nodes (7): profitprotector, breakeven_activation_profit, breakeven_floor_profit, large_peak_drawdown_threshold, large_peak_profit_ratio, profit_lock_activation_profit, profit_lock_floor_profit
 
-### Community 605 - "ThetaData backtesting readiness and completion plan"
+### Community 605 - "SPX 0-DTE Fill-Aware Offline Replay"
 Cohesion: 0.29
-Nodes (7): Data inventory and remaining limits, Defined steps to complete broad SPXW backtesting, Execution follow-through, Separate extensions, ThetaData backtesting readiness and completion plan, What is ready, Working smoke command and evidence
+Nodes (6): Architecture & Two Replay Modes, CLI Commands, Coverage & Uncertainty Notes, Polling, execution and coverage, SPX 0-DTE Fill-Aware Offline Replay, Unseen-Session Validation Protocol (Pre-Registered / Offline)
 
-### Community 607 - "report_selection_parity.py"
-Cohesion: 0.38
-Nodes (3): main(), parse_args(), run()
+### Community 607 - "asyncpg"
+Cohesion: 0.13
+Nodes (6): main(), main(), main(), parse_args(), run(), test_live_check_on_a_real_scratch_database()
 
-### Community 608 - "load_report_gateway_settings"
-Cohesion: 0.38
-Nodes (3): test_report_gateway_process_values_override_infra_env(), test_report_gateway_settings_load_host_values_from_infra_env(), load_report_gateway_settings()
+### Community 608 - "SPX prospective execution validation v2 registration"
+Cohesion: 0.29
+Nodes (6): Activation and paper deployment evidence, Completed development baseline, Operational checks, Registered experiment, Retiring v1, SPX prospective execution validation v2 registration
 
 ### Community 609 - "afternoon"
 Cohesion: 0.33
@@ -3311,9 +3307,9 @@ Nodes (6): entry, center_tolerance, end_time, start_time, strike_selection_metho
 Cohesion: 0.33
 Nodes (6): confirmation_polls, drawdown_threshold, end_minutes_after_open, min_peak_profit_ratio, start_minutes_after_open, morning
 
-### Community 612 - "Window E — C3 declined, and a live token-mount defect found and fixed (2026-08-08)"
-Cohesion: 0.33
-Nodes (6): Fixed by binding the directory, and by a second defect that fix exposed, Still open, The finding — the always-on gateway had orphaned all three trading containers, Verified, by inode and digest and by an actual atomic replace, Window E addendum — the candidate fleet's orphaned token, fixed (2026-08-08), Window E — C3 declined, and a live token-mount defect found and fixed (2026-08-08)
+### Community 612 - "17. The architecture has accumulated avoidable complexity"
+Cohesion: 0.29
+Nodes (7): 15. Entry advisory locks are not released on every exceptional path, 16. Startup verification can succeed before trading readiness, 17. The architecture has accumulated avoidable complexity, 7. Reliability and software engineering, PositionService, SimulationEngine, TradeService
 
 ### Community 613 - "entry"
 Cohesion: 0.33
@@ -3368,8 +3364,12 @@ Cohesion: 0.40
 Nodes (5): risk, max_daily_loss, max_position_size, max_trades_per_day, max_weekly_loss
 
 ### Community 627 - "NDX prospective provenance v1 — offline specification"
-Cohesion: 0.40
-Nodes (5): Feasibility and gap ledger, Field dictionary and claims, NDX prospective provenance v1 — offline specification, Offline checker and interpretation, Storage and failure semantics
+Cohesion: 0.33
+Nodes (6): Feasibility and gap ledger, Field dictionary and claims, Intended consumer and demonstrated boundary, NDX prospective provenance v1 — offline specification, Offline checker and interpretation, Storage and failure semantics
+
+### Community 628 - "Equity candles and order-book recording"
+Cohesion: 0.33
+Nodes (5): Backfill candles, Equity candles and order-book recording, Historical limitation, Operational caution, Record a future BMNR session
 
 ### Community 629 - "inventory"
 Cohesion: 0.50
@@ -3379,30 +3379,62 @@ Nodes (4): files_verified, manifest_sha256, required_membership_verified, invent
 Cohesion: 0.50
 Nodes (3): volumes, services, app_xsp
 
+### Community 631 - "5. Market data and replay integrity"
+Cohesion: 0.33
+Nodes (6): 09. Recorded timestamps can precede data availability, 10. The identity of the traded contracts is insufficiently protected, 11. Position monitoring starts too late after entry, 12. Paper settlement can silently use inadequate evidence, 13. Restarting can change the exit decision, 5. Market data and replay integrity
+
+### Community 632 - "Phase 1F (2026-12-16, local only)"
+Cohesion: 0.33
+Nodes (6): 01L — Exit deadline after preparation · PASS · `4244827`, 01M — Exit ownership in periodic alerts · PASS · `cd87013`, 01N — Broker read errors in exit notifications · PASS · `6b9fa04`, 07 and 01L — Disposable database verification · PASS, Phase 1F (2026-12-16, local only), Phase 1F verification
+
+### Community 634 - "test_alertmanager_payload_has_stable_redacted_fingerprint"
+Cohesion: 0.33
+Nodes (3): test_alertmanager_payload_has_stable_redacted_fingerprint(), test_telegram_send_logs_rejection_and_transport_errors_without_token(), urlopen()
+
+### Community 635 - "Phase 2D — Independent review of b529b87"
+Cohesion: 0.40
+Nodes (5): 05E — Authoritative quotes in all live entry pricing modes, 06E — Contradictory closing broker evidence, 06F — Malformed entry report evidence, Final Phase 2D verification and recommendation, Phase 2D — Independent review of b529b87
+
+### Community 636 - "market_data_access"
+Cohesion: 0.50
+Nodes (3): market_data_access(), test_quote_path_is_classified_from_the_provider(), test_unrecognized_quote_paths_are_unknown_never_direct()
+
+### Community 641 - "1. System understanding"
+Cohesion: 0.50
+Nodes (4): 1.1 What ButterflyGuy actually trades, 1.2 How the system fits together, 1. System understanding, The economic hypothesis
+
+### Community 642 - "9. Assessment of individual trading products"
+Cohesion: 0.50
+Nodes (4): 9. Assessment of individual trading products, NDX, SPX, XSP
+
+### Community 643 - "Phase 1D: corrections after Codex's review of Phase 1C (2026-12-16, local only)"
+Cohesion: 0.50
+Nodes (4): 02. Phase 1D, 07. Phase 1D, Phase 1D: corrections after Codex's review of Phase 1C (2026-12-16, local only), Phase 1D verification
+
 ## Ambiguous Edges - Review These
 - `central cyan glow` → `technology visual association`  [AMBIGUOUS]
   data/images/butterflyguy_logo2.png · relation: suggests
 
 ## Knowledge Gaps
-- **36 isolated node(s):** `butterfly-guy`, `SESSION_DATE`, `TARGET_EPOCH`, `TOOL_DIR`, `MONITOR` (+31 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 6866 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **399 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **36 isolated node(s):** `butterfly-guy`, `EVIDENCE_DIR`, `LAUNCHER`, `LOG`, `MONITOR` (+31 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 7256 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **378 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `files` connect `files` to `inputs`?**
-  _High betweenness centrality (0.056) - this node is a cross-community bridge._
-- **What connects `butterfly-guy`, `SESSION_DATE`, `TARGET_EPOCH` to the rest of the system?**
+- **Why does `inputs` connect `inputs` to `ndx02-run-02.json`, `files`?**
+  _High betweenness centrality (0.032) - this node is a cross-community bridge._
+- **What connects `butterfly-guy`, `EVIDENCE_DIR`, `LAUNCHER` to the rest of the system?**
   _36 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `source_sha256` be split into smaller, more focused modules?**
   _Cohesion score 0.013986013986013986 - nodes in this community are weakly interconnected._
-- **Why does `inputs` connect `inputs` to `ndx02-run-02.json`, `files`?**
-  _High betweenness centrality (0.056) - this node is a cross-community bridge._
+- **Why does `files` connect `files` to `inputs`?**
+  _High betweenness centrality (0.031) - this node is a cross-community bridge._
 - **Should `files` be split into smaller, more focused modules?**
   _Cohesion score 0.005747126436781609 - nodes in this community are weakly interconnected._
 - **Why does `/mnt/Repos/Trading/Butterflyguy/docs/research/ndx-strategy/evidence/2026-10-15/snapshot.json` connect `inputs` to `files`?**
-  _High betweenness centrality (0.055) - this node is a cross-community bridge._
+  _High betweenness centrality (0.031) - this node is a cross-community bridge._
 
 ### Low-confidence Hints
 _AMBIGUOUS edges — the extractor was unsure. Verify before acting on these._

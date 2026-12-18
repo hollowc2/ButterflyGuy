@@ -1078,6 +1078,10 @@ def build_parser() -> argparse.ArgumentParser:
     cv.add_argument("--out", default=str(REPORTS))
     unseal_arg(cv)
     cv.set_defaults(func=cmd_coverage)
+
+    from butterfly_guy.research.fill_aware.cli import register_fill_aware_subparser
+
+    register_fill_aware_subparser(sub)
     return p
 
 
