@@ -319,7 +319,7 @@ class DbDataLoader:
                 return int(v) if v is not None else default
 
             quotes: list[OptionQuote] = []
-            for r in select_pm_settled_rows(rows):
+            for r in select_pm_settled_rows(rows, expiration=expiration):
                 quotes.append(OptionQuote(
                     symbol=r["symbol"] or "",
                     underlying=underlying,

@@ -83,14 +83,36 @@ def _is_pm_settled(opt: Mapping[str, Any]) -> bool:
     return opt.get("settlementType") == "P"
 
 
-def _occ_matches(opt: Mapping[str, Any], expiration: dt.date, option_type: str) -> bool:
+def _coerce_date(value: Any) -> dt.date | None:
+    """Extract a calendar date from date, datetime, or ISO-date string values."""
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, str):
+        try:
+            return dt.date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def _occ_matches(
+    opt: Mapping[str, Any],
+    expiration: dt.date | None,
+    option_type: str | None,
+) -> bool:
     """When symbol is a standard OCC contract, verify its expiry date and call/put flag."""
     symbol = str(opt.get("symbol") or "").strip()
     match = _OCC_RE.match(symbol)
     if not match:
         return True
     _, yymmdd, cp = match.groups()
-    return yymmdd == expiration.strftime("%y%m%d") and cp == option_type[0].upper()
+    if expiration is not None and yymmdd != expiration.strftime("%y%m%d"):
+        return False
+    if option_type and cp != option_type[0].upper():
+        return False
+    return True
 
 
 def select_strike_contract(options: Sequence[RowT], **log_context: Any) -> RowT | None:
@@ -175,12 +197,16 @@ def find_chain_contracts_by_symbol(
 def select_pm_settled_rows(
     rows: Iterable[RowT],
     key_fields: Sequence[str] = SNAPSHOT_CONTRACT_KEY,
+    *,
+    expiration: dt.date | None = None,
 ) -> list[RowT]:
     """Apply the live parser's one-contract-per-strike rule to option_chain_snapshots rows.
 
     The collector stores every contract a strike lists; selection and replay must see the
     same single contract live trading would. Rows are grouped by *key_fields* (missing
-    fields count as None) and order of first appearance is kept.
+    fields count as None) and order of first appearance is kept. Standard OCC symbols
+    must also match the expected expiration (when passed or present on the row) and
+    ``option_type``, matching ``iter_chain_options``.
     """
     groups: dict[tuple, list[RowT]] = {}
     for row in rows:
@@ -188,7 +214,17 @@ def select_pm_settled_rows(
     selected: list[RowT] = []
     for key, options in groups.items():
         contract = select_strike_contract(options, key=[str(part) for part in key])
-        if contract is not None:
+        if contract is None:
+            continue
+        row_expiration = (
+            expiration if expiration is not None else _coerce_date(contract.get("expiration"))
+        )
+        option_type = contract.get("option_type")
+        if _occ_matches(
+            contract,
+            row_expiration,
+            str(option_type) if option_type is not None else None,
+        ):
             selected.append(contract)
     return selected
 

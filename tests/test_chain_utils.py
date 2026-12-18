@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import datetime as dt
 from typing import Any
+from unittest.mock import MagicMock
 
+import pytest
+
+from butterfly_guy.core.config import AppConfig
 from butterfly_guy.data.chain_utils import iter_chain_options, select_pm_settled_rows
+from butterfly_guy.data.collector import OptionChainCollector
 from butterfly_guy.data.db_chain_quotes import rows_to_option_quotes
 
 EXPIRATION = dt.date(2026, 9, 18)
@@ -131,3 +136,72 @@ def test_rows_to_option_quotes_uses_the_pm_settled_contract() -> None:
     ]
     quotes = rows_to_option_quotes(rows, underlying="SPX", expiration=EXPIRATION)
     assert [(q.symbol, q.bid) for q in quotes] == [("SPXW  260918C06600000", 1.0)]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "expected_symbols"),
+    [
+        pytest.param("SPXW  261218C07180000", ["SPXW  261218C07180000"], id="matching_occ"),
+        pytest.param("SPXW  261221C07180000", [], id="wrong_occ_expiration"),
+        pytest.param("SPXW  261218P07180000", [], id="wrong_occ_side"),
+    ],
+)
+@pytest.mark.parametrize("strip_row_expiration", [False, True], ids=["with_row_exp", "query_exp"])
+def test_live_parser_and_db_replay_agree_on_occ_expiration_and_side(
+    symbol: str,
+    expected_symbols: list[str],
+    strip_row_expiration: bool,
+) -> None:
+    """Raw collection keeps the row; live parsing and DB replay agree on keeping/rejecting it."""
+    expiration = dt.date(2026, 12, 18)
+    snapshot_time = dt.datetime(2026, 12, 18, 15, 0, tzinfo=dt.timezone.utc)
+    chain = {
+        "callExpDateMap": {
+            "2026-12-18:0": {
+                "7180.0": [{"symbol": symbol, "bid": 1.00, "ask": 1.20, "mark": 1.10}]
+            }
+        }
+    }
+    collector = OptionChainCollector(
+        config=AppConfig(),
+        schwab=MagicMock(),
+        chain_queries=MagicMock(),
+        spot_queries=MagicMock(),
+    )
+
+    raw_rows = collector._parse_chain_response(chain, snapshot_time, expiration, spot_price=7180.0)
+    assert [row["symbol"] for row in raw_rows] == [symbol]
+
+    replay_rows = [
+        {k: v for k, v in row.items() if not (strip_row_expiration and k == "expiration")}
+        for row in raw_rows
+    ]
+    live_symbols = [opt["symbol"] for _, _, opt in iter_chain_options(chain, expiration)]
+    replayed_quotes = rows_to_option_quotes(replay_rows, underlying="SPX", expiration=expiration)
+
+    assert live_symbols == expected_symbols
+    assert [q.symbol for q in replayed_quotes] == expected_symbols
+    if expected_symbols:
+        assert [(q.expiration, q.option_type) for q in replayed_quotes] == [(expiration, "CALL")]
+
+
+def test_select_pm_settled_rows_validates_per_row_expiration_and_side() -> None:
+    rows = [
+        {**_row("SPXW  261218C06600000"), "expiration": dt.date(2026, 12, 18)},
+        {**_row("SPXW  261221C06605000", strike=6605.0), "expiration": dt.date(2026, 12, 18)},
+        {**_row("SPXW  261218P06610000", strike=6610.0), "expiration": dt.date(2026, 12, 18)},
+        {**_row("SPXW  261221C06615000", strike=6615.0), "expiration": dt.date(2026, 12, 21)},
+    ]
+    selected = select_pm_settled_rows(rows, ("expiration", "strike", "option_type"))
+    assert [row["symbol"] for row in selected] == [
+        "SPXW  261218C06600000",
+        "SPXW  261221C06615000",
+    ]
+
+
+def test_select_pm_settled_rows_rejects_wrong_side_even_without_expiration() -> None:
+    rows = [
+        _row("SPXW  260918C06600000", strike=6600.0, option_type="CALL"),
+        _row("SPXW  260918P06605000", strike=6605.0, option_type="CALL"),
+    ]
+    assert [row["symbol"] for row in select_pm_settled_rows(rows)] == ["SPXW  260918C06600000"]

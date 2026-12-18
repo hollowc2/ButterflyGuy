@@ -17,7 +17,7 @@ def rows_to_option_quotes(
 ) -> list[OptionQuote]:
     """Build OptionQuote list from option_chain_snapshots rows, one contract per strike."""
     quotes: list[OptionQuote] = []
-    for row in select_pm_settled_rows(rows):
+    for row in select_pm_settled_rows(rows, expiration=expiration):
         quotes.append(
             OptionQuote(
                 symbol=row.get("symbol") or "",
