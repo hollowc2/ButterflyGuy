@@ -34,7 +34,12 @@ from butterfly_guy.core.time_utils import (
     now_utc,
     session_date,
 )
-from butterfly_guy.data.chain_utils import iter_chain_options
+from butterfly_guy.data.chain_utils import (
+    find_chain_contracts_by_symbol,
+    iter_chain_options,
+    valid_pilot_leg,
+    valid_quote_prices,
+)
 from butterfly_guy.data.providers import (
     CollectorMarketDataProvider,
     DirectSchwabMarketDataProvider,
@@ -87,7 +92,11 @@ from butterfly_guy.services.position_data_diagnostics import (
     held_leg_evidence,
 )
 from butterfly_guy.services.position_quote_recovery import HeldQuoteRecovery
-from butterfly_guy.services.trade_chart import ButterflyChartSpec, summarize_exit_chart
+from butterfly_guy.services.trade_chart import (
+    ButterflyChartSpec,
+    render_chart,
+    summarize_exit_chart,
+)
 from butterfly_guy.strategy.exit_mark_parity import (
     DB_EXIT_PARITY_MAX_LAG_SECONDS,
     build_exit_mark_parity,
@@ -1856,7 +1865,9 @@ class PositionService:
             exit_price=float(row["exit_price"]) if row.get("exit_price") is not None else None,
         )
         marks = await load_fly_marks(self.trade_queries.db, row["id"])
-        return summarize_exit_chart(spec, candles, full_session=full_session, marks=marks)
+        return await render_chart(
+            summarize_exit_chart, spec, candles, full_session=full_session, marks=marks,
+        )
 
     async def _record_held_quote_recovery(self, evidence: dict) -> None:
         """Bounded diagnostics, after the exit action or when no valuation is possible."""
@@ -2091,27 +2102,68 @@ class PositionService:
         candidate: ButterflyCandidate,
     ) -> dict[float, OptionQuote]:
         """Extract the three butterfly leg quotes from the chain for position valuation."""
-        target_strikes = {candidate.lower_strike, candidate.center_strike, candidate.upper_strike}
+        if self.config.execution.live_test_date is not None and not all((
+            candidate.lower_symbol, candidate.center_symbol, candidate.upper_symbol,
+        )):
+            return {}
+        target_symbols = {
+            candidate.lower_strike: candidate.lower_symbol
+            or (candidate.lower_quote.symbol if candidate.lower_quote is not None else ""),
+            candidate.center_strike: candidate.center_symbol
+            or (candidate.center_quote.symbol if candidate.center_quote is not None else ""),
+            candidate.upper_strike: candidate.upper_symbol
+            or (candidate.upper_quote.symbol if candidate.upper_quote is not None else ""),
+        }
+        require_symbols = (not self.config.execution.paper_trading) or any(target_symbols.values())
+        if require_symbols:
+            raw_contracts = find_chain_contracts_by_symbol(
+                chain_data, expiration, candidate.direction, target_symbols,
+            )
+        else:
+            raw_contracts = {
+                strike: opt
+                for strike, _, opt in iter_chain_options(
+                    chain_data, expiration, direction=candidate.direction
+                )
+                if strike in target_symbols
+            }
         underlying = self.config.strategy.underlying
-        return {
-            strike: OptionQuote(
+        quotes: dict[float, OptionQuote] = {}
+        execution = self.config.execution
+        received_at = now_utc()
+        for strike, opt in raw_contracts.items():
+            if execution.live_test_date is not None and not valid_pilot_leg(
+                opt, underlying, expiration, candidate.direction, strike, received_at,
+                execution.live_test_quote_max_age_seconds,
+            ):
+                continue
+            bid = opt.get("bid")
+            ask = opt.get("ask")
+            mark = opt.get("mark")
+            if not valid_quote_prices(bid, ask, mark):
+                log.warning(
+                    "position_quote_invalid",
+                    strike=strike,
+                    symbol=opt.get("symbol"),
+                    bid=bid,
+                    ask=ask,
+                    mark=mark,
+                )
+                continue
+            quotes[strike] = OptionQuote(
                 symbol=opt.get("symbol", ""),
                 underlying=underlying,
                 expiration=expiration,
                 strike=strike,
                 option_type=candidate.direction,
-                bid=opt.get("bid", 0),
-                ask=opt.get("ask", 0),
-                mark=opt.get("mark", 0),
+                bid=float(bid),
+                ask=float(ask),
+                mark=float(mark),
                 # Schwab returns null/-999 for index options (SPX, NDX);
                 # treat as 0 here and let compute_tent_boundaries impute via BS inverse
                 iv=float(opt.get("volatility") or 0.0),
             )
-            for strike, _, opt in iter_chain_options(
-                chain_data, expiration, direction=candidate.direction
-            )
-            if strike in target_strikes
-        }
+        return quotes
 
 
 def _chain_spot_price(chain_data: dict) -> float | None:

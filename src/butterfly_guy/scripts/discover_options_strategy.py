@@ -410,7 +410,7 @@ async def load_asset(
                       AND ((d.trade_date + t.target_time) AT TIME ZONE 'America/New_York')
             ) snapshot ON snapshot.snapshot_time IS NOT NULL
         )
-        SELECT c.trade_date, c.label, o.symbol, o.strike, o.option_type, o.bid, o.ask,
+        SELECT c.trade_date, o.expiration, c.label, o.symbol, o.strike, o.option_type, o.bid, o.ask,
                o.mark, o.delta, o.iv, o.volume, o.open_interest, o.spot_price,
                o.gamma, o.theta, o.vega
         FROM chosen c

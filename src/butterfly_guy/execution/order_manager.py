@@ -23,7 +23,12 @@ from butterfly_guy.core.metrics import (
     orders_placed,
 )
 from butterfly_guy.core.time_utils import get_0dte_expiration, now_utc, session_date
-from butterfly_guy.data.chain_utils import iter_chain_options, valid_quote_prices
+from butterfly_guy.data.chain_utils import (
+    find_chain_contracts_by_symbol,
+    iter_chain_options,
+    valid_pilot_leg,
+    valid_quote_prices,
+)
 from butterfly_guy.data.providers import OptionChainProvider
 from butterfly_guy.data.schemas import ButterflyCandidate
 from butterfly_guy.data.schwab_client import (
@@ -582,7 +587,7 @@ class OrderManager:
         }
 
     async def _fetch_live_spread(
-        self, candidate: ButterflyCandidate, *, match_symbols: bool = False,
+        self, candidate: ButterflyCandidate, *, match_symbols: bool | None = None,
     ) -> LiveSpread | None:
         """Fetch current butterfly bid/mark/ask from live chain, or None on failure."""
         self._spread_observation = None
@@ -592,7 +597,7 @@ class OrderManager:
         return spread
 
     async def _load_spread_observation(
-        self, candidate: ButterflyCandidate, *, match_symbols: bool = False,
+        self, candidate: ButterflyCandidate, *, match_symbols: bool | None = None,
     ) -> tuple[LiveSpread | None, dict[str, Any] | None]:
         requested_at = now_utc()
         try:
@@ -602,63 +607,76 @@ class OrderManager:
                 if candidate.lower_quote is not None
                 else get_0dte_expiration()
             )
+            if self.settings.live_test_date is not None and (
+                expiration != get_0dte_expiration()
+                or not all((
+                    candidate.lower_symbol, candidate.center_symbol, candidate.upper_symbol,
+                ))
+            ):
+                return None, None
             chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
 
             target_symbols = {
-                candidate.lower_strike: candidate.lower_symbol,
-                candidate.center_strike: candidate.center_symbol,
-                candidate.upper_strike: candidate.upper_symbol,
+                candidate.lower_strike: candidate.lower_symbol
+                or (candidate.lower_quote.symbol if candidate.lower_quote is not None else ""),
+                candidate.center_strike: candidate.center_symbol
+                or (candidate.center_quote.symbol if candidate.center_quote is not None else ""),
+                candidate.upper_strike: candidate.upper_symbol
+                or (candidate.upper_quote.symbol if candidate.upper_quote is not None else ""),
             }
+            enforce_symbols = (
+                match_symbols
+                if match_symbols is not None
+                else (not self.settings.paper_trading or any(target_symbols.values()))
+            )
             bids: dict[float, float] = {}
             marks: dict[float, float] = {}
             asks: dict[float, float] = {}
             ois: dict[float, int] = {}
             legs: list[dict[str, Any]] = []
 
-            for strike, _, opt in iter_chain_options(
-                chain_data, expiration, direction=candidate.direction
-            ):
-                if strike in target_symbols and (
-                    not match_symbols or (
-                        target_symbols[strike] and opt.get("symbol") == target_symbols[strike]
+            if enforce_symbols:
+                matched_contracts = list(
+                    find_chain_contracts_by_symbol(
+                        chain_data, expiration, candidate.direction, target_symbols,
+                    ).items()
+                )
+            else:
+                matched_contracts = [
+                    (strike, opt)
+                    for strike, _, opt in iter_chain_options(
+                        chain_data, expiration, direction=candidate.direction
                     )
+                    if strike in target_symbols
+                ]
+
+            for strike, opt in matched_contracts:
+                if not valid_quote_prices(
+                    opt.get("bid"), opt.get("ask"), opt.get("mark")
                 ):
-                    if match_symbols and not valid_quote_prices(
-                        opt.get("bid"), opt.get("ask"), opt.get("mark")
-                    ):
-                        log.warning("live_spread_invalid_selected_quote", strike=strike)
-                        return None, None
-                    bid = opt.get("bid", 0)
-                    mark = opt.get("mark", 0)
-                    ask = opt.get("ask", 0)
-                    if (
-                        not all(math.isfinite(v) for v in (bid, mark, ask))
-                        or min(bid, mark, ask) < 0 or bid > ask
-                    ):
-                        log.warning("live_spread_invalid_quote", strike=strike)
-                        return None, None
-                    bids[strike] = bid
-                    marks[strike] = mark
-                    asks[strike] = ask
-                    ois[strike] = opt.get("openInterest", 0)
-                    quote_time = opt.get("quoteTimeInLong")
-                    if self.settings.live_test_date is not None:
-                        if not isinstance(quote_time, (int, float)) or isinstance(quote_time, bool):
-                            return None, None
-                        age = now_utc().timestamp() - quote_time / 1000
-                        if (
-                            not math.isfinite(age)
-                            or not 0 <= age <= self.settings.live_test_quote_max_age_seconds
-                        ):
-                            return None, None
-                    legs.append({
-                        "strike": strike, "symbol": opt.get("symbol"),
-                        "bid": bid, "ask": ask, "mark": mark,
-                        "bid_size": opt.get("bidSize"),
-                        "ask_size": opt.get("askSize"),
-                        "midpoint": (bid + ask) / 2,
-                        "quote_time_ms": quote_time,
-                    })
+                    log.warning("live_spread_invalid_selected_quote", strike=strike)
+                    return None, None
+                bid = float(opt["bid"])
+                mark = float(opt["mark"])
+                ask = float(opt["ask"])
+                bids[strike] = bid
+                marks[strike] = mark
+                asks[strike] = ask
+                ois[strike] = opt.get("openInterest", 0)
+                quote_time = opt.get("quoteTimeInLong")
+                if self.settings.live_test_date is not None and not valid_pilot_leg(
+                    opt, self.underlying, expiration, candidate.direction, strike, now_utc(),
+                    self.settings.live_test_quote_max_age_seconds,
+                ):
+                    return None, None
+                legs.append({
+                    "strike": strike, "symbol": opt.get("symbol"),
+                    "bid": bid, "ask": ask, "mark": mark,
+                    "bid_size": opt.get("bidSize"),
+                    "ask_size": opt.get("askSize"),
+                    "midpoint": (bid + ask) / 2,
+                    "quote_time_ms": quote_time,
+                })
 
             if len(marks) < 3:
                 log.warning("live_spread_incomplete", found=len(marks), expected=3)
@@ -689,6 +707,17 @@ class OrderManager:
         except Exception as e:
             log.warning("live_spread_fetch_failed", error=str(e))
             return None, None
+
+    def _pilot_quote_expired(self, now: dt.datetime) -> bool:
+        """Recheck the already validated quote after broker reads and durable writes."""
+        if self.settings.live_test_date is None:
+            return False
+        legs = (self._spread_observation or {}).get("legs", ())
+        return len(legs) != 3 or any(
+            not 0 <= now.timestamp() - leg["quote_time_ms"] / 1000
+            <= self.settings.live_test_quote_max_age_seconds
+            for leg in legs
+        )
 
     def _execution_observation(
         self, phase: str, limit_price: float | None = None
@@ -1130,7 +1159,8 @@ class OrderManager:
             await self._record_execution_quote(
                 candidate, intent_id, "before_submit", limit_price=limit_price
             )
-        if entry_can_submit is not None and not entry_can_submit():
+        expired = self._pilot_quote_expired(now_utc())
+        if expired or (entry_can_submit is not None and not entry_can_submit()):
             if local_intent:
                 try:
                     await self.intent_queries.cancel_unsent_entry(intent_id)
@@ -1138,6 +1168,8 @@ class OrderManager:
                     raise IntentPersistenceError(
                         f"entry not submitted; reconcile unsent intent {intent_id}"
                     ) from exc
+            if expired:
+                raise EntryWalkStoppedError("entry quote expired before submission")
             raise EntryWalkStoppedError("entry deadline or admission lock expired")
         orders_placed.labels(underlying=self.underlying, order_type="entry").inc()
         start_time = now_utc()
@@ -1298,7 +1330,8 @@ class OrderManager:
                 log.warning("exit_timeout")
                 return None
 
-            for i in range(max_steps):
+            i = 0
+            while i < max_steps:
                 if now_utc() >= deadline:
                     log.warning("exit_timeout")
                     return None
@@ -1338,6 +1371,8 @@ class OrderManager:
                     log.warning("exit_timeout", step=i)
                     return None
 
+                # A quote that expires during persistence must not move the walk anchors.
+                prior_bids, prior_mids = recent_bids.copy(), recent_mids.copy()
                 if spread is not None:
                     recent_bids.append(spread.bid)
                     recent_mids.append((spread.bid + spread.ask) / 2)
@@ -1386,16 +1421,24 @@ class OrderManager:
                 # Intent creation or quote recording may have consumed the remaining
                 # budget. No broker write has started, so this intent is safe to retire.
                 start_time = now_utc()
-                if start_time >= deadline:
-                    log.warning("exit_timeout_before_submit", step=i, intent_id=intent_id)
+                if start_time >= deadline or self._pilot_quote_expired(start_time):
+                    log.warning(
+                        "exit_timeout_before_submit" if start_time >= deadline
+                        else "exit_quote_expired_before_submit", step=i, intent_id=intent_id,
+                    )
                     if intent_id is not None and self.intent_queries is not None:
                         try:
                             await self.intent_queries.cancel_unsent_exit(intent_id)
                         except Exception as exc:
                             raise IntentPersistenceError(
-                                f"exit not submitted before deadline, reconcile intent {intent_id}"
+                                f"exit not submitted, reconcile intent {intent_id}"
                             ) from exc
-                    return None
+                    if start_time >= deadline:
+                        return None
+                    recent_bids = episode["recent_bids"] = prior_bids
+                    recent_mids = episode["recent_mids"] = prior_mids
+                    await asyncio.sleep(EXIT_QUOTE_RETRY_SECONDS)
+                    continue  # recheck broker and quote, same step and original deadline
 
                 episode["submissions"] += 1
                 step_trace.append({
@@ -1475,6 +1518,7 @@ class OrderManager:
                             ],
                         }
                     episode["progress_at"] = monotonic()  # this step is settled
+                    i += 1
 
                 except (
                     AmbiguousOrderError, BrokerFillError, PartialFillError,

@@ -663,6 +663,7 @@ async def test_post_fill_telemetry_failure_still_hands_the_trade_to_the_monitor(
     f.order_manager.intent_queries.link_trade.assert_awaited_once_with(42, 99)
     f.risk_engine.record_trade.assert_awaited_once()
     f.service._release_entry_lock.assert_awaited_once()
+    await f.service.wait_for_background_tasks()
     # Each audit event is attempted independently of the other.
     events = [c.args[0] for c in f.decision_queries.log_event.await_args_list]
     assert "trade_entered" in events and "entry_ladder_trace" in events

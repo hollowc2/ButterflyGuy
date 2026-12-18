@@ -234,7 +234,7 @@ async def load_chains_from_db(
         date, asset,
     )
     chains: dict[dt.datetime, list[OptionQuote]] = defaultdict(list)
-    for r in select_pm_settled_rows(rows):
+    for r in select_pm_settled_rows(rows, expiration=date):
         ts = r["snapshot_time"]
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=dt.timezone.utc)

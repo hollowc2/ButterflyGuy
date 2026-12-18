@@ -312,6 +312,10 @@ async def test_missing_intent_is_an_audit_failure():
 async def test_pilot_requires_recent_quote_timestamps(age, allowed):
     om, schwab = make_order_manager(make_settings(live_test_date=DAY))
     candidate = make_candidate(5900, 5950, 6000, 3)
+    for name in ("lower", "center", "upper"):
+        quote = getattr(candidate, f"{name}_quote")
+        quote.symbol = f"SPXW  260321P{int(quote.strike * 1000):08d}"
+        setattr(candidate, f"{name}_symbol", quote.symbol)
     original = schwab.get_option_chain.side_effect
     now = dt.datetime(2026, 3, 21, 14, 0, tzinfo=dt.timezone.utc)
 
@@ -319,13 +323,17 @@ async def test_pilot_requires_recent_quote_timestamps(age, allowed):
         data = original(symbol, expiry)
         for expirations in (data.get("putExpDateMap", {}), data.get("callExpDateMap", {})):
             for strikes in expirations.values():
-                for contracts in strikes.values():
+                for strike, contracts in strikes.items():
                     for contract in contracts:
+                        contract["symbol"] = f"SPXW  260321P{int(float(strike) * 1000):08d}"
                         contract["quoteTimeInLong"] = (now.timestamp() - age) * 1000
         return data
 
     schwab.get_option_chain.side_effect = chain
-    with patch("butterfly_guy.execution.order_manager.now_utc", return_value=now):
+    with patch("butterfly_guy.execution.order_manager.now_utc", return_value=now), \
+         patch(
+             "butterfly_guy.execution.order_manager.get_0dte_expiration", return_value=now.date()
+         ):
         spread = await om._fetch_live_spread(candidate)
     assert (spread is not None) == allowed
 

@@ -181,12 +181,17 @@ async def test_trade_282_uses_gateway_held_leg_when_contract_is_not_stale() -> N
     )
 
     service = _service([])
+    service.config.execution.live_test_date = None
+    service.config.execution.paper_trading = True
     service.market_data = provider
     service._extract_quotes = PositionService._extract_quotes.__get__(
         service,
         PositionService,
     )
     candidate = _trade_282_candidate()
+    candidate.lower_symbol, candidate.center_symbol, candidate.upper_symbol = (
+        leg.symbol for leg in contracts[:3]
+    )
     trade = TradeRecord(
         trade_id=282,
         trade_date=TRADE_282_EXPIRATION,

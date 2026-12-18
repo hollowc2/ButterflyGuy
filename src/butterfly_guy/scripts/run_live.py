@@ -1243,6 +1243,7 @@ async def main() -> None:
     shadow_market_data: ShadowComparingMarketDataProvider | None = None
     gateway_client: GatewayMarketDataClient | None = None
     position_service: PositionService | None = None
+    trade_service: TradeService | None = None
     order_manager: OrderManager | None = None
     task_group_failed = False
     try:
@@ -1570,6 +1571,8 @@ async def main() -> None:
             # entry_loop has already drained the monitor; this joins its detached work.
             if position_service is not None:
                 await position_service.stop_background_tasks()
+            if trade_service is not None:
+                await trade_service.stop_background_tasks()
             if order_manager is not None:
                 await order_manager.stop_background_tasks()
         finally:

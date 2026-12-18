@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import io
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from zoneinfo import ZoneInfo
 
 import matplotlib
@@ -15,6 +18,16 @@ import matplotlib.pyplot as plt
 import matplotlib.transforms as mtransforms
 
 from butterfly_guy.core.time_utils import EASTERN, MARKET_OPEN, PACIFIC, market_close_time
+
+# Pyplot has shared state. Serialize entry and exit rendering away from the monitor loop.
+_chart_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trade-chart")
+
+
+async def render_chart(renderer, *args, **kwargs):
+    return await asyncio.get_running_loop().run_in_executor(
+        _chart_worker, partial(renderer, *args, **kwargs),
+    )
+
 
 # Dark palette; series steps validated for the dark surface (dataviz skill).
 _BG = "#1a1a2e"
