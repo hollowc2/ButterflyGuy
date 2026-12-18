@@ -7,6 +7,7 @@ Butterfly Guy is an automated 0-DTE butterfly options trading system and researc
 - **SPX** is the primary product.
 - **NDX** and **XSP** are experimental. Each has its own configuration and tuning; none of them simply copies SPX.
 - **Paper trading** is the default. Live trading requires an explicit guard.
+- A supervised **SPX real-money pilot** runs beside the paper service, one owner-approved session at a time (see [SPX live pilot](#spx-live-pilot)).
 
 ## What it does
 
@@ -50,6 +51,10 @@ docker compose -f infra/docker-compose.yml ps
 | SPX | `butterfly_spx_app` | `127.0.0.1:8000` |
 | NDX | `butterfly_ndx_app` | `127.0.0.1:8001` |
 | XSP | `butterfly_xsp_app` | `127.0.0.1:8003` |
+| SPX live (session-only) | `butterfly_spx_live_app` | `127.0.0.1:8002` |
+
+The SPX live container comes from the `infra/docker-compose.spx-live.yml` overlay and is
+started only by the session scripts in [`deploy/spx-live/`](deploy/spx-live/README.md).
 
 Check logs with `docker logs --tail 100 <container>`.
 
@@ -78,6 +83,24 @@ SCHWAB_GATEWAY_TOKEN_DIR=/absolute/path/to/schwab-token-directory
 ```
 
 The trading/gateway uid must be able to write to this directory, because token refresh uses a sibling lock file and an atomic replace. Compose refuses to start while the variable is unset.
+
+### Order pricing and debit caps
+
+The `execution` settings choose how limit prices are set. Values in Compose overrides
+take precedence over YAML.
+
+| Setting | Values | Default | Notes |
+|---|---|---|---|
+| `execution.entry_pricing` | `ask`, `mid_walk` | `ask` | `mid_walk` locks the step-0 fly and walks from mid toward the ask |
+| `execution.exit_pricing` | `bid_ladder`, `mid_capped_ladder`, `mid_walk` | `bid_ladder` | |
+| `execution.paper_max_entry_debit` | points, or unset | unset | Paper only. The SPX paper service sets it through `EXECUTION__PAPER_MAX_ENTRY_DEBIT` in Compose |
+| `execution.live_test_max_debit` | points, at most 4.00 | 4.00 | Live-test entries stop with an `entry_blocked_live_debit_cap` event when the next limit would exceed it |
+
+Paper entries fill at the observed ask when it is within the submitted (capped) limit.
+Paper exits fill at the signal mark `(bid + ask) / 2`. Both include modeled fees. Live
+SPX sessions run `mid_walk` on both sides; the rules and stop criteria are in
+[`docs/research/entry-mid-walk-plan.md`](docs/research/entry-mid-walk-plan.md) and
+[`docs/research/exit-ladder-pricing-plan.md`](docs/research/exit-ladder-pricing-plan.md).
 
 ### Account equity alerts
 
@@ -153,9 +176,47 @@ loads `/opt/monitoring/prometheus-alerts/*.yml`; deploying the reviewed rule fil
 reloading Prometheus is a separate operational step. Process/container-down alerts
 remain the responsibility of the existing monitoring stack.
 
-## Before trading real money
+## Notifications and scheduled jobs
 
-All three assets are paper-only unless the owner explicitly authorizes a supervised live canary. Before any restart, deploy, or live pilot, follow [`docs/live-runbook.md`](docs/live-runbook.md). The runbook requires:
+Trade, alert and report messages go to Discord webhooks and Telegram. Failed Telegram
+sends are logged as `telegram_send_failed` with Telegram's error description (for
+example `Bad Request: chat not found`, which means the chat never started the bot), or
+`telegram_not_configured` when the token or chat ID is missing.
+
+Host cron jobs live in [`infra/cron/`](infra/cron/). Schedules are in UTC because Vixie
+cron ignores `CRON_TZ`. Each job runs under `tools/cron_guard.py`, which posts a Discord
+alert when the job exits non-zero.
+
+| Cron file | Schedule (UTC) | Job |
+|---|---|---|
+| `schwab_token_keepalive.cron` | hourly; Fri 14:00 | Token refresh; weekly re-auth reminder |
+| `runtime_config_check.cron` | daily 13:00 | Loads `configs/*.yaml` with the checkout's code to catch drift |
+| `spx_snapshot.cron` | weekdays 14:00 and 15:00 | 10:00 ET SPX butterfly snapshot (posts only in the 10:00 ET slot) |
+| `live_performance.cron` | weekdays 20:30 and 21:30 | SPX live performance site |
+| `daily_report_card.cron` | weekdays 21:30 | Daily report card |
+| `realized_vs_implied.cron` | Mon 15:30 | Weekly SPX realized-vs-implied post |
+| `weekend_review.cron` | Sat 16:00 | SPX weekend review |
+| `weekly_calendar.cron` | Mon 02:00 | Weekly economic/earnings calendar |
+| `gateway_minute_backfill.cron` | 1st of month 23:00 | Archives Schwab 1-minute index bars |
+
+Systemd timers and services are described in [`infra/systemd/README.md`](infra/systemd/README.md).
+
+## SPX live pilot
+
+All three assets trade paper by default. The only real-money path is the supervised
+SPX pilot. It runs as a separate container (`butterfly_spx_live_app`) with its own
+database, **beside** the paper SPX service, which it never creates, restarts or stops.
+Each session needs the owner's approval.
+
+- Session scripts, `session.env` options (`OBSERVE=1`, `REHEARSAL=1`, `ENTRY_PRICING`,
+  `EXIT_PRICING`) and timers: [`deploy/spx-live/README.md`](deploy/spx-live/README.md).
+- Design and rollout: [`docs/operations/concurrent-paper-live-spx-design.md`](docs/operations/concurrent-paper-live-spx-design.md).
+- New entries are allowed only on `execution.live_test_date` and only within
+  `execution.live_test_max_debit`.
+- After each session, `tools/spx_live_pricing_report.py` reports every mid-walk entry
+  and exit against its stop rules (read-only).
+
+Before any restart, deploy, or live session, follow [`docs/live-runbook.md`](docs/live-runbook.md). The runbook requires:
 
 - zero `OPEN` trades in the database,
 - no working or unknown Schwab orders,
@@ -286,6 +347,19 @@ uv run python src/butterfly_guy/scripts/report_exit_mark_parity.py --trade-id 87
 uv run python src/butterfly_guy/scripts/generate_live_performance.py
 ```
 
+SPX live-pilot reports (all read-only):
+
+```bash
+# Mid-walk entry/exit pricing against its stop rules; reads the live DB
+docker exec -i butterfly_spx_app python - < tools/spx_live_pricing_report.py
+
+# Live entry vs. the VIX-scenario pick from the same first candidate scan
+PYTHONPATH=src:. .venv/bin/python -m tools.spx_vix_shadow run YYYY-MM-DD --out DIR
+```
+
+`tools/report_spx_live_test.py` is the redacted evidence export that `closeout.sh` runs
+inside the live container.
+
 ## Repository layout
 
 | Path | Purpose |
@@ -303,8 +377,11 @@ uv run python src/butterfly_guy/scripts/generate_live_performance.py
 | `src/butterfly_guy/services/` | Trade and position orchestration, notifications |
 | `src/butterfly_guy/reports/` | Reports and published pages |
 | `src/butterfly_guy/gateway_client/` | Default-off shadow comparison against SchwabGateway |
+| `src/butterfly_guy/research/` | SPX research core: datasets, variants, registry, holdout |
 | `configs/` | Per-asset configuration |
-| `infra/` | Docker Compose and observability |
+| `infra/` | Docker Compose overlays, cron files, systemd units, Grafana and Prometheus |
+| `deploy/spx-live/` | SPX live-pilot session scripts |
+| `tools/` | Operational utilities: auth, health, scheduled reports, gateway checks, live reports |
 | [`docs/`](docs/README.md) | Current guidance, architecture, runbooks, research, and historical evidence |
 | `tests/` | Tests |
 
