@@ -483,3 +483,20 @@ def test_reset_clears_state():
     sm.evaluate(make_pos(entry=1.0, current=2.0, peak=2.0, pnl=1.0))
     sm.reset()
     assert sm.state == ProfitState.LOSS
+
+
+def test_breakeven_does_not_arm_drawdown_exit_finding_13():
+    """Strict mark > entry: exact breakeven stays in LOSS and never arms."""
+    sm = ProfitStateMachine(make_settings())
+    assert sm.evaluate(make_pos(entry=1.0, current=1.0, peak=1.0, pnl=0.0)) is None
+    assert sm.state == ProfitState.LOSS
+    assert sm.evaluate(
+        make_pos(entry=1.0, current=0.45, peak=1.0, pnl=-0.55, drawdown=0.55)
+    ) is None
+
+    # Strictly above entry arms drawdown exits.
+    assert sm.evaluate(make_pos(entry=1.0, current=1.01, peak=1.01, pnl=0.01)) is None
+    assert sm.state == ProfitState.NEAR_LONG
+    signal = sm.evaluate(make_pos(entry=1.0, current=0.45, peak=1.01, pnl=-0.56, drawdown=0.554))
+    assert signal is not None
+    assert signal.reason == "drawdown_morning"

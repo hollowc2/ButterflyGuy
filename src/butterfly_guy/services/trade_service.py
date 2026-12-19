@@ -1095,6 +1095,7 @@ class TradeService:
                             "entry_attempts": entry_attempts,
                             "selection_parity": selection_parity_report,
                             "broker_fill_evidence": fill.get("broker_fill_evidence"),
+                            "entry_broker_fill_evidence": fill.get("broker_fill_evidence"),
                             **(
                                 {
                                     "paper_fill_model": fill["paper_fill_model"],

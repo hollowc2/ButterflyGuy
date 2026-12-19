@@ -1045,3 +1045,14 @@ async def test_entry_chain_capture_skipped_when_disabled_and_swallows_oserror():
 
     assert failing_capture.call_count >= 1
     assert om2.execute_single_attempt.await_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_filled_entry_preserves_entry_broker_fill_evidence():
+    f = _filled_live_entry()
+    with _patch_filled_entry(f.selection):
+        trade = await f.service.attempt_entry()
+    assert trade is not None
+    metadata = f.trade_queries.insert_trade.await_args.args[0]["metadata"]
+    assert metadata["broker_fill_evidence"] == {"status": "FILLED"}
+    assert metadata["entry_broker_fill_evidence"] == {"status": "FILLED"}

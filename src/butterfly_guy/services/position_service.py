@@ -463,9 +463,9 @@ class PositionService:
             recovered_peak if (recovered_peak and recovered_peak > 0) else trade.entry_price
         )
         # A recovered peak is only persisted once it exceeds entry, so it restores
-        # that the position was ever at or above entry.
+        # that the position was ever strictly above entry.
         self.state_machine.reset(
-            ever_in_profit=recovered_peak is not None and recovered_peak >= trade.entry_price
+            ever_in_profit=recovered_peak is not None and recovered_peak > trade.entry_price
         )
         self._last_profit_state = None
         self._telemetry_trade_id = trade.trade_id
@@ -1024,6 +1024,7 @@ class PositionService:
                                 "exit_mark_at_signal": pos_state.current_value,
                                 "exit_mark_parity": exit_mark_parity,
                                 "broker_fill_evidence": fill.get("broker_fill_evidence"),
+                                "exit_broker_fill_evidence": fill.get("broker_fill_evidence"),
                                 "exit_secondary_work_pending": True,
                                 **(
                                     {
@@ -1686,6 +1687,7 @@ class PositionService:
             metadata={
                 "manual_close_order_id": fill.order_id,
                 "broker_fill_evidence": fill.evidence,
+                "exit_broker_fill_evidence": fill.evidence,
                 "suppressed_exit_signal": suppressed_signal,
                 **({"pending_exit": pending_exit} if pending_exit else {}),
             },

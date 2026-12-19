@@ -595,3 +595,85 @@ async def test_trigger_poll_persisted_exactly_once_on_filled_exit() -> None:
 
     assert service.monitoring_leg_queries.insert_quotes.await_count == 1
     service._close_filled_trade.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("recovered_peak", "expected_armed"), [(0.50, False), (0.51, True)])
+async def test_restart_recovery_arms_strictly_above_entry(
+    recovered_peak: float, expected_armed: bool
+) -> None:
+    service = _signal_monitor_service([None])
+    service.market_data.get_option_chain.side_effect = asyncio.CancelledError
+    trade = TradeRecord(trade_id=100003, trade_date=EXPIRATION, entry_price=0.50)
+
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=True
+    ), patch(
+        "butterfly_guy.services.position_service.session_date", return_value=EXPIRATION
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration",
+        return_value=EXPIRATION,
+    ), patch(
+        "butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()
+    ), pytest.raises(asyncio.CancelledError):
+        await service.monitor_loop(trade, _candidate(), recovered_peak=recovered_peak)
+
+    service.state_machine.reset.assert_called_once_with(ever_in_profit=expected_armed)
+
+
+@pytest.mark.asyncio
+async def test_automated_exit_preserves_exit_broker_fill_evidence() -> None:
+    exit_evidence = {"order_id": "SIM-EXIT-1", "status": "FILLED"}
+    fill = {
+        "fill_price": 0.35,
+        "fill_time": dt.datetime(2026, 9, 10, 15, 0, tzinfo=dt.timezone.utc),
+        "order_id": "SIM-EXIT-1",
+        "broker_fill_evidence": exit_evidence,
+    }
+    service = _signal_monitor_service([fill])
+    service.market_data.get_option_chain.side_effect = [{"underlyingPrice": 756.0}]
+    trade = TradeRecord(trade_id=100004, trade_date=EXPIRATION, entry_price=0.50)
+
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=True
+    ), patch(
+        "butterfly_guy.services.position_service.session_date", return_value=EXPIRATION
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration",
+        return_value=EXPIRATION,
+    ), patch(
+        "butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()
+    ):
+        await service.monitor_loop(trade, _candidate())
+
+    metadata = service._close_filled_trade.await_args.kwargs["metadata"]
+    assert metadata["broker_fill_evidence"] == exit_evidence
+    assert metadata["exit_broker_fill_evidence"] == exit_evidence
+
+
+@pytest.mark.asyncio
+async def test_manual_close_preserves_exit_broker_fill_evidence() -> None:
+    from butterfly_guy.services.position_service import BrokerFill
+
+    exit_evidence = {"order_id": "MAN-1", "status": "FILLED"}
+    fill = BrokerFill(
+        order_id="MAN-1",
+        net_fill_price=0.40,
+        execution_time=dt.datetime(2026, 9, 10, 15, 5, tzinfo=dt.timezone.utc),
+        requested_quantity=1,
+        filled_quantity=1,
+        remaining_quantity=0,
+        evidence=exit_evidence,
+    )
+    service = _signal_monitor_service([None])
+    service._record_exit_metrics = AsyncMock()
+    service._telemetry_failures = {}
+    service._telemetry_alerted = set()
+    service._telemetry_trade_id = 100005
+    trade = TradeRecord(trade_id=100005, trade_date=EXPIRATION, entry_price=0.50)
+
+    await service._record_manual_close(trade, fill, None)
+
+    metadata = service._close_filled_trade.await_args.kwargs["metadata"]
+    assert metadata["broker_fill_evidence"] == exit_evidence
+    assert metadata["exit_broker_fill_evidence"] == exit_evidence

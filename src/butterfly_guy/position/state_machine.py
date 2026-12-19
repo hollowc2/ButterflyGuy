@@ -243,7 +243,7 @@ class ProfitStateMachine:
         """Transition between profit states."""
         pnl_ratio = pos.pnl / pos.entry_price if pos.entry_price > 0 else 0
 
-        if pnl_ratio < 0:
+        if pnl_ratio <= 0:
             new_state = ProfitState.LOSS
         elif pnl_ratio < 0.5:
             new_state = ProfitState.NEAR_LONG
@@ -265,7 +265,7 @@ class ProfitStateMachine:
         """Reset state machine for a new position.
 
         ``ever_in_profit`` restores, after a restart, that the position was already
-        at or above entry, so drawdown exits stay armed.
+        strictly above entry, so drawdown exits stay armed.
         """
         self._state = ProfitState.LOSS
         self._ever_in_profit = ever_in_profit

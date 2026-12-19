@@ -15,7 +15,7 @@ from butterfly_guy.position.position_manager import (
     PositionState,
     fly_settlement_value,
 )
-from butterfly_guy.position.state_machine import ExitSignal, ProfitStateMachine
+from butterfly_guy.position.state_machine import ExitSignal, ProfitState, ProfitStateMachine
 from butterfly_guy.research.fill_aware.models import (
     PRICE_EPS,
     ArmingPolicy,
@@ -45,7 +45,12 @@ class ExitAttemptCallback(Protocol):
 
 
 class _PolicyProfitStateMachine(ProfitStateMachine):
-    """ProfitStateMachine supporting strict-gt-entry arming without altering runtime code."""
+    """ProfitStateMachine preserving pre-Finding-13 breakeven replay semantics.
+
+    Runtime ``ProfitStateMachine`` now requires strict ``mark > entry`` (Finding 13).
+    Historical ``live_ge_breakeven`` / ``live_restart_persisted_gt_entry`` ablations
+    must still model the pre-fix ``mark >= entry`` arming behavior.
+    """
 
     def __init__(
         self,
@@ -59,12 +64,12 @@ class _PolicyProfitStateMachine(ProfitStateMachine):
     def _update_state(self, pos: PositionState) -> None:
         was_in_profit = self._ever_in_profit
         super()._update_state(pos)
-        if (
-            self._strict_gt_entry
-            and not was_in_profit
-            and pos.peak_value <= pos.entry_price + PRICE_EPS
-        ):
-            self._ever_in_profit = False
+        if self._strict_gt_entry:
+            if not was_in_profit and pos.peak_value <= pos.entry_price + PRICE_EPS:
+                self._ever_in_profit = False
+        elif self._state == ProfitState.LOSS and pos.pnl >= -PRICE_EPS:
+            self._state = ProfitState.NEAR_LONG
+            self._ever_in_profit = True
 
 
 def _require_utc(ts: dt.datetime, *, label: str) -> dt.datetime:
