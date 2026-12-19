@@ -123,25 +123,47 @@ async def test_stale_cash_receipt_formats_unknown_fees_and_still_sends():
     assert "Broker fees: stale; net unavailable" in notifier._post.await_args.args[0]
 
 
-async def test_fee_reconciliation_is_reporting_only_and_reuses_the_outbox():
+async def test_fee_reconciliation_syncs_risk_state_once_and_reuses_the_outbox():
     trade = live_trade()
     pool = SimpleNamespace(fetch=AsyncMock(return_value=[trade]), execute=AsyncMock())
     broker = SimpleNamespace(get_transactions_for_day=AsyncMock(
         return_value=evidence()["transactions"],
     ))
     worker = ExitNotifications(SimpleNamespace(pool=pool), "SPX", "live", None,
-                               enabled=True, broker=broker, paper_trading=False)
+                               enabled=True, broker=broker, paper_trading=False,
+                               max_daily_loss=500.0)
     now = dt.datetime(2026, 12, 1, 16, tzinfo=dt.timezone.utc)
     await worker._reconcile_fees(now)
-    sql, trade_id, patch, requeue_sent, checked_at = pool.execute.await_args.args
+    sql, trade_id, patch, requeue_sent, checked_at, fee_delta, max_daily_loss = (
+        pool.execute.await_args.args
+    )
     import json
     cash = json.loads(patch)["broker_cash_pnl"]
     assert cash["actual_fees_usd"] == 9.22 and cash["net_pnl_usd"] == -214.22
     assert trade_id == 100001 and requeue_sent is True
-    assert "SET metadata" in sql and "daily_risk_state" not in sql
+    assert fee_delta == 9.22 and max_daily_loss == 500.0
+    assert "daily_risk_state" in sql and "risk_fees_reconciled" in sql
+    assert "realized_pnl = drs.realized_pnl - $5::numeric" in sql
     assert "exit_notification_kind" in sql and "fee_update" in sql
     assert checked_at == now
     broker.get_transactions_for_day.assert_awaited_once()
+
+
+async def test_non_confirmed_fee_reconciliation_does_not_deduct_risk_state():
+    trade = live_trade()
+    pool = SimpleNamespace(fetch=AsyncMock(return_value=[trade]), execute=AsyncMock())
+    broker = SimpleNamespace(get_transactions_for_day=AsyncMock(return_value=[]))
+    worker = ExitNotifications(SimpleNamespace(pool=pool), "SPX", "live", None,
+                               enabled=True, broker=broker, paper_trading=False,
+                               max_daily_loss=500.0)
+    now = dt.datetime(2026, 12, 1, 16, tzinfo=dt.timezone.utc)
+    await worker._reconcile_fees(now)
+    _, _, patch, requeue_sent, _, fee_delta, max_daily_loss = pool.execute.await_args.args
+    import json
+    cash = json.loads(patch)["broker_cash_pnl"]
+    assert cash["fee_status"] == "pending"
+    assert requeue_sent is False
+    assert fee_delta is None and max_daily_loss == 500.0
 
 
 @pytest.mark.parametrize("update_result,logged", [("UPDATE 1", True), ("UPDATE 0", False)])

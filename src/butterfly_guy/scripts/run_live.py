@@ -88,6 +88,7 @@ from butterfly_guy.execution.order_manager import (
 )
 from butterfly_guy.gateway_client.shadow import ShadowComparingMarketDataProvider
 from butterfly_guy.reports.live_performance import trade_pnl_dollars
+from butterfly_guy.reports.trade_accounting import trade_accounting
 from butterfly_guy.risk.risk_engine import RiskEngine
 from butterfly_guy.services.account_monitor import AccountMonitor
 from butterfly_guy.services.exit_notifications import ExitNotifications, trade_notifier
@@ -779,13 +780,25 @@ def _startup_realized_pnl(today_trades: list[dict]) -> float:
     """The day's realized dollar P&L from its closed rows; startup SETs risk state to it.
 
     So a close booked with its P&L (the guarded close) and one repaired at startup
-    without it both count exactly once, however many restarts follow.
+    without it both count exactly once, however many restarts follow. For closed live
+    intraday rows with confirmed, non-stale broker fee attribution, uses net cash P&L
+    so a restart never reverts ``daily_risk_state.realized_pnl`` back to gross.
     """
-    return sum(
-        trade_pnl_dollars(t["pnl"], int(t.get("quantity") or 1))
-        for t in today_trades
-        if t.get("pnl") is not None
-    )
+    total = 0.0
+    for trade in today_trades:
+        if trade.get("pnl") is None:
+            continue
+        if (
+            trade.get("exit_reason") != "cash_settled"
+            and trade.get("exit_price") is not None
+            and trade.get("entry_price") is not None
+        ):
+            acct = trade_accounting(trade)
+            if acct.get("fee_status") == "confirmed" and acct.get("net_pnl_usd") is not None:
+                total += float(acct["net_pnl_usd"])
+                continue
+        total += trade_pnl_dollars(trade["pnl"], int(trade.get("quantity") or 1))
+    return total
 
 
 async def _sync_startup_risk_pnl(
@@ -1307,6 +1320,7 @@ async def main() -> None:
             enabled=config.strategy.underlying == "SPX",
             broker=schwab if not config.execution.paper_trading else None,
             paper_trading=config.execution.paper_trading,
+            max_daily_loss=config.risk.max_daily_loss,
         )
         # Account warnings use Discord for every asset, independently of trade alerts.
         account_monitor = AccountMonitor(

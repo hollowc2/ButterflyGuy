@@ -1986,3 +1986,62 @@ async def test_entry_loop_collector_only_drains_recovered_trade_then_exits(monke
         trade, candidate, recovered_peak=3.5
     )
     trade_service.attempt_entry.assert_not_awaited()
+
+
+def test_startup_realized_pnl_prefers_confirmed_net_cash_for_live_intraday():
+    from butterfly_guy.scripts.run_live import _startup_realized_pnl
+
+    trades = [
+        # Live intraday with confirmed, non-stale broker net cash P&L.
+        {
+            "entry_price": 3.85,
+            "exit_price": 1.80,
+            "pnl": -2.05,
+            "quantity": 1,
+            "exit_reason": "drawdown_morning",
+            "metadata": {
+                "broker_cash_pnl": {
+                    "fee_status": "confirmed",
+                    "gross_pnl_usd": -205.0,
+                    "actual_fees_usd": 9.22,
+                    "net_pnl_usd": -214.22,
+                }
+            },
+        },
+        # Live intraday with stale broker_cash_pnl falls back to gross ledger.
+        {
+            "entry_price": 2.00,
+            "exit_price": 1.50,
+            "pnl": -0.50,
+            "quantity": 1,
+            "exit_reason": "drawdown_morning",
+            "metadata": {
+                "broker_cash_pnl": {
+                    "fee_status": "confirmed",
+                    "gross_pnl_usd": -60.0,
+                    "actual_fees_usd": 9.0,
+                    "net_pnl_usd": -69.0,
+                }
+            },
+        },
+        # Paper trade already includes modeled fees in pnl.
+        {
+            "entry_price": 1.00,
+            "exit_price": 1.25,
+            "pnl": 0.20,
+            "quantity": 1,
+            "exit_reason": "drawdown_morning",
+            "metadata": {"paper_fill_model": "ask_mark_v1"},
+        },
+        # Cash settlement already stores net cash in pnl.
+        {
+            "entry_price": 1.00,
+            "exit_price": 0.00,
+            "pnl": -1.04,
+            "quantity": 1,
+            "exit_reason": "cash_settled",
+            "metadata": {},
+        },
+    ]
+
+    assert _startup_realized_pnl(trades) == pytest.approx(-214.22 - 50.0 + 20.0 - 104.0)

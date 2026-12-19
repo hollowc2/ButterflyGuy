@@ -776,11 +776,28 @@ class RiskQueries:
         """Dollar PnL for the rolling 7-day window (closed trades only).
 
         The window is session_date and the six calendar days before it.
+        Uses confirmed, non-stale broker net cash P&L for live intraday rows when
+        present; otherwise falls back to ``pnl * 100 * quantity``.
         """
         cutoff_date = session_date - dt.timedelta(days=7)
         val = await self.db.pool.fetchval(
             """
-            SELECT COALESCE(SUM(pnl * 100 * quantity), 0)
+            SELECT COALESCE(SUM(
+                CASE
+                    WHEN COALESCE(exit_reason, '') <> 'cash_settled'
+                     AND NOT COALESCE(metadata ? 'paper_fill_model', FALSE)
+                     AND metadata->'broker_cash_pnl'->>'fee_status' = 'confirmed'
+                     AND metadata->'broker_cash_pnl'->>'net_pnl_usd' IS NOT NULL
+                     AND metadata->'broker_cash_pnl'->>'gross_pnl_usd' IS NOT NULL
+                     AND exit_price IS NOT NULL
+                     AND ABS(
+                         (metadata->'broker_cash_pnl'->>'gross_pnl_usd')::numeric
+                         - ((exit_price - entry_price) * 100 * quantity)
+                     ) <= 0.01
+                    THEN (metadata->'broker_cash_pnl'->>'net_pnl_usd')::numeric
+                    ELSE pnl * 100 * quantity
+                END
+            ), 0)
             FROM butterfly_trades
             WHERE underlying = $1
               AND trade_date > $2
@@ -791,10 +808,28 @@ class RiskQueries:
         return float(val)
 
     async def get_recent_closed_pnls(self, underlying: str, n: int) -> list[float]:
-        """Dollar PnL of the last N closed trades, most recent first."""
+        """Dollar PnL of the last N closed trades, most recent first.
+
+        Uses confirmed, non-stale broker net cash P&L for live intraday rows when
+        present; otherwise falls back to ``pnl * 100 * quantity``.
+        """
         rows = await self.db.pool.fetch(
             """
-            SELECT pnl * 100 * quantity AS pnl FROM butterfly_trades
+            SELECT CASE
+                WHEN COALESCE(exit_reason, '') <> 'cash_settled'
+                 AND NOT COALESCE(metadata ? 'paper_fill_model', FALSE)
+                 AND metadata->'broker_cash_pnl'->>'fee_status' = 'confirmed'
+                 AND metadata->'broker_cash_pnl'->>'net_pnl_usd' IS NOT NULL
+                 AND metadata->'broker_cash_pnl'->>'gross_pnl_usd' IS NOT NULL
+                 AND exit_price IS NOT NULL
+                 AND ABS(
+                     (metadata->'broker_cash_pnl'->>'gross_pnl_usd')::numeric
+                     - ((exit_price - entry_price) * 100 * quantity)
+                 ) <= 0.01
+                THEN (metadata->'broker_cash_pnl'->>'net_pnl_usd')::numeric
+                ELSE pnl * 100 * quantity
+            END AS pnl
+            FROM butterfly_trades
             WHERE underlying = $1 AND status = 'CLOSED' AND pnl IS NOT NULL
             ORDER BY exit_time DESC
             LIMIT $2

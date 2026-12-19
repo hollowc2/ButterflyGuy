@@ -2,7 +2,9 @@
 
 Delivery is at least once: acceptance followed by a lost acknowledgment or failed
 receipt commit can produce a duplicate. Optional live transaction reads reconcile
-reporting metadata only; the worker never submits orders or books ledger P&L.
+``broker_cash_pnl`` metadata and, once confirmed, deduct posted broker fees from
+``daily_risk_state.realized_pnl`` via ``risk_fees_reconciled`` without rewriting
+``butterfly_trades.pnl``. The worker never submits orders.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ class ExitNotifications:
         self, db: DatabasePool, underlying: str, role: str | None,
         notifier: DiscordNotifier | None, *, enabled: bool,
         broker: Any = None, paper_trading: bool = True,
+        max_daily_loss: float | None = None,
     ) -> None:
         self.db = db
         self.underlying = underlying
@@ -49,6 +52,7 @@ class ExitNotifications:
         self.enabled = enabled
         self.broker = broker
         self.paper_trading = paper_trading
+        self.max_daily_loss = max_daily_loss
 
     async def run(self) -> None:
         """Poll even outside market hours; a restart resumes CLOSED pending rows."""
@@ -164,8 +168,10 @@ class ExitNotifications:
         Poll due sessions at 15-minute intervals; failed reads back off to one hour.
         Permanent ambiguous attribution needs manual review, not repeated API reads;
         the transition is logged once.
-        A confirmed transition reuses the outbox for an explicitly labeled fee update.
-        The window includes today and the preceding seven dates. No ledger P&L is rewritten.
+        A confirmed transition reuses the outbox for an explicitly labeled fee update
+        and atomically reconciles ``daily_risk_state.realized_pnl`` once via
+        ``risk_fees_reconciled`` without rewriting ``butterfly_trades.pnl``.
+        The window includes today and the preceding seven dates.
         """
         rows = await self.db.pool.fetch(
             """
@@ -206,22 +212,66 @@ class ExitNotifications:
             if cash["fee_status"] in {"pending", "read_error"}:
                 cash["next_check_at"] = (now + dt.timedelta(seconds=delay)).isoformat()
             cash.update(checked_at=now.isoformat(), source="schwab_transactions")
+            confirmed = cash["fee_status"] == "confirmed"
+            fee_delta = (
+                float(cash["actual_fees_usd"])
+                if confirmed and cash.get("actual_fees_usd") is not None
+                else None
+            )
             result = await self.db.pool.execute(
                 """
-                UPDATE butterfly_trades SET metadata = metadata || $2::jsonb ||
-                  CASE WHEN $3 AND metadata->>'exit_notification_status' = 'sent'
+                WITH claimed AS (
+                    SELECT
+                        id,
+                        trade_date,
+                        underlying,
+                        (
+                            $3
+                            AND $5::numeric IS NOT NULL
+                            AND $5::numeric > 0
+                            AND NOT COALESCE((metadata->>'risk_fees_reconciled')::boolean, FALSE)
+                        ) AS needs_risk_fee_sync
+                    FROM butterfly_trades
+                    WHERE id = $1
+                      AND COALESCE(metadata->'broker_cash_pnl'->>'fee_status', 'pending')
+                            NOT IN ('confirmed', 'unavailable')
+                      AND (metadata->'broker_cash_pnl'->>'next_check_at' IS NULL
+                           OR (metadata->'broker_cash_pnl'->>'next_check_at')::timestamptz <= $4)
+                    FOR UPDATE
+                ),
+                risk_sync AS (
+                    UPDATE daily_risk_state drs
+                    SET realized_pnl = drs.realized_pnl - $5::numeric,
+                        halted = drs.halted OR (
+                            $6::numeric IS NOT NULL
+                            AND (drs.realized_pnl - $5::numeric) <= -$6::numeric
+                        ),
+                        max_loss_hit = drs.max_loss_hit OR (
+                            $6::numeric IS NOT NULL
+                            AND (drs.realized_pnl - $5::numeric) <= -$6::numeric
+                        )
+                    FROM claimed c
+                    WHERE c.needs_risk_fee_sync
+                      AND drs.trade_date = c.trade_date
+                      AND drs.underlying = c.underlying
+                )
+                UPDATE butterfly_trades bt
+                SET metadata = bt.metadata || $2::jsonb ||
+                  CASE WHEN $3 AND bt.metadata->>'exit_notification_status' = 'sent'
                        THEN jsonb_build_object('exit_notification_status', 'pending',
                                                'exit_notification_kind', 'fee_update')
+                       ELSE '{}'::jsonb END ||
+                  CASE WHEN c.needs_risk_fee_sync
+                       THEN jsonb_build_object('risk_fees_reconciled', true)
                        ELSE '{}'::jsonb END
-                WHERE id = $1
-                  AND COALESCE(metadata->'broker_cash_pnl'->>'fee_status', 'pending')
-                        NOT IN ('confirmed', 'unavailable')
-                  AND (metadata->'broker_cash_pnl'->>'next_check_at' IS NULL
-                       OR (metadata->'broker_cash_pnl'->>'next_check_at')::timestamptz <= $4)
+                FROM claimed c
+                WHERE bt.id = c.id
                 """,
                 row["id"], json.dumps({"broker_cash_pnl": cash}),
-                cash["fee_status"] == "confirmed",
+                confirmed,
                 now,
+                fee_delta,
+                self.max_daily_loss,
             )
             if cash["fee_status"] == "unavailable" and result == "UPDATE 1":
                 # Terminal: automatic reads stop, so surface it once for manual review.

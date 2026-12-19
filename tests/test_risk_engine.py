@@ -199,6 +199,8 @@ async def test_weekly_pnl_query_converts_points_and_quantity_to_dollars():
         db.pool.fetchval.call_args.args[0], "SPX", session_date - dt.timedelta(days=7)
     )
     sql = db.pool.fetchval.await_args.args[0]
+    assert "broker_cash_pnl" in sql
+    assert "net_pnl_usd" in sql
     assert "pnl * 100 * quantity" in sql
     # Exclusive cutoff: the window is session_date and the six days before it.
     assert "trade_date > $2" in sql
@@ -212,4 +214,7 @@ async def test_recent_pnl_query_converts_points_and_quantity_to_dollars():
 
     assert await queries.get_recent_closed_pnls("SPX", 1) == [-125.0]
     sql = db.pool.fetch.await_args.args[0]
-    assert "pnl * 100 * quantity AS pnl" in sql
+    assert "broker_cash_pnl" in sql
+    assert "net_pnl_usd" in sql
+    assert "pnl * 100 * quantity" in sql
+    assert "END AS pnl" in sql
