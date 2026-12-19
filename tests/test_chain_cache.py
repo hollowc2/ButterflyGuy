@@ -6,7 +6,13 @@ import pytest
 import zstandard
 
 from butterfly_guy.backtest import chain_cache
-from butterfly_guy.backtest.chain_cache import chain_cache_path, load_chain_day, save_snapshot
+from butterfly_guy.backtest.chain_cache import (
+    chain_cache_path,
+    entry_chain_journal_path,
+    load_chain_day,
+    save_entry_chain_snapshot,
+    save_snapshot,
+)
 
 
 def test_chain_cache_path_is_partitioned_by_underlying(tmp_path):
@@ -322,3 +328,95 @@ def test_load_chain_day_finds_day_compressed_between_existence_checks(tmp_path, 
     assert not pending
     assert chains is not None
     assert list(chains.keys()) == [first]
+
+
+def test_save_entry_chain_snapshot_isolated_from_collector_cache(tmp_path):
+    date = dt.date(2026, 12, 18)
+    other_date = dt.date(2026, 12, 21)
+    fetched = dt.datetime(2026, 12, 18, 15, 0, 5, tzinfo=dt.timezone.utc)
+    spot_ts = fetched + dt.timedelta(milliseconds=250)
+    vix_ts = fetched - dt.timedelta(seconds=2)
+    path = entry_chain_journal_path(date, tmp_path, "SPX")
+    assert path == tmp_path / "SPX" / "entry" / "2026-12-18.jsonl"
+    path.parent.mkdir(parents=True)
+    # Simulate a truncated prior write with no trailing newline.
+    path.write_text('{"truncated": true', encoding="utf-8")
+
+    chain_data = {
+        "callExpDateMap": {
+            f"{date}:0": {
+                "7300.0": [
+                    {
+                        "symbol": "SPXW  261218C07300000",
+                        "bid": 5.0,
+                        "ask": 5.2,
+                        "mark": 5.1,
+                        "last": 5.05,
+                        "bidSize": 10,
+                        "askSize": 12,
+                        "totalVolume": 100,
+                        "openInterest": 250,
+                        "volatility": 18.5,
+                        "delta": 0.45,
+                        "gamma": 0.02,
+                        "quoteTimeInLong": 1797606004800,
+                        "settlementType": "P",
+                    }
+                ]
+            },
+            f"{other_date}:3": {
+                "7300.0": [{"symbol": "SPXW  261221C07300000", "bid": 9.0, "ask": 9.5}]
+            },
+        },
+        "putExpDateMap": {
+            f"{date}:0": {
+                "7200.0": [
+                    {
+                        "symbol": "SPXW  261218P07200000",
+                        "bid": 2.0,
+                        "ask": 2.1,
+                        "mark": 2.05,
+                        "quoteTimeInLong": 1797606004900,
+                    }
+                ]
+            }
+        },
+    }
+
+    written = save_entry_chain_snapshot(
+        date,
+        chain_fetched_at=fetched,
+        spot_fetched_at=spot_ts,
+        spot=7250.25,
+        vix=19.4,
+        vix_timestamp=vix_ts,
+        direction="CALL",
+        step=0,
+        entry_pricing="mid_walk",
+        chain_data=chain_data,
+        underlying="SPX",
+        cache_dir=tmp_path,
+    )
+
+    assert written == path
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    snap = json.loads(lines[1])
+    assert snap["ts"] == fetched.isoformat()
+    assert snap["spot_ts"] == spot_ts.isoformat()
+    assert snap["spot"] == 7250.25
+    assert snap["vix"] == 19.4
+    assert snap["vix_ts"] == vix_ts.isoformat()
+    assert (snap["direction"], snap["step"], snap["entry_pricing"]) == ("CALL", 0, "mid_walk")
+    assert snap["underlying"] == "SPX"
+    assert snap["expiration"] == "2026-12-18"
+    assert [q["symbol"] for q in snap["quotes"]] == [
+        "SPXW  261218C07300000",
+        "SPXW  261218P07200000",
+    ]
+    assert snap["quotes"][0]["quote_time_ms"] == 1797606004800
+    assert snap["quotes"][0]["bid"] == 5.0
+    assert snap["quotes"][0]["ask"] == 5.2
+    assert snap["quotes"][0]["settlement_type"] == "P"
+    # Collector loader must never pick up entry/ files.
+    assert load_chain_day(date, cache_dir=tmp_path, underlying="SPX") is None

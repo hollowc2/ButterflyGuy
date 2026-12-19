@@ -1339,3 +1339,242 @@ def load_pilot_audit_bundle(
         "ws1_accounting": {row["session_key"]: row for row in accounting_json["live_trades"]},
         "manifest_verification": manifest_verification,
     }
+
+
+def load_subminute_session(
+    path_or_dir: Path,
+    session_date: dt.date | None,
+    config: AppConfig,
+    *,
+    prev_close_bars: Sequence[tuple[dt.date, float]] | None = None,
+    daily_open: float | None = None,
+    official_close: float | None = None,
+    profile_overrides: Mapping[str, Any] | None = None,
+    verify_manifest_hash: bool = True,
+) -> SimulationInput:
+    """Load an ``spx_subminute_v1`` JSONL (or ``.jsonl.zst``) session into ``SimulationInput``.
+
+    Strictly pure causal market observations: zero live trade IDs, selected symbols,
+    fills, or exit signals.
+    """
+    import zstandard
+
+    target = Path(path_or_dir)
+    if target.is_dir():
+        if session_date is None:
+            raise ValueError("session_date is required when path_or_dir is a directory")
+        zst_path = target / f"{session_date.isoformat()}.jsonl.zst"
+        plain_path = target / f"{session_date.isoformat()}.jsonl"
+        if zst_path.exists():
+            journal_file = zst_path
+        elif plain_path.exists():
+            journal_file = plain_path
+        else:
+            raise FileNotFoundError(
+                f"no sub-minute journal found for {session_date.isoformat()} in {target}"
+            )
+        manifest_file = target / f"{session_date.isoformat()}.manifest.json"
+    else:
+        journal_file = target
+        stem = target.name
+        if stem.endswith(".jsonl.zst"):
+            stem = stem[: -len(".jsonl.zst")]
+        elif stem.endswith(".jsonl"):
+            stem = stem[: -len(".jsonl")]
+        if session_date is None:
+            session_date = dt.date.fromisoformat(stem)
+        manifest_file = target.parent / f"{stem}.manifest.json"
+
+    manifest: dict[str, Any] = {}
+    if manifest_file.exists():
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+
+    if (
+        verify_manifest_hash
+        and journal_file.suffix == ".zst"
+        and manifest.get("compressed_sha256")
+    ):
+        actual_sha = _sha256_file(journal_file)
+        if actual_sha != manifest["compressed_sha256"]:
+            raise ValueError(
+                f"sub-minute archive SHA-256 mismatch for {journal_file}: "
+                f"expected={manifest['compressed_sha256']}, actual={actual_sha}"
+            )
+
+    if journal_file.suffix == ".zst":
+        decompressor = zstandard.ZstdDecompressor().decompressobj()
+        raw_text = decompressor.decompress(journal_file.read_bytes()).decode("utf-8")
+        if not decompressor.eof:
+            raise zstandard.ZstdError(f"{journal_file}: truncated zstd frame")
+        raw_lines = raw_text.splitlines()
+    else:
+        raw_lines = journal_file.read_text(encoding="utf-8").splitlines()
+
+    if session_date is None:
+        raise ValueError("could not determine session_date")
+    session_key = session_date.isoformat()
+
+    prof_overrides = dict(profile_overrides or {})
+    profile = _profile_from_config(
+        session_key=session_key,
+        config=config,
+        entry_pricing=prof_overrides.get("entry_pricing"),
+        exit_pricing=prof_overrides.get("exit_pricing"),
+        commission_per_contract=prof_overrides.get("commission_per_contract"),
+        live_test_max_debit=prof_overrides.get("live_test_max_debit"),
+        deployed_sha=prof_overrides.get("deployed_sha"),
+    )
+    if prof_overrides:
+        allowed_fields = {
+            "entry_start_time",
+            "entry_end_time",
+            "entry_timezone",
+            "paper_max_entry_debit",
+            "price_ladder_step",
+            "price_ladder_steps",
+            "retry_interval_seconds",
+            "order_timeout_seconds",
+            "entry_walk_interval_seconds",
+            "entry_walk_timeout_seconds",
+            "live_test_quote_max_age_seconds",
+            "monitor_start_delay_s",
+        }
+        updates = {k: prof_overrides[k] for k in allowed_fields if k in prof_overrides}
+        if updates:
+            profile = SessionProfile(**{**profile.__dict__, **updates})
+
+    if prev_close_bars is not None:
+        resolved_prev_bars = tuple(sorted(prev_close_bars, key=lambda pair: pair[0]))
+    else:
+        raw_prev = manifest.get("prev_close_bars") or ()
+        parsed_prev: list[tuple[dt.date, float]] = []
+        for item in raw_prev:
+            if isinstance(item, Mapping):
+                bar_date = dt.date.fromisoformat(str(item["date"])[:10])
+                parsed_prev.append((bar_date, float(item["close"])))
+            else:
+                parsed_prev.append((dt.date.fromisoformat(str(item[0])[:10]), float(item[1])))
+        parsed_prev.sort(key=lambda pair: pair[0])
+        resolved_prev_bars = tuple(parsed_prev)
+
+    resolved_open = (
+        daily_open
+        if daily_open is not None
+        else (float(manifest["daily_open"]) if manifest.get("daily_open") is not None else None)
+    )
+    resolved_close = (
+        official_close
+        if official_close is not None
+        else (
+            float(manifest["official_close"])
+            if manifest.get("official_close") is not None
+            else None
+        )
+    )
+
+    snapshots: list[ChainSnapshot] = []
+    spot_series: list[tuple[dt.datetime, float, str]] = []
+    vix_series: list[tuple[dt.datetime, float, str]] = []
+    coverage_notes: list[str] = ["spx_subminute_v1"]
+    truncated_skipped = 0
+
+    for raw in raw_lines:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            tick = json.loads(line)
+        except json.JSONDecodeError:
+            truncated_skipped += 1
+            continue
+        spot_raw = tick.get("spot")
+        if spot_raw is None:
+            continue
+        spot_price = float(spot_raw)
+        receipt_ts = parse_utc(tick["receipt_ts"])
+        snapshot_ts = (
+            parse_utc(tick["scheduled_ts"]) if tick.get("scheduled_ts") else receipt_ts
+        )
+        source = f"spx_subminute_{tick.get('transport') or 'unknown'}"
+        spot_series.append((receipt_ts, spot_price, source))
+
+        vix_price = float(tick["vix"]) if tick.get("vix") is not None else None
+        vix_ts = (
+            parse_utc(tick["vix_event_ts"])
+            if tick.get("vix_event_ts")
+            else (receipt_ts if vix_price is not None else None)
+        )
+        if vix_price is not None and vix_ts is not None:
+            vix_series.append((vix_ts, vix_price, source))
+
+        quotes: list[LegQuote] = []
+        latest_event_ts: dt.datetime | None = None
+        any_event_ts = False
+        for q in tick.get("quotes") or ():
+            q_event_ts = parse_utc(q["event_ts"]) if q.get("event_ts") else None
+            if q_event_ts is not None:
+                any_event_ts = True
+                if latest_event_ts is None or q_event_ts > latest_event_ts:
+                    latest_event_ts = q_event_ts
+            quotes.append(
+                LegQuote(
+                    symbol=str(q.get("symbol") or ""),
+                    strike=float(q["strike"]),
+                    option_type=_normalize_option_type(str(q["option_type"])),
+                    expiration=session_date,
+                    bid=_opt_float_nan(q.get("bid")),
+                    ask=_opt_float_nan(q.get("ask")),
+                    mark=_opt_float_nan(q.get("mark")),
+                    open_interest=int(q.get("open_interest") or 0),
+                    volume=int(q.get("volume") or 0),
+                    iv=float(q.get("iv") or 0.0),
+                    event_ts=q_event_ts,
+                    snapshot_ts=snapshot_ts,
+                    receipt_ts=receipt_ts,
+                    source=source,
+                    is_proxy=False,
+                )
+            )
+
+        snapshots.append(
+            ChainSnapshot(
+                session_key=session_key,
+                snapshot_ts=snapshot_ts,
+                receipt_ts=receipt_ts,
+                event_ts=latest_event_ts,
+                spot_price=spot_price,
+                vix_price=vix_price,
+                vix_ts=vix_ts,
+                quotes=tuple(quotes),
+                source=source,
+                timing_basis="explicit_receipt_ts",
+                has_gateway_ages=any_event_ts,
+                is_proxy=False,
+                proxy_notes=(),
+            )
+        )
+
+    snapshots.sort(key=lambda s: (s.receipt_ts, s.snapshot_ts))
+    spot_series.sort(key=lambda item: item[0])
+    vix_series.sort(key=lambda item: item[0])
+    if truncated_skipped:
+        coverage_notes.append(f"truncated_lines_skipped={truncated_skipped}")
+    if manifest.get("band_sides"):
+        coverage_notes.append(f"band_sides={manifest['band_sides']}")
+    if manifest.get("band_direction"):
+        coverage_notes.append(f"band_direction={manifest['band_direction']}")
+
+    return SimulationInput(
+        session_key=session_key,
+        profile=profile,
+        config=config,
+        daily_open=resolved_open,
+        prev_close_bars=resolved_prev_bars,
+        vix_prev_close=None,
+        official_close=resolved_close,
+        chain_snapshots=tuple(snapshots),
+        spot_series=tuple(spot_series),
+        vix_series=tuple(vix_series),
+        coverage_notes=tuple(coverage_notes),
+        optional_held_streams={},
+    )

@@ -786,6 +786,8 @@ class PositionService:
                 # after the exit decision has been acted on, and it never raises.
                 signal = self.state_machine.evaluate(pos_state)
                 current_profit_state = self.state_machine.state.name
+                trigger_quote_task: asyncio.Task[None] | None = None
+                monitoring_quotes_recorded = False
 
                 if signal and operator_exit:
                     if manual_exit_signal is None:
@@ -848,6 +850,22 @@ class PositionService:
                     self._background_tasks.add(pending_exit_task)
                     pending_exit_task.add_done_callback(self._background_tasks.discard)
 
+                    if self.monitoring_leg_queries is not None:
+                        trigger_quote_task = asyncio.create_task(
+                            self._record_monitoring_leg_quotes(
+                                trade=trade,
+                                candidate=candidate,
+                                expiration=expiration,
+                                quotes=quotes,
+                                ts=chain_fetched_at,
+                                pos_state=pos_state,
+                                spot_price=_chain_spot_price(chain_data),
+                            )
+                        )
+                        self._background_tasks.add(trigger_quote_task)
+                        trigger_quote_task.add_done_callback(self._background_tasks.discard)
+                        monitoring_quotes_recorded = True
+
                     try:
                         fill = await self.order_manager.execute_exit(
                             candidate,
@@ -862,6 +880,8 @@ class PositionService:
                         # same walk. A stall the broker check can miss between attempts is
                         # escalated here once.
                         await pending_exit_task
+                        if trigger_quote_task is not None:
+                            await trigger_quote_task
                         log.warning(
                             "exit_blocked_broker_state_unknown",
                             trade_id=trade.trade_id, error=str(unknown),
@@ -877,6 +897,8 @@ class PositionService:
                         continue
                     except OperatorExitTakeoverError as takeover:
                         await pending_exit_task
+                        if trigger_quote_task is not None:
+                            await trigger_quote_task
                         if exit_stall_alerted:
                             exit_stall_alerted = False
                             clear_readiness("exit_blocked")
@@ -901,12 +923,16 @@ class PositionService:
                         if is_market_open():
                             raise
                         await pending_exit_task
+                        if trigger_quote_task is not None:
+                            await trigger_quote_task
                         log.warning(
                             "exit_rejected_after_close_settling",
                             trade_id=trade.trade_id, status=terminal.status,
                         )
                         continue
                     await pending_exit_task
+                    if trigger_quote_task is not None:
+                        await trigger_quote_task
 
                     parity_ok, exit_mark_parity = await self._best_effort(
                         "exit_mark_parity_report",
@@ -1054,7 +1080,7 @@ class PositionService:
                         )
 
                 await self._record_held_quote_recovery(recovery_evidence)
-                if self.monitoring_leg_queries is not None:
+                if self.monitoring_leg_queries is not None and not monitoring_quotes_recorded:
                     await self._record_monitoring_leg_quotes(
                         trade=trade,
                         candidate=candidate,
@@ -1140,6 +1166,11 @@ class PositionService:
                 PartialFillError,
                 TerminalOrderError,
             ):
+                if trigger_quote_task is not None:
+                    try:
+                        await asyncio.wait_for(trigger_quote_task, timeout=3.0)
+                    except Exception:
+                        pass
                 set_readiness("broker_order_state_unsafe")
                 log.error("monitor_stopped_unknown_broker_state", trade_id=trade.trade_id)
                 raise

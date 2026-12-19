@@ -941,3 +941,52 @@ async def test_direct_provider_observations_are_empty() -> None:
     assert chain == {"symbol": "$SPX"}
     assert observed.source == "schwab_direct" and observed.contracts == {}
     assert observed.contracts_delivered is None and observed.omitted == ()
+
+
+@pytest.mark.asyncio
+async def test_direct_provider_extracts_quote_time_in_long_metadata() -> None:
+    expiration = dt.date(2026, 12, 18)
+    ts_early_ms = 1766070001500
+    ts_late_ms = 1766070002500
+    chain_payload = {
+        "symbol": "$SPX",
+        "callExpDateMap": {
+            f"{expiration}:0": {
+                "7300.0": [
+                    {"symbol": "C7300", "quoteTimeInLong": ts_early_ms},
+                    {"symbol": "C7300_BAD_ZERO", "quoteTimeInLong": 0},
+                    {"symbol": "C7300_BAD_BOOL", "quoteTimeInLong": True},
+                    {"symbol": "C7300_MISSING"},
+                ]
+            },
+            "2026-12-21:3": {
+                "7300.0": [{"symbol": "OTHER_EXP", "quoteTimeInLong": ts_late_ms + 5000}]
+            },
+        },
+        "putExpDateMap": {
+            f"{expiration}:0": {
+                "7200.0": [{"symbol": "P7200", "quoteTimeInLong": ts_late_ms}]
+            }
+        },
+    }
+    client = AsyncMock()
+    client.get_option_chain.return_value = chain_payload
+    provider = DirectSchwabMarketDataProvider(client)
+
+    plain = await provider.get_option_chain("$SPX", expiration)
+    chain, observed = await provider.get_option_chain_observed("$SPX", expiration)
+
+    assert chain == plain == chain_payload
+    assert observed.source == "schwab_direct"
+    assert observed.contracts_delivered == 5
+    assert observed.contracts_kept == 5
+    assert observed.omitted == ()
+    assert set(observed.contracts) == {"C7300", "P7200"}
+    assert observed.contracts["C7300"].event_timestamp == dt.datetime.fromtimestamp(
+        ts_early_ms / 1000.0, tz=dt.UTC
+    )
+    assert observed.contracts["P7200"].event_timestamp == dt.datetime.fromtimestamp(
+        ts_late_ms / 1000.0, tz=dt.UTC
+    )
+    assert observed.event_timestamp == observed.contracts["P7200"].event_timestamp
+    assert observed.age_seconds == observed.contracts["P7200"].age_seconds

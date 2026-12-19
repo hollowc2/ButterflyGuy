@@ -64,6 +64,14 @@ uv run python -m butterfly_guy.research fill-aware simulate \
   --date 2026-04-16 \
   --out /tmp/fill_aware_sim
 
+# Mode 2: Independent simulation on 5s unconditional spx_subminute_v1 archive
+uv run python -m butterfly_guy.research fill-aware simulate \
+  --subminute-dir data/spx-subminute \
+  --date 2026-12-21 \
+  --entry-policy mid_walk \
+  --fill-policy touch_only \
+  --out /tmp/fill_aware_sim_5s
+
 # Full 12-session pilot comparison (opt-in local audit directory)
 uv run python -m butterfly_guy.research fill-aware compare \
   --audit-root /mnt/Repos/Trading/Butterflyguy/reports/research/spx-live-replay-audit/20261218T0500Z \

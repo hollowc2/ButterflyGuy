@@ -845,9 +845,58 @@ class DirectSchwabMarketDataProvider:
     async def get_option_chain_observed(
         self, symbol: str, expiration: dt.date
     ) -> tuple[dict[str, Any], ChainObservation]:
-        """The direct client has no timing metadata."""
+        """Extract per-contract quote timestamps from Schwab's direct chain response."""
         chain = await self.get_option_chain(symbol, expiration)
-        return chain, ChainObservation(source=DIRECT_SOURCE)
+        received_at = dt.datetime.now(dt.timezone.utc)
+        exp_str = str(expiration)
+        contracts: dict[str, ContractTiming] = {}
+        delivered = 0
+        latest_event_ts: dt.datetime | None = None
+
+        for map_key in ("callExpDateMap", "putExpDateMap"):
+            exp_map = chain.get(map_key) or {}
+            for exp_key, strikes in exp_map.items():
+                if exp_key.split(":", 1)[0] != exp_str:
+                    continue
+                for options in (strikes or {}).values():
+                    for opt in options or ():
+                        delivered += 1
+                        sym = opt.get("symbol")
+                        qts = opt.get("quoteTimeInLong")
+                        if (
+                            isinstance(sym, str)
+                            and sym
+                            and isinstance(qts, (int, float))
+                            and not isinstance(qts, bool)
+                            and math.isfinite(qts)
+                            and qts > 0
+                        ):
+                            ts_s = qts / 1000.0
+                            event_ts = dt.datetime.fromtimestamp(ts_s, tz=dt.timezone.utc)
+                            age_s = round(received_at.timestamp() - ts_s, 3)
+                            contracts[sym] = ContractTiming(
+                                event_timestamp=event_ts,
+                                age_seconds=age_s,
+                            )
+                            if latest_event_ts is None or event_ts > latest_event_ts:
+                                latest_event_ts = event_ts
+
+        if delivered == 0:
+            return chain, ChainObservation(source=DIRECT_SOURCE)
+
+        chain_age_s = (
+            round(received_at.timestamp() - latest_event_ts.timestamp(), 3)
+            if latest_event_ts is not None
+            else None
+        )
+        return chain, ChainObservation(
+            source=DIRECT_SOURCE,
+            event_timestamp=latest_event_ts,
+            age_seconds=chain_age_s,
+            contracts=contracts,
+            contracts_delivered=delivered,
+            contracts_kept=delivered,
+        )
 
     async def get_intraday_bars(
         self, symbol: str = "$SPX", days_back: int = 1

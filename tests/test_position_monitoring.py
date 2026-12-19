@@ -13,6 +13,11 @@ from butterfly_guy.core.config import PositionDataSettings, ProfitManagementSett
 from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
 from butterfly_guy.data.providers import GatewayAuthoritativeMarketDataProvider
 from butterfly_guy.data.schemas import ButterflyCandidate, OptionQuote, TradeRecord
+from butterfly_guy.execution.order_manager import (
+    AmbiguousOrderError,
+    BrokerStateUnknownError,
+    OperatorExitTakeoverError,
+)
 from butterfly_guy.position.position_manager import PositionManager
 from butterfly_guy.services.position_service import PositionService
 
@@ -490,3 +495,103 @@ async def test_monitor_sleeps_the_configured_poll_interval(
         await service.monitor_loop(trade, _candidate())
 
     sleep.assert_awaited_once_with(expected)
+
+
+def _signal_monitor_service(execute_exit_effect: object) -> PositionService:
+    service = _service([_quotes()])
+    service.config.position_data = PositionDataSettings()
+    service.config.execution.paper_trading = True
+    service.config.execution.exit_pricing = "bid_ladder"
+    service.config.execution.live_test_date = None
+    service.state_machine.evaluate.side_effect = lambda _state: SimpleNamespace(
+        reason="drawdown_morning", urgency="HIGH"
+    )
+    service.monitoring_leg_queries = MagicMock(insert_quotes=AsyncMock())
+    service.order_manager.execute_exit.side_effect = execute_exit_effect
+    service._close_filled_trade = AsyncMock()
+    service._record_exit_metrics = AsyncMock()
+    service._start_post_exit_recording = MagicMock()
+    service._announce_operator_exit = AsyncMock(return_value=True)
+    return service
+
+
+@pytest.mark.asyncio
+async def test_trigger_poll_persisted_when_execute_exit_raises_ambiguous_error() -> None:
+    """Reproduces 2026-11-19: a fatal exit error must not drop the triggering quote poll."""
+    service = _signal_monitor_service(AmbiguousOrderError("halt"))
+    service.market_data.get_option_chain.side_effect = [{"underlyingPrice": 756.0}]
+    trade = TradeRecord(trade_id=100000, trade_date=EXPIRATION, entry_price=0.50)
+
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=True
+    ), patch(
+        "butterfly_guy.services.position_service.session_date", return_value=EXPIRATION
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration",
+        return_value=EXPIRATION,
+    ), patch(
+        "butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()
+    ), pytest.raises(AmbiguousOrderError):
+        await service.monitor_loop(trade, _candidate())
+
+    assert service.monitoring_leg_queries.insert_quotes.await_count == 1
+    kwargs = service.monitoring_leg_queries.insert_quotes.await_args.kwargs
+    assert kwargs["trade_id"] == 100000
+    assert kwargs["fly_mark"] == pytest.approx(0.40)
+    assert kwargs["peak_value"] == pytest.approx(0.50)
+    assert [q["strike"] for q in kwargs["quotes"]] == [746.0, 751.0, 756.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [BrokerStateUnknownError("timeout"), OperatorExitTakeoverError("manual order")],
+)
+async def test_trigger_poll_persisted_on_continuable_exit_exceptions(error: Exception) -> None:
+    service = _signal_monitor_service(error)
+    service.market_data.get_option_chain.side_effect = (
+        {"underlyingPrice": 756.0},
+        asyncio.CancelledError,
+    )
+    trade = TradeRecord(trade_id=100001, trade_date=EXPIRATION, entry_price=0.50)
+
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=True
+    ), patch(
+        "butterfly_guy.services.position_service.session_date", return_value=EXPIRATION
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration",
+        return_value=EXPIRATION,
+    ), patch(
+        "butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()
+    ), pytest.raises(asyncio.CancelledError):
+        await service.monitor_loop(trade, _candidate())
+
+    assert service.monitoring_leg_queries.insert_quotes.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_trigger_poll_persisted_exactly_once_on_filled_exit() -> None:
+    fill = {
+        "fill_price": 0.35,
+        "fill_time": dt.datetime(2026, 9, 10, 15, 0, tzinfo=dt.timezone.utc),
+        "order_id": "SIM-1",
+    }
+    service = _signal_monitor_service([fill])
+    service.market_data.get_option_chain.side_effect = [{"underlyingPrice": 756.0}]
+    trade = TradeRecord(trade_id=100002, trade_date=EXPIRATION, entry_price=0.50)
+
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=True
+    ), patch(
+        "butterfly_guy.services.position_service.session_date", return_value=EXPIRATION
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration",
+        return_value=EXPIRATION,
+    ), patch(
+        "butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()
+    ):
+        await service.monitor_loop(trade, _candidate())
+
+    assert service.monitoring_leg_queries.insert_quotes.await_count == 1
+    service._close_filled_trade.assert_awaited_once()

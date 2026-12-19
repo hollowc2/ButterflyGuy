@@ -1,0 +1,40 @@
+# Isolated 5-second unconditional SPX 0-DTE quote recorder sidecar (Option B).
+#
+# Runs in its own compose project with ZERO TimescaleDB dependency, ZERO token mount,
+# and read-only access to paper's 1-minute chain journal for symbol discovery.
+# Does not touch infra/docker-compose.yml, butterfly_spx_app, or butterfly_spx_live_app.
+name: butterfly-spx-recorder
+
+networks:
+  monitoring_net:
+    external: true
+
+services:
+  spx_subminute_recorder:
+    image: "${SPX_RECORDER_IMAGE:?set reviewed immutable image}"
+    pull_policy: never
+    container_name: butterfly_spx_subminute_recorder
+    restart: unless-stopped
+    command: ["python", "-m", "butterfly_guy.scripts.run_spx_subminute_recorder"]
+    volumes:
+      - ../data/chains:/app/data/chains:ro
+      - ../data/spx-subminute:/app/data/spx-subminute
+    environment:
+      SPX_RECORDER_TRANSPORT: gateway
+      SPX_RECORDER_OUT_DIR: /app/data/spx-subminute
+      SPX_RECORDER_CHAIN_CACHE_DIR: /app/data/chains
+      SPX_RECORDER_SIDES: "${SPX_RECORDER_SIDES:-gap}"
+      SPX_RECORDER_INTERVAL_SECONDS: "${SPX_RECORDER_INTERVAL_SECONDS:-5.0}"
+      SPX_RECORDER_DEGRADED_INTERVAL_SECONDS: "${SPX_RECORDER_DEGRADED_INTERVAL_SECONDS:-15.0}"
+      SPX_RECORDER_ALIGN_OFFSET_SECONDS: "${SPX_RECORDER_ALIGN_OFFSET_SECONDS:-2.0}"
+      SCHWAB_GATEWAY_URL: "${SCHWAB_GATEWAY_URL:-http://schwab-gateway:8011}"
+      SCHWAB_RECORDER_GATEWAY_API_KEY: "${SCHWAB_RECORDER_GATEWAY_API_KEY:-${SCHWAB_GATEWAY_API_KEY:?set SCHWAB_RECORDER_GATEWAY_API_KEY or SCHWAB_GATEWAY_API_KEY in infra/.env}}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - monitoring_net

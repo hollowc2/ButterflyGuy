@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import asyncpg
 
+from butterfly_guy.backtest.chain_cache import save_entry_chain_snapshot
 from butterfly_guy.backtest.data_loader import MinuteBar
 from butterfly_guy.core.config import AppConfig
 from butterfly_guy.core.entry_pricing import (
@@ -257,6 +258,52 @@ class TradeService:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _schedule_entry_chain_capture(
+        self,
+        *,
+        date: dt.date,
+        chain_fetched_at: dt.datetime,
+        spot_fetched_at: dt.datetime,
+        spot: float,
+        vix: float | None,
+        vix_timestamp: dt.datetime | None,
+        direction: str,
+        step: int,
+        entry_pricing: str,
+        chain_data: dict[str, Any],
+        underlying: str,
+    ) -> asyncio.Task[None] | None:
+        if not self.config.execution.record_live_execution:
+            return None
+
+        async def _write() -> None:
+            try:
+                await asyncio.to_thread(
+                    save_entry_chain_snapshot,
+                    date,
+                    chain_fetched_at=chain_fetched_at,
+                    spot_fetched_at=spot_fetched_at,
+                    spot=spot,
+                    vix=vix,
+                    vix_timestamp=vix_timestamp,
+                    direction=direction,
+                    step=step,
+                    entry_pricing=entry_pricing,
+                    chain_data=chain_data,
+                    underlying=underlying,
+                )
+            except Exception as e:
+                log.warning("entry_chain_capture_failed", step=step, error=str(e))
+
+        task = asyncio.create_task(_write(), name=f"entry_chain_capture_{date}_{step}")
+        tasks = getattr(self, "_post_entry_tasks", None)
+        if tasks is None:
+            tasks = set()
+            self._post_entry_tasks = tasks
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return task
 
     def _schedule_post_entry_reporting(
         self,
@@ -667,6 +714,20 @@ class TradeService:
             except Exception as e:
                 log.error("chain_fetch_failed", step=step, error=str(e))
                 break
+
+            self._schedule_entry_chain_capture(
+                date=expiration,
+                chain_fetched_at=chain_fetched_at,
+                spot_fetched_at=spot_fetched_at,
+                spot=spot_price,
+                vix=vix_price,
+                vix_timestamp=vix_ts,
+                direction=direction,
+                step=step,
+                entry_pricing=entry_rule,
+                chain_data=chain_data,
+                underlying=underlying,
+            )
 
             quotes = self._live_selectable_quotes(
                 self._parse_chain_to_quotes(chain_data, expiration)

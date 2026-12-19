@@ -63,6 +63,34 @@ def chain_journal_path(
     return chain_cache_path(date, cache_dir, underlying).with_suffix(".jsonl")
 
 
+def entry_chain_journal_path(
+    date: dt.date,
+    cache_dir: Path = CHAIN_CACHE_DIR,
+    underlying: str | None = None,
+) -> Path:
+    """Path for opt-in raw live entry-attempt chain snapshots.
+
+    Stored under an ``entry/`` subdirectory so ``load_chain_day`` never mixes
+    entry attempts with 1-minute collector snapshots while ``compress_chains``
+    still discovers and compresses finished files after 7 days.
+    """
+    if underlying:
+        return cache_dir / underlying.upper() / "entry" / f"{date.isoformat()}.jsonl"
+    return cache_dir / "entry" / f"{date.isoformat()}.jsonl"
+
+
+def _append_jsonl_line(path: Path, line: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as f:
+        # If a previous append was cut off, start on a fresh line so only the
+        # damaged snapshot is lost.
+        if f.tell() > 0:
+            f.seek(-1, 2)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write(line.encode("utf-8") + b"\n")
+
+
 def save_snapshot(
     date: dt.date,
     snapshot_time: dt.datetime,
@@ -80,7 +108,6 @@ def save_snapshot(
     if underlying is None and rows:
         underlying = rows[0].get("underlying")
     path = chain_journal_path(date, cache_dir, underlying)
-    path.parent.mkdir(parents=True, exist_ok=True)
 
     quotes = [
         {
@@ -99,14 +126,71 @@ def save_snapshot(
         for r in rows
     ]
     line = json.dumps({"ts": snapshot_time.isoformat(), "spot": spot, "quotes": quotes})
-    with path.open("a+b") as f:
-        # If a previous append was cut off, start on a fresh line so only the
-        # damaged snapshot is lost.
-        if f.tell() > 0:
-            f.seek(-1, 2)
-            if f.read(1) != b"\n":
-                f.write(b"\n")
-        f.write(line.encode("utf-8") + b"\n")
+    _append_jsonl_line(path, line)
+
+
+def save_entry_chain_snapshot(
+    date: dt.date,
+    *,
+    chain_fetched_at: dt.datetime,
+    spot_fetched_at: dt.datetime,
+    spot: float,
+    vix: float | None,
+    vix_timestamp: dt.datetime | None,
+    direction: str,
+    step: int,
+    entry_pricing: str,
+    chain_data: dict,
+    underlying: str,
+    cache_dir: Path = CHAIN_CACHE_DIR,
+) -> Path:
+    """Append one raw live entry-attempt chain snapshot to the entry JSONL journal."""
+    exp_str = str(date)
+    quotes: list[dict] = []
+    for option_type, map_key in (("CALL", "callExpDateMap"), ("PUT", "putExpDateMap")):
+        exp_map = chain_data.get(map_key) or {}
+        for exp_key, strikes in exp_map.items():
+            if exp_key.split(":", 1)[0] != exp_str:
+                continue
+            for strike_str, options in (strikes or {}).items():
+                for opt in options or ():
+                    quotes.append(
+                        {
+                            "strike": float(strike_str),
+                            "type": option_type,
+                            "symbol": opt.get("symbol") or "",
+                            "bid": opt.get("bid"),
+                            "ask": opt.get("ask"),
+                            "mark": opt.get("mark"),
+                            "last": opt.get("last"),
+                            "bid_size": opt.get("bidSize"),
+                            "ask_size": opt.get("askSize"),
+                            "volume": opt.get("totalVolume"),
+                            "open_interest": opt.get("openInterest"),
+                            "iv": opt.get("volatility"),
+                            "delta": opt.get("delta"),
+                            "gamma": opt.get("gamma"),
+                            "quote_time_ms": opt.get("quoteTimeInLong"),
+                            "settlement_type": opt.get("settlementType"),
+                        }
+                    )
+
+    payload = {
+        "ts": chain_fetched_at.isoformat(),
+        "spot_ts": spot_fetched_at.isoformat(),
+        "spot": spot,
+        "vix": vix,
+        "vix_ts": vix_timestamp.isoformat() if vix_timestamp is not None else None,
+        "direction": direction,
+        "step": step,
+        "entry_pricing": entry_pricing,
+        "expiration": exp_str,
+        "underlying": underlying,
+        "quotes": quotes,
+    }
+    path = entry_chain_journal_path(date, cache_dir, underlying)
+    _append_jsonl_line(path, json.dumps(payload))
+    return path
 
 
 def _existing_files(path: Path) -> list[Path]:

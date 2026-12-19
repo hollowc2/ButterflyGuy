@@ -179,3 +179,41 @@ async def test_aligned_pass_fetches_the_chain_first_and_records_the_tick() -> No
     assert meta["scheduled_at"] == tick
     assert meta["chain_fetch_completed_at"] <= meta["spot_fetch_started_at"]
     assert meta["snapshot_time"] == STAMP
+
+
+@pytest.mark.asyncio
+async def test_timed_snapshot_with_direct_provider_populates_quote_timestamps() -> None:
+    from butterfly_guy.data.providers import DirectSchwabMarketDataProvider
+
+    qts_ms = int(EVENT.timestamp() * 1000)
+    direct_chain = {
+        "callExpDateMap": {
+            f"{EXPIRATION}:0": {
+                "6000": [{**_option("C6000"), "quoteTimeInLong": qts_ms}],
+            }
+        },
+        "putExpDateMap": {
+            f"{EXPIRATION}:0": {
+                "6000": [{**_option("P6000"), "quoteTimeInLong": qts_ms - 1000}],
+            }
+        },
+    }
+    client = AsyncMock()
+    client.get_spot_price.side_effect = lambda sym: 18.5 if sym == "$VIX" else 6010.0
+    client.get_option_chain.return_value = direct_chain
+    provider = DirectSchwabMarketDataProvider(client)
+    collector, chain_q, _ = _collector(provider)
+
+    assert await collector.collect_snapshot() == 2
+
+    rows = chain_q.bulk_insert_snapshot.await_args.args[0]
+    by_symbol = {r["symbol"]: r for r in rows}
+    assert by_symbol["C6000"]["quote_event_ts"] == EVENT
+    assert by_symbol["P6000"]["quote_event_ts"] == EVENT - dt.timedelta(seconds=1)
+    assert by_symbol["C6000"]["quote_age_s"] is not None
+    meta = chain_q.insert_snapshot_meta.await_args.args[0]
+    assert meta["chain_source"] == "schwab_direct"
+    assert meta["chain_event_ts"] == EVENT
+    assert meta["chain_age_s"] is not None
+    assert meta["contracts_delivered"] == 2
+    assert meta["contracts_stored"] == 2

@@ -977,3 +977,71 @@ async def test_mid_walk_entry_stops_when_the_locked_fly_loses_a_leg():
     assert om.execute_single_attempt.await_count == 1
     assert any(c.args[0] == "entry_walk_fly_unpriceable"
                for c in decisions.log_event.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_entry_chain_capture_runs_when_record_live_execution_enabled():
+    # Fly 7260/7300/7340: mark 3.65, ask 3.90; live_test_max_debit=3.50 triggers debit cap.
+    locked = _fly(7300, 40, WALK_QUOTES)
+    test_day = dt.date(2026, 12, 7)
+    service, om, decisions, results = _walk_service([WALK_QUOTES], [locked], timeout=60)
+    service.config.execution.paper_trading = False
+    service.config.execution.entry_pricing = "ask"
+    service.config.execution.live_test_date = test_day
+    service.config.execution.live_test_max_debit = 3.5
+    service.config.execution.record_live_execution = True
+    service.schwab.get_option_chain.return_value = {"sentinel": "raw_chain"}
+    service.schwab.get_account_balances = AsyncMock(return_value={"buying_power": 20000.0})
+    service.decision_queries.entry_walk_admitted = AsyncMock(return_value=False)
+    service._live_chain_snapshot_fresh = AsyncMock(return_value=True)
+
+    with patch("butterfly_guy.services.trade_service.session_date", return_value=test_day), \
+         patch("butterfly_guy.services.trade_service.get_0dte_expiration", return_value=test_day), \
+         patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
+         patch("butterfly_guy.services.trade_service.select_entry_candidate",
+               side_effect=results), \
+         patch("butterfly_guy.services.trade_service.save_entry_chain_snapshot") as capture:
+        assert await service.attempt_entry() is None
+        await service.wait_for_background_tasks()
+
+    capture.assert_called_once()
+    kwargs = capture.call_args.kwargs
+    assert kwargs["chain_data"] == {"sentinel": "raw_chain"}
+    assert kwargs["step"] == 0
+    assert kwargs["entry_pricing"] == "ask"
+    assert kwargs["spot"] == 7373.0
+    om.execute_single_attempt.assert_not_awaited()
+    assert any(c.args[0] == "entry_blocked_live_debit_cap"
+               for c in decisions.log_event.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_entry_chain_capture_skipped_when_disabled_and_swallows_oserror():
+    locked = _fly(7300, 40, WALK_QUOTES)
+    service, _, _, results = _walk_service([WALK_QUOTES] * 4, [locked] * 4, timeout=15)
+    service.config.execution.record_live_execution = False
+
+    with patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
+         patch("butterfly_guy.services.trade_service.select_entry_candidate",
+               side_effect=results), \
+         patch("butterfly_guy.services.trade_service.save_entry_chain_snapshot") as capture:
+        await service.attempt_entry()
+        await service.wait_for_background_tasks()
+
+    capture.assert_not_called()
+
+    service2, om2, _, results2 = _walk_service([WALK_QUOTES] * 4, [locked] * 4, timeout=15)
+    service2.config.execution.record_live_execution = True
+
+    with patch("butterfly_guy.services.trade_service.time_in_window", return_value=True), \
+         patch("butterfly_guy.services.trade_service.select_entry_candidate",
+               side_effect=results2), \
+         patch(
+             "butterfly_guy.services.trade_service.save_entry_chain_snapshot",
+             side_effect=OSError("disk full"),
+         ) as failing_capture:
+        await service2.attempt_entry()
+        await service2.wait_for_background_tasks()
+
+    assert failing_capture.call_count >= 1
+    assert om2.execute_single_attempt.await_count >= 1

@@ -199,6 +199,7 @@ def _cmd_simulate_impl(args: argparse.Namespace) -> int:
         load_pilot_audit_bundle,
         load_research_dataset_session,
         load_standalone_session_json,
+        load_subminute_session,
     )
 
     config = load_config(Path(args.config))
@@ -216,6 +217,12 @@ def _cmd_simulate_impl(args: argparse.Namespace) -> int:
 
     if args.session_json:
         sim_input = load_standalone_session_json(Path(args.session_json), config)
+    elif args.subminute_dir:
+        sub_path = Path(args.subminute_dir)
+        sub_date = dt.date.fromisoformat(args.date) if args.date else None
+        if sub_path.is_dir() and sub_date is None:
+            raise SystemExit("--date YYYY-MM-DD is required with --subminute-dir directory")
+        sim_input = load_subminute_session(sub_path, sub_date, config)
     elif args.dataset_dir:
         if not args.date:
             raise SystemExit("--date YYYY-MM-DD is required with --dataset-dir")
@@ -232,7 +239,9 @@ def _cmd_simulate_impl(args: argparse.Namespace) -> int:
             raise SystemExit(f"session {args.date} not found in audit bundle")
         sim_input = bundle["simulation_inputs"][args.date]
     else:
-        raise SystemExit("provide one of --session-json, --dataset-dir, or --audit-root")
+        raise SystemExit(
+            "provide one of --session-json, --subminute-dir, --dataset-dir, or --audit-root"
+        )
 
     res = run_independent_simulation(sim_input, config, scenario)
     out_path = _write_single_result(
@@ -343,6 +352,11 @@ def _attach_subcommands(sub: argparse._SubParsersAction) -> None:
     sim = sub.add_parser("simulate", help="Mode 2: independent causal simulation")
     _add_shared_scenario_args(sim)
     sim.add_argument("--session-json", default=None)
+    sim.add_argument(
+        "--subminute-dir",
+        default=None,
+        help="spx_subminute_v1 directory (with --date) or .jsonl[.zst] file",
+    )
     sim.add_argument("--dataset-dir", default=None)
     sim.add_argument("--audit-root", default=None)
     sim.add_argument("--date", default=None, help="YYYY-MM-DD")
