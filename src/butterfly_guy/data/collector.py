@@ -38,6 +38,7 @@ UNOBSERVED_SOURCE = "unobserved"  # a provider without timing metadata (shadow r
 
 TICK = dt.timedelta(minutes=1)
 MISSED_TICK_ALERT = 3  # consecutive skipped grid ticks before alerting
+_VOL_INDEX_SYMBOLS: dict[str, str] = {"SPX": "$VIX", "NDX": "$VXN"}
 
 
 def _wall_clock() -> dt.datetime:
@@ -125,7 +126,7 @@ class OptionChainCollector:
         return rows
 
     async def collect_daily_bars(self) -> None:
-        """Fetch and store daily OHLCV bars for SPX and VIX.
+        """Fetch and store daily OHLCV bars for the underlying and its vol index.
 
         Runs once per Eastern session date. Today's in-progress candle is never
         stored, and a failed symbol leaves the refresh pending so the next
@@ -141,8 +142,9 @@ class OptionChainCollector:
         spot_symbol = SCHWAB_SPOT_SYMBOLS.get(underlying, f"${underlying}")
 
         symbols_to_fetch = [(spot_symbol, underlying)]
-        if underlying == "SPX":
-            symbols_to_fetch.append(("$VIX", "$VIX"))
+        vol_symbol = _VOL_INDEX_SYMBOLS.get(underlying)
+        if vol_symbol is not None:
+            symbols_to_fetch.append((vol_symbol, vol_symbol))
 
         all_succeeded = True
         for symbol, label in symbols_to_fetch:
@@ -204,14 +206,15 @@ class OptionChainCollector:
             spot_price = await self.schwab.get_spot_price(spot_symbol)
             await self.spot_queries.insert(underlying, spot_price, snapshot_time)
 
-            # Get VIX spot price (only for SPX to prevent duplicate requests/writes)
-            if underlying == "SPX":
+            # Get volatility index spot price (one owner per index to avoid duplicate writes)
+            vol_symbol = _VOL_INDEX_SYMBOLS.get(underlying)
+            if vol_symbol is not None:
                 try:
-                    vix_price = await self.schwab.get_spot_price("$VIX")
-                    await self.spot_queries.insert("$VIX", vix_price, snapshot_time)
-                    log.info("vix_snapshot_collected", vix=vix_price)
+                    vol_price = await self.schwab.get_spot_price(vol_symbol)
+                    await self.spot_queries.insert(vol_symbol, vol_price, snapshot_time)
+                    log.info("vix_snapshot_collected", symbol=vol_symbol, vix=vol_price)
                 except Exception as e:
-                    log.warning("vix_fetch_failed", error=str(e))
+                    log.warning("vix_fetch_failed", symbol=vol_symbol, error=str(e))
 
             # Get chain
             chain_data = await self.schwab.get_option_chain(chain_symbol, expiration)
@@ -290,17 +293,18 @@ class OptionChainCollector:
                                            event_ts=spot.event_timestamp,
                                            age_s=spot.age_seconds)
 
-            if underlying == "SPX":
+            vol_symbol = _VOL_INDEX_SYMBOLS.get(underlying)
+            if vol_symbol is not None:
                 try:
-                    vix, started, done = await self._spot("$VIX")
+                    vix, started, done = await self._spot(vol_symbol)
                     meta.update(vix_fetch_started_at=started, vix_fetch_completed_at=done,
                                 vix_event_ts=vix.event_timestamp, vix_age_s=vix.age_seconds)
-                    await self.spot_queries.insert("$VIX", vix.price, snapshot_time,
+                    await self.spot_queries.insert(vol_symbol, vix.price, snapshot_time,
                                                    event_ts=vix.event_timestamp,
                                                    age_s=vix.age_seconds)
-                    log.info("vix_snapshot_collected", vix=vix.price)
+                    log.info("vix_snapshot_collected", symbol=vol_symbol, vix=vix.price)
                 except Exception as e:
-                    log.warning("vix_fetch_failed", error=str(e))
+                    log.warning("vix_fetch_failed", symbol=vol_symbol, error=str(e))
 
             if not chain_first:
                 chain_data, chain = await fetch_chain()

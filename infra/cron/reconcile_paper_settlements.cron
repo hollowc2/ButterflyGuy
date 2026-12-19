@@ -1,0 +1,8 @@
+# Reconcile provisional paper cash settlements to official daily_bars closes — 15:00 UTC weekdays
+# (10:00 AM EST / 11:00 AM EDT, after daily_bars refreshes at the 09:30 ET open).
+# Idempotent: once a trade is updated to official_daily_close, re-runs are a no-op.
+# Vixie cron ignores CRON_TZ in user crontabs; use UTC slot.
+# Install:
+#   crontab -l 2>/dev/null | grep -v reconcile_paper_settlements | cat - infra/cron/reconcile_paper_settlements.cron | crontab -
+# cron_guard posts a Discord alert (DISCORD_WEBHOOK_URL) if the job exits non-zero.
+0 15 * * 1-5 cd /opt/butterflyguy && /opt/butterflyguy/.venv/bin/python tools/cron_guard.py --job reconcile_paper_settlements -- /opt/butterflyguy/.venv/bin/python -m butterfly_guy.scripts.reconcile_paper_settlements --apply >> /opt/butterflyguy/reconcile_paper_settlements.log 2>&1

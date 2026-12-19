@@ -79,3 +79,25 @@ async def test_daily_bars_use_eastern_session_date_not_host_date():
         await collector.collect_daily_bars()
 
     assert collector._daily_bars_date == SESSION
+
+
+async def test_daily_bars_fetch_vxn_for_ndx_and_skip_vol_for_xsp():
+    ndx_collector, ndx_schwab, ndx_db = _collector(underlying="NDX")
+    bar = [_daily_candle(dt.date(2026, 9, 23), 25.0)]
+    ndx_schwab.get_daily_bars.return_value = bar
+
+    with patch("butterfly_guy.data.collector.session_date", return_value=SESSION):
+        await ndx_collector.collect_daily_bars()
+
+    assert [c.args[0] for c in ndx_schwab.get_daily_bars.await_args_list] == ["$NDX", "$VXN"]
+    stored_labels = [c.args[0][0]["underlying"] for c in ndx_db.bulk_upsert.await_args_list]
+    assert stored_labels == ["NDX", "$VXN"]
+
+    xsp_collector, xsp_schwab, xsp_db = _collector(underlying="XSP")
+    xsp_schwab.get_daily_bars.return_value = bar
+
+    with patch("butterfly_guy.data.collector.session_date", return_value=SESSION):
+        await xsp_collector.collect_daily_bars()
+
+    assert [c.args[0] for c in xsp_schwab.get_daily_bars.await_args_list] == ["$XSP"]
+    assert [c.args[0][0]["underlying"] for c in xsp_db.bulk_upsert.await_args_list] == ["XSP"]
