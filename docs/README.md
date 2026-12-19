@@ -9,6 +9,10 @@ authority for active strategy parameters and runtime behavior.
 - [`../AGENTS.md`](../AGENTS.md): safety boundaries and repository workflow.
 - [`../README.md`](../README.md): project overview, setup, and primary commands.
 - [`live-runbook.md`](live-runbook.md): startup, supervision, recovery, and rollback.
+- [`runtime-reference.md`](runtime-reference.md): configuration, order pricing, account
+  alerts, cron jobs, live pilot, and Schwab gateway notes.
+- [`backtesting-reference.md`](backtesting-reference.md): backtest, research-core, and
+  report commands.
 - [`architecture/target-trading-platform.md`](architecture/target-trading-platform.md):
   target system boundaries.
 - [`architecture/schwab-gateway-current-status.md`](architecture/schwab-gateway-current-status.md):
