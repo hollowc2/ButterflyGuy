@@ -150,7 +150,8 @@ def test_xsp_candidate_protects_october_8_giveback_after_confirmation():
     config = load_config(config_path="configs/research/config_xsp_protection.yaml")
     baseline_machine = ProfitStateMachine(baseline.profit_management)
     candidate_machine = ProfitStateMachine(config.profit_management)
-    pos = make_pos(entry=0.37, current=0.58, peak=1.74, drawdown=1 - 0.58 / 1.74,
+    pos = make_pos(entry=0.37, current=0.58, peak=1.74, pnl=0.58 - 0.37,
+                   drawdown=1 - 0.58 / 1.74,
                    regime="afternoon", position_age_minutes=270, spread_bid=0.54,
                    spread_ask=0.62, bid_to_mark_ratio=0.54 / 0.58,
                    max_leg_spread_to_mark_ratio=1.0, max_leg_spread_abs=0.02)

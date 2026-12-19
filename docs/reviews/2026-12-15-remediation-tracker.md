@@ -21,17 +21,17 @@ an input, not an authority.
 | 05 | High | High | Confirmed | 2 | **Fixed locally in 2B** |
 | 06 | High | High | Confirmed | 2 | **Fixed locally in 2A** |
 | 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1F | **Fixed in 1E, verified against PostgreSQL in 1F**. |
-| 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Deferred to owner** |
+| 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Implemented locally (opt-in until `/opt/butterflyguy/live-approved-account.sha256` is provisioned on Helios)** |
 | 09 | High | Medium | Confirmed mechanism, magnitude unmeasured | 3 | Open |
 | 10 | High | Medium | Partially confirmed | 2 | Open |
 | 11 | Medium-high | Medium-high | Confirmed | 2 | Open |
 | 12 | Medium-high | Medium | Confirmed (paper only) | 3 | Open |
-| 13 | Medium-high | Medium | Confirmed. Requires owner decision on the canonical rule | 3 | Open |
-| 14 | Medium | Medium | Confirmed | 5 | Open |
+| 13 | Medium-high | Medium | Confirmed. Requires owner decision on the canonical rule | 3 | **Fixed locally (strict `mark > entry`)** |
+| 14 | Medium | Medium | Confirmed | 5 | **Fixed locally (net cash on confirmed fees)** |
 | 15 | Medium | Medium | Confirmed | 1 | **Fixed** |
 | 16 | Medium | Medium | Confirmed (mitigation overstated) | 1 | **Fixed** |
 | 17 | Medium | Low | Confirmed (assessment, no defect) | 6 | Open |
-| A1–A8 | — | Low–Medium | See §Additional findings | 6 | Open |
+| A1–A8 | — | Low–Medium | See §Additional findings | 6 | Open (**A5 fixed locally**) |
 
 ---
 
@@ -239,7 +239,21 @@ an input, not an authority.
   - `activate.sh` requires the three to match.
 
   No account identifier would be logged.
-- **Status:** Deferred to owner; no code change.
+- **Status:** Implemented locally on `feat/spx-subminute-recorder` (opt-in until provisioned on Helios).
+  - Added `src/butterfly_guy/core/account_guard.py` (`<salt_hex>:<sha256_hex>`, constant-time
+    `hmac.compare_digest`, fails closed without logging raw account numbers) and
+    `tools/generate_approved_account_digest.py`.
+  - `SchwabClientWrapper` retains the broker-resolved `accountNumber` privately and enforces
+    `verify_approved_account_file` / `verify_approved_account_digest` on both startup and token reload.
+  - `run_live.py` fails closed when `LIVE_APPROVED_ACCOUNT_DIGEST_PATH` is set on live sessions and logs
+    `approved_account_verified` with the salted digest only.
+  - `tools/deploy_broker_flat_check.py` supports `--approved-account-digest` / `--approved-account-file`.
+  - `infra/docker-compose.spx-live-approved-account.yml`, `deploy/spx-live/common.sh`, and
+    `deploy/spx-live/activate.sh` require host digest file == `broker_flat` digest == live container
+    resolved digest whenever `/opt/butterflyguy/live-approved-account.sha256` exists (or when
+    `REQUIRE_APPROVED_ACCOUNT=1`).
+  - Remaining Helios operator step: generate the root-owned `/opt/butterflyguy/live-approved-account.sha256`
+    outside `.env` when ready to activate.
 
 ### 15. Entry advisory locks are not released on every exceptional path
 
@@ -400,6 +414,12 @@ an input, not an authority.
   - The restart code's own comment says it should restore "ever at or above entry".
   - The simulator requires `peak > entry`.
 - **Decision needed:** whether breakeven arms. That choice changes research parity either way.
+- **Status:** Fixed locally on `feat/spx-subminute-recorder`. Owner selected strict `mark > entry`:
+  - `src/butterfly_guy/position/state_machine.py` keeps `pnl_ratio <= 0` in `ProfitState.LOSS` so
+    `_ever_in_profit` arms strictly above entry.
+  - `src/butterfly_guy/services/position_service.py` restart recovery uses `recovered_peak > trade.entry_price`.
+  - `src/butterfly_guy/research/fill_aware/position.py::_PolicyProfitStateMachine` preserves
+    pre-Finding-13 `live_ge_breakeven` semantics for historical replay ablations alongside `strict_gt_entry`.
 
 ### 04. Historical execution models diverge from current trading (Phase 5)
 
@@ -416,6 +436,15 @@ an input, not an authority.
   `get_weekly_pnl` sums `pnl`, and fee reconciliation writes metadata only. The live max debit
   (4.00, one lot) is bounded separately. NDX paper is not.
 - **Decision needed:** the owner decides which measure the limits use. No limit values change.
+- **Status:** Fixed locally on `feat/spx-subminute-recorder`. Reconciles risk state and P&L queries to
+  confirmed net cash without changing limit thresholds or rewriting `butterfly_trades.pnl`:
+  - `RiskQueries.get_weekly_pnl` and `RiskQueries.get_recent_closed_pnls` use confirmed, non-stale
+    `broker_cash_pnl->>'net_pnl_usd'` for live intraday rows, falling back to `pnl * 100 * quantity`.
+  - `ExitNotifications._reconcile_fees` atomically deducts `actual_fees_usd` from
+    `daily_risk_state.realized_pnl` once via `risk_fees_reconciled` and updates `halted`/`max_loss_hit`
+    when `max_daily_loss` is breached.
+  - `run_live._startup_realized_pnl` uses confirmed, non-stale `trade_accounting(t)["net_pnl_usd"]`
+    so restarts never revert `daily_risk_state.realized_pnl` back to gross.
 
 ### 17. Accumulated complexity (Phase 6)
 
@@ -431,7 +460,7 @@ an input, not an authority.
 | A2 | NDX can use stale VIX | VIX freshness is checked only under `vix_width_buckets`. NDX uses `strike_selection_method: VIX` with no buckets | Confirmed (paper only) |
 | A3 | Cross-width ranking uses default settings | `width_selection.py` builds `ButterflySelector(None)` unless `prefer_rr_at_or_above_target` | Confirmed mechanism; no current impact (no config overrides `rr_*`) |
 | A4 | XSP floor-wing exception applies to any leg | `position_quote_recovery.py` | Confirmed; `recover_held_quotes` defaults to False and is not set in configs |
-| A5 | Exit fill evidence overwrites entry evidence | Both write top-level `broker_fill_evidence`; `close_trade` merges `metadata ‖ $7` | Confirmed; evidence loss, no trading impact |
+| A5 | Exit fill evidence overwrites entry evidence | Both write top-level `broker_fill_evidence`; `close_trade` merges `metadata ‖ $7` | **Fixed locally**: `trade_service.py` writes `entry_broker_fill_evidence` and `position_service.py` writes `exit_broker_fill_evidence` alongside `broker_fill_evidence` |
 | A6 | Multi-row recovery adopts the first row | `run_live.py` `open_rows[0]` | Confirmed; reconcile refuses most multi-row states first |
 | A7 | Simulator exit floor 0.05 | `simulation_engine.py` `max(0.05, …)` | Confirmed |
 | A8 | Mixed mark conventions | not traced in full | Partially confirmed |

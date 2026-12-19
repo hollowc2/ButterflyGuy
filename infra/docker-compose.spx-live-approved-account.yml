@@ -1,0 +1,9 @@
+# Optional overlay mounting the independent root-owned approved-account digest file
+# into butterfly_spx_live_app (Review 2026-12-15 Finding 08).
+# Added by deploy/spx-live/common.sh whenever APPROVED_ACCOUNT_FILE exists on the host.
+services:
+  app_spx_live:
+    volumes:
+      - "${APPROVED_ACCOUNT_FILE:?set host approved account digest file}:/run/butterfly/live-approved-account.sha256:ro"
+    environment:
+      LIVE_APPROVED_ACCOUNT_DIGEST_PATH: /run/butterfly/live-approved-account.sha256

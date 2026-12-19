@@ -99,3 +99,38 @@ def test_close_out_gate_ignores_only_expired_legs(argv, symbol, now, flat):
             with pytest.raises(SystemExit) as stopped:
                 runpy.run_path("tools/deploy_broker_flat_check.py")
             assert stopped.value.code == 3  # read fine, holds a position (Phase 1C)
+
+
+def test_deploy_gate_verifies_approved_account_digest(capsys):
+    from butterfly_guy.core.account_guard import AccountGuardError, generate_salted_digest
+
+    approved_spec = generate_salted_digest("123456789")
+    response = Mock()
+    response.json.return_value = []
+
+    ok_client = Mock(
+        initialize=AsyncMock(),
+        close=AsyncMock(),
+        _retry=AsyncMock(return_value=response),
+        get_account_snapshot=AsyncMock(return_value={"securitiesAccount": {"positions": []}}),
+        verify_approved_account_digest=Mock(return_value=approved_spec),
+    )
+    with patch("butterfly_guy.data.schwab_client.SchwabClientWrapper", return_value=ok_client), \
+         patch("sys.argv", ["-", "--approved-account-digest", approved_spec]):
+        runpy.run_path("tools/deploy_broker_flat_check.py")
+    ok_client.verify_approved_account_digest.assert_called_once_with(approved_spec)
+    assert f"approved_account_digest={approved_spec}" in capsys.readouterr().out
+    ok_client.close.assert_awaited_once()
+
+    bad_client = Mock(
+        initialize=AsyncMock(),
+        close=AsyncMock(),
+        _retry=AsyncMock(return_value=response),
+        get_account_snapshot=AsyncMock(return_value={"securitiesAccount": {"positions": []}}),
+        verify_approved_account_digest=Mock(side_effect=AccountGuardError("mismatch")),
+    )
+    with patch("butterfly_guy.data.schwab_client.SchwabClientWrapper", return_value=bad_client), \
+         patch("sys.argv", ["-", "--approved-account-digest", approved_spec]), \
+         pytest.raises(AccountGuardError, match="mismatch"):
+        runpy.run_path("tools/deploy_broker_flat_check.py")
+    bad_client.close.assert_awaited_once()

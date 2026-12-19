@@ -114,6 +114,11 @@ elif cmd == "exec":
     elif rest[1:] in (["python", "-"], ["python", "-", "--ignore-expired"]):
         sys.stdin.read()
         sys.exit(state["broker_rc"])
+    elif rest[1:4] == ["python", "-", "--approved-account-digest"] and len(rest) == 5:
+        sys.stdin.read()
+        if state["broker_rc"] == 0:
+            print("approved_account_digest=" + (state.get("broker_digest") or rest[4]))
+        sys.exit(state["broker_rc"])
     elif rest[1] == "python":
         sys.stdin.read()
         if "--out-dir" in rest:
@@ -1820,3 +1825,65 @@ def test_stop_is_not_reported_while_a_replacement_runs_under_the_live_name(sessi
     assert [c for c in session.calls() if c[0] == "stop"] == [["stop", "butterfly_spx_live_app-id"]]
     assert not (session.dir / "STOPPED").exists()  # health keeps watching
     assert "different container" in session.notifications().splitlines()[-1]
+
+
+# --- Review 2026-12-15 Finding 08: independent approved-account salted digest guard ---
+
+
+def test_activation_verifies_approved_account_digest_across_host_flat_and_live(session):
+    digest = "a" * 32 + ":" + "b" * 64
+    approved = session.dir.parent / "live-approved-account.sha256"
+    approved.write_text(f"{digest}\n", encoding="utf-8")
+    session.state["env"]["butterfly_spx_live_app"] = _live_env(
+        LIVE_APPROVED_ACCOUNT_DIGEST_PATH="/run/butterfly/live-approved-account.sha256"
+    )
+    session.state["logs"] += (
+        f'\n{{"event": "approved_account_verified", "digest": "{digest}"}}\n'
+    )
+
+    result, out = session.run("activate.sh")
+
+    assert result.returncode == 0, out
+    exec_calls = [c for c in session.calls() if c[0] == "exec"]
+    assert any("--approved-account-digest" in c and digest in c for c in exec_calls)
+    compose_up = [c for c in session.calls() if c[0] == "compose" and "up" in c]
+    assert compose_up and any(
+        "docker-compose.spx-live-approved-account.yml" in part for part in compose_up[0]
+    )
+
+
+def test_activation_aborts_on_approved_account_digest_mismatch(session):
+    digest = "a" * 32 + ":" + "b" * 64
+    wrong = "a" * 32 + ":" + "c" * 64
+    approved = session.dir.parent / "live-approved-account.sha256"
+    approved.write_text(f"{digest}\n", encoding="utf-8")
+    session.state["broker_digest"] = wrong
+
+    result, out = session.run("activate.sh")
+
+    assert result.returncode == 1
+    assert "approved account digest mismatch" in out
+    assert not (session.dir / "ACTIVATED").exists()
+
+
+def test_activation_aborts_when_approved_account_required_but_missing(session):
+    result, out = session.run("activate.sh", REQUIRE_APPROVED_ACCOUNT="1")
+
+    assert result.returncode == 1
+    assert "approved account digest file" in out and "missing" in out
+    assert not (session.dir / "ACTIVATED").exists()
+
+
+def test_rehearsal_ignores_approved_account_digest_file(session):
+    digest = "a" * 32 + ":" + "b" * 64
+    approved = session.dir.parent / "live-approved-account.sha256"
+    approved.write_text(f"{digest}\n", encoding="utf-8")
+    session.env_file(REHEARSAL=1)
+    session.state["mount"] = str(session.dir.parent / "data" / "chains-live-rehearsal")
+
+    result, out = session.run("activate.sh", dry_run=True)
+
+    assert result.returncode == 0, out
+    exec_calls = [c for c in session.calls() if c[0] == "exec"]
+    assert not any("--approved-account-digest" in c for c in exec_calls)
+    assert "docker-compose.spx-live-approved-account.yml" not in out

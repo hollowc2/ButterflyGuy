@@ -11,11 +11,16 @@ verbatim from the retired deploy.yml "Check runtime is flat" step.
 have already expired: Schwab lists a cash-settled 0DTE leg until its overnight posting.
 Active orders still fail, and so does any unexpired or unparseable position.
 
+`python - --approved-account-digest <salt>:<sha256>` (or `--approved-account-file PATH`,
+or `LIVE_APPROVED_ACCOUNT_DIGEST_PATH`) verifies the broker-resolved account against the
+independent salted digest and prints `approved_account_digest=<salt>:<sha256>`.
+
 Exit status: 0 flat; 3 read fine but not flat (a position or an active order); anything
 else (1, a traceback) means the account could not be read or classified.
 """
 import asyncio
 import datetime as dt
+import os
 import re
 import sys
 
@@ -55,11 +60,44 @@ def expired(symbol: str, now: dt.datetime) -> bool:
     )
 
 
+def _parse_args(argv: list[str]) -> tuple[bool, str | None, str | None]:
+    ignore_expired = False
+    approved_digest: str | None = None
+    approved_file: str | None = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--ignore-expired":
+            ignore_expired = True
+        elif arg == "--approved-account-digest" and i + 1 < len(argv):
+            approved_digest = argv[i + 1].strip()
+            i += 1
+        elif arg.startswith("--approved-account-digest="):
+            approved_digest = arg.split("=", 1)[1].strip()
+        elif arg == "--approved-account-file" and i + 1 < len(argv):
+            approved_file = argv[i + 1].strip()
+            i += 1
+        elif arg.startswith("--approved-account-file="):
+            approved_file = arg.split("=", 1)[1].strip()
+        i += 1
+    if approved_digest is None and approved_file is None:
+        env_path = os.getenv("LIVE_APPROVED_ACCOUNT_DIGEST_PATH", "").strip()
+        if env_path:
+            approved_file = env_path
+    return ignore_expired, approved_digest, approved_file
+
+
 async def check() -> None:
-    ignore_expired = "--ignore-expired" in sys.argv[1:]
+    ignore_expired, approved_digest, approved_file = _parse_args(sys.argv[1:])
     schwab = SchwabClientWrapper(load_config("configs/config.yaml").schwab)
     await schwab.initialize()
     try:
+        if approved_digest is not None:
+            verified = schwab.verify_approved_account_digest(approved_digest)
+            print(f"approved_account_digest={verified}")
+        elif approved_file is not None:
+            verified = schwab.verify_approved_account_file(approved_file)
+            print(f"approved_account_digest={verified}")
         today = session_date()
         response = await schwab._retry(
             schwab.client.get_orders_for_account,

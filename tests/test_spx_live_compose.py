@@ -142,3 +142,17 @@ def test_entry_mid_walk_overlay_sets_only_the_entry_rule():
         "services": {"app_spx_live": {"environment": {"EXECUTION__ENTRY_PRICING": "mid_walk"}}}
     }
     assert "EXECUTION__ENTRY_PRICING" not in SERVICE["environment"]
+
+
+def test_approved_account_overlay_mounts_readonly_digest_file():
+    overlay = yaml.safe_load(
+        Path("infra/docker-compose.spx-live-approved-account.yml").read_text()
+    )
+    live = overlay["services"]["app_spx_live"]
+    assert live["volumes"] == [
+        "${APPROVED_ACCOUNT_FILE:?set host approved account digest file}:"
+        "/run/butterfly/live-approved-account.sha256:ro"
+    ]
+    assert live["environment"] == {
+        "LIVE_APPROVED_ACCOUNT_DIGEST_PATH": "/run/butterfly/live-approved-account.sha256"
+    }

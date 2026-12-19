@@ -15,6 +15,7 @@ abort() {
 [ "$(date -u +%F)" = "$DATE" ] || abort "wrong date $(date -u +%F)"
 [ -z "$PRICING_ERROR" ] || abort "$PRICING_ERROR"
 [ -z "$OBSERVE_ERROR" ] || abort "$OBSERVE_ERROR"
+[ -z "$APPROVED_ACCOUNT_ERROR" ] || abort "$APPROVED_ACCOUNT_ERROR"
 [ -e "$D/ACTIVATED" ] && abort "activation already attempted"
 [ "$(running "$PAPER_C")" = 1 ] || abort "expected exactly one running paper SPX container"
 paper_is_paper || abort "paper container is not paper on $PAPER_DB"
@@ -24,7 +25,14 @@ docker image inspect "$CAND" >/dev/null 2>&1 || abort "live image $CAND missing"
 [ -d "$DATA/$CHAINS" ] && [ "$(stat -c %u "$DATA/$CHAINS")" = "$CONTAINER_UID" ] \
   || abort "chain journal $DATA/$CHAINS missing or not owned by uid $CONTAINER_UID"
 token_match "$PAPER_C" || abort "token file differs between host and paper container"
-broker_flat || abort "broker flat/auth check failed"
+if [ -n "$APPROVED_ACCOUNT_DIGEST" ]; then
+  flat_out=$(broker_flat --approved-account-digest "$APPROVED_ACCOUNT_DIGEST") \
+    || abort "broker flat/auth check failed"
+  grep -qxF "approved_account_digest=$APPROVED_ACCOUNT_DIGEST" <<<"$flat_out" \
+    || abort "broker flat approved account digest mismatch"
+else
+  broker_flat || abort "broker flat/auth check failed"
+fi
 db_tool check "${CHECK_ARGS[@]}" || abort "$LIVE_DB gate failed (schema, flatness or paper rows)"
 act db_tool seed-daily-bars || abort "daily bar top-up failed"
 # The rollback below needs halt-entries; an older image would make it fail mid-session.

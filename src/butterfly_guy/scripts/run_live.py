@@ -15,6 +15,7 @@ from schwab_gateway_sdk.client import GatewayMarketDataClient
 from schwab_gateway_sdk.config import GatewayClientSettings
 
 from butterfly_guy.core import instance_role as role_guard
+from butterfly_guy.core.account_guard import AccountGuardError
 from butterfly_guy.core.config import AppConfig, load_config
 from butterfly_guy.core.logging import get_logger, setup_logging
 from butterfly_guy.core.metrics import (
@@ -1277,6 +1278,19 @@ async def main() -> None:
         # owns account, order, transaction, reconciliation, and token operations.
         schwab = SchwabClientWrapper(config.schwab)
         await schwab.initialize()
+        if not config.execution.paper_trading:
+            digest_path = os.getenv("LIVE_APPROVED_ACCOUNT_DIGEST_PATH", "").strip()
+            if digest_path:
+                try:
+                    verified_digest = schwab.verify_approved_account_file(digest_path)
+                except (AccountGuardError, OSError, RuntimeError) as e:
+                    log.critical(
+                        "approved_account_refused",
+                        reason=str(e),
+                        digest_path=digest_path,
+                    )
+                    raise SystemExit(2) from e
+                log.info("approved_account_verified", digest=verified_digest)
         market_data, shadow_market_data, gateway_client = _build_collector_market_data(
             schwab, gateway_settings
         )

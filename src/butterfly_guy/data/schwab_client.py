@@ -7,10 +7,16 @@ import datetime as dt
 import math
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from butterfly_guy.core.account_guard import (
+    AccountGuardError,
+    load_approved_account_digest,
+    verify_account_digest,
+)
 from butterfly_guy.core.config import SchwabSettings
 from butterfly_guy.core.logging import get_logger
 from butterfly_guy.core.metrics import (
@@ -87,6 +93,8 @@ class SchwabClientWrapper:
         self.settings = settings
         self._client: Any = None
         self._account_hash: str | None = None
+        self._resolved_account_number: str | None = None
+        self._approved_account_spec: str | None = None
         self._token_store: Any = None
         self._creation_timestamp: Any = None
         # The client displaced by the most recent reload. Held rather than closed so
@@ -146,7 +154,7 @@ class SchwabClientWrapper:
         """
         return _creation_timestamp(self._read_token())
 
-    async def _resolve_account_hash(self, client: Any) -> str:
+    async def _resolve_account_entry(self, client: Any) -> tuple[str, str]:
         resp = await client.get_account_numbers()
         if resp.status_code != httpx.codes.OK:
             raise RuntimeError(f"Failed to get account numbers: {resp.status_code}")
@@ -160,9 +168,27 @@ class SchwabClientWrapper:
 
         for acct in accounts:
             if acct.get("accountNumber") == target_id:
-                return str(acct["hashValue"])
+                return str(acct["hashValue"]), str(acct["accountNumber"])
 
         raise RuntimeError("Configured SCHWAB_ACCOUNT_ID was not found in Schwab account list")
+
+    async def _resolve_account_hash(self, client: Any) -> str:
+        account_hash, _ = await self._resolve_account_entry(client)
+        return account_hash
+
+    def verify_approved_account_digest(self, expected_spec: str) -> str:
+        """Verify the broker-resolved account number against a salted SHA-256 spec."""
+        if self._resolved_account_number is None:
+            raise AccountGuardError(
+                "Schwab account is not resolved. Call initialize() first."
+            )
+        verified = verify_account_digest(self._resolved_account_number, expected_spec)
+        self._approved_account_spec = verified
+        return verified
+
+    def verify_approved_account_file(self, path: str | Path) -> str:
+        """Verify the broker-resolved account number against a salted digest file."""
+        return self.verify_approved_account_digest(load_approved_account_digest(path))
 
     async def initialize(self) -> None:
         """Authenticate and resolve account hash."""
@@ -178,7 +204,9 @@ class SchwabClientWrapper:
         except Exception as exc:
             log.warning("schwab_token_marker_unreadable", error=str(exc))
             self._creation_timestamp = None
-        self._account_hash = await self._resolve_account_hash(self._client)
+        self._account_hash, self._resolved_account_number = await self._resolve_account_entry(
+            self._client
+        )
         log.info("schwab_client_initialized")
 
     async def reload_if_reauthorized(self, *, force_reload: bool = False) -> bool:
@@ -217,7 +245,9 @@ class SchwabClientWrapper:
 
         candidate = self._build_client()
         try:
-            account_hash = await self._resolve_account_hash(candidate)
+            account_hash, resolved_number = await self._resolve_account_entry(candidate)
+            if self._approved_account_spec is not None:
+                verify_account_digest(resolved_number, self._approved_account_spec)
         except Exception:
             try:
                 await candidate.close_async_session()
@@ -229,6 +259,7 @@ class SchwabClientWrapper:
         self._retired_client = self._client
         self._client = candidate
         self._account_hash = account_hash
+        self._resolved_account_number = resolved_number
         self._creation_timestamp = creation
         log.info("schwab_token_reloaded")
         return True

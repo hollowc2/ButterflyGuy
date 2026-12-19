@@ -135,6 +135,29 @@ if [ "$OBSERVE" = 1 ]; then
   fi
 fi
 
+# Optional independent approved-account salted digest file (Finding 08).
+# When present on live sessions, activation verifies host digest == broker_flat digest
+# == live container resolved digest, and mounts it read-only into app_spx_live.
+APPROVED_ACCOUNT_FILE=${APPROVED_ACCOUNT_FILE:-$ROOT/live-approved-account.sha256}
+REQUIRE_APPROVED_ACCOUNT=${REQUIRE_APPROVED_ACCOUNT:-0}
+APPROVED_ACCOUNT_ERROR=""
+APPROVED_ACCOUNT_DIGEST=""
+if [ "$REHEARSAL" != 1 ]; then
+  if [ -f "$APPROVED_ACCOUNT_FILE" ]; then
+    APPROVED_ACCOUNT_DIGEST=$(grep -v '^[[:space:]]*$' "$APPROVED_ACCOUNT_FILE" 2>/dev/null | head -n1 | tr -d '[:space:]' || true)
+    line_count=$(grep -cv '^[[:space:]]*$' "$APPROVED_ACCOUNT_FILE" 2>/dev/null || echo 0)
+    if [ "$line_count" != 1 ] || ! [[ "$APPROVED_ACCOUNT_DIGEST" =~ ^[0-9a-f]{16,}:[0-9a-f]{64}$ ]]; then
+      APPROVED_ACCOUNT_ERROR="approved account digest file $APPROVED_ACCOUNT_FILE is invalid"
+      APPROVED_ACCOUNT_DIGEST=""
+    else
+      COMPOSE_FILES+=(-f "$REL/infra/docker-compose.spx-live-approved-account.yml")
+      EXPECT_ENV+=(LIVE_APPROVED_ACCOUNT_DIGEST_PATH=/run/butterfly/live-approved-account.sha256)
+    fi
+  elif [ "$REQUIRE_APPROVED_ACCOUNT" = 1 ]; then
+    APPROVED_ACCOUNT_ERROR="approved account digest file $APPROVED_ACCOUNT_FILE missing"
+  fi
+fi
+
 # Who this session's live bot is: a guarded stop halts and drains entries for $DATE in
 # $LIVE_DB, which protects only the container that enters for exactly that session.
 IDENTITY_ENV=()
@@ -178,7 +201,9 @@ notify() {
 }
 
 compose() {
-  local cmd=(env "SPX_LIVE_IMAGE=$CAND" "SPX_LIVE_TEST_DATE=$DATE"
+  local extra_env=()
+  [ -n "$APPROVED_ACCOUNT_DIGEST" ] && extra_env+=("APPROVED_ACCOUNT_FILE=$APPROVED_ACCOUNT_FILE")
+  local cmd=(env "SPX_LIVE_IMAGE=$CAND" "SPX_LIVE_TEST_DATE=$DATE" "${extra_env[@]}"
     docker compose --project-directory "$INFRA" "${COMPOSE_FILES[@]}" "$@")
   if [ "${PRINT_ONLY:-0}" = 1 ]; then
     echo "DRY_RUN: ${cmd[*]}"
@@ -319,6 +344,10 @@ verify_live() {
   token_match "$LIVE_C" || { echo "token file differs between host and live container"; return; }
   logs=$(docker logs "$LIVE_C" 2>&1)
   grep -q '"live_trading_starting"' <<<"$logs" || { echo "no live_trading_starting log"; return; }
+  if [ -n "$APPROVED_ACCOUNT_DIGEST" ]; then
+    grep -q '"approved_account_verified"' <<<"$logs" || { echo "no approved_account_verified log"; return; }
+    grep -qF "$APPROVED_ACCOUNT_DIGEST" <<<"$logs" || { echo "live container approved account digest mismatch"; return; }
+  fi
   errs=$(grep -E '"level": "(error|critical)"|Traceback' <<<"$logs" | head -3)
   [ -z "$errs" ] || { echo "errors at startup: $errs"; return; }
   curl -sf "http://127.0.0.1:$LIVE_PORT/health" >/dev/null || { echo "metrics port $LIVE_PORT not answering"; return; }
