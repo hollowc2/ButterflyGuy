@@ -123,3 +123,26 @@ session cutoff.
    - Net cash P&L calibration error after confirmed Schwab fees.
 
 Frozen v1 (2026-12-20): `docs/research/prereg/spx-fill-aware-v1.md`.
+
+## Live entry-selection parity
+
+`python -m butterfly_guy.research.entry_parity` re-runs the engine's selection on the chain
+the live bot captured at each entry step and compares it with the bot's `entry_attempts`
+(fly, limit, per-width shortlist). It is read-only and sits outside the frozen v1 engine.
+Each step is evaluated twice:
+
+- `engine` applies the engine's 180 s quote-age rule.
+- `live_filter` keeps only the legs live accepts (`valid_pilot_leg`, 10 s quote age).
+
+A step that matches only under `live_filter` points at a quote-filter difference, not at
+ranking logic. Inputs after a session (needs release ≥ 4c013ba; the capture requires
+`record_live_execution`):
+
+```bash
+D=2026-12-21; S=/opt/butterflyguy-releases/spx-live-$D-<sha7>
+scp helios:/opt/butterflyguy/data/chains-live/SPX/entry/$D.jsonl /tmp/entry-$D.jsonl
+scp "helios:$S/evidence-*/evidence.redacted.json" /tmp/evidence-$D.json
+uv run python -m butterfly_guy.research.entry_parity \
+  --entry-journal /tmp/entry-$D.jsonl --evidence /tmp/evidence-$D.json \
+  --out reports/research/spx-entry-parity/$D.json
+```
