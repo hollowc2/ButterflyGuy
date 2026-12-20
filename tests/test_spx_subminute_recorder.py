@@ -425,6 +425,41 @@ def test_finalize_and_end_to_end_mode2_mid_walk_touch_only(tmp_path: Path) -> No
     cli_result = json.loads((cli_out / "smoke" / "result.json").read_text(encoding="utf-8"))
     assert cli_result["outcome_status"] == "closed"
     assert cli_result["exit_reason"] == "drawdown_morning"
+    smoke_meta = json.loads((cli_out / "smoke" / "run_metadata.json").read_text("utf-8"))
+    assert smoke_meta["session_profile"]["exit_pricing"] == "bid_ladder"
+
+    # Profile overrides reach the session profile recorded with the run.
+    overrides = tmp_path / "profile.json"
+    overrides.write_text(
+        json.dumps({"entry_pricing": "mid_walk", "exit_pricing": "mid_walk"}),
+        encoding="utf-8",
+    )
+    rc = fill_aware_cli.main(
+        [
+            "simulate",
+            "--subminute-dir",
+            str(out_dir),
+            "--date",
+            SESSION.isoformat(),
+            "--profile-overrides",
+            str(overrides),
+            "--fill-policy",
+            "touch_only",
+            "--out",
+            str(cli_out),
+            "--run-id",
+            "overrides",
+        ]
+    )
+    assert rc == 0
+    meta = json.loads((cli_out / "overrides" / "run_metadata.json").read_text("utf-8"))
+    assert meta["session_profile"]["entry_pricing"] == "mid_walk"
+    assert meta["session_profile"]["exit_pricing"] == "mid_walk"
+
+    with pytest.raises(SystemExit, match="only with --subminute-dir"):
+        fill_aware_cli.main(
+            ["simulate", "--session-json", "x.json", "--profile-overrides", str(overrides)]
+        )
 
 
 @pytest.mark.asyncio
