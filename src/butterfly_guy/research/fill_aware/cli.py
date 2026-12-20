@@ -47,6 +47,7 @@ def _write_single_result(
     out_dir: Path,
     run_id: str,
     command: str,
+    extra_metadata: dict[str, Any] | None = None,
 ) -> Path:
     target = out_dir / run_id
     target.mkdir(parents=True, exist_ok=True)
@@ -83,9 +84,10 @@ def _write_single_result(
         "run_id": run_id,
         "generated_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "command": command,
+        **(extra_metadata or {}),
     }
     (target / "run_metadata.json").write_text(
-        json.dumps(meta_payload, sort_keys=True, indent=2) + "\n",
+        json.dumps(meta_payload, sort_keys=True, indent=2, default=str) + "\n",
         encoding="utf-8",
     )
     return target
@@ -215,6 +217,14 @@ def _cmd_simulate_impl(args: argparse.Namespace) -> int:
         apply_finding11_delay=bool(args.apply_finding11_delay),
     )
 
+    profile_overrides = None
+    if args.profile_overrides:
+        if not args.subminute_dir:
+            raise SystemExit("--profile-overrides is supported only with --subminute-dir")
+        profile_overrides = json.loads(Path(args.profile_overrides).read_text(encoding="utf-8"))
+        if not isinstance(profile_overrides, dict):
+            raise SystemExit("--profile-overrides must be a JSON object")
+
     if args.session_json:
         sim_input = load_standalone_session_json(Path(args.session_json), config)
     elif args.subminute_dir:
@@ -222,7 +232,9 @@ def _cmd_simulate_impl(args: argparse.Namespace) -> int:
         sub_date = dt.date.fromisoformat(args.date) if args.date else None
         if sub_path.is_dir() and sub_date is None:
             raise SystemExit("--date YYYY-MM-DD is required with --subminute-dir directory")
-        sim_input = load_subminute_session(sub_path, sub_date, config)
+        sim_input = load_subminute_session(
+            sub_path, sub_date, config, profile_overrides=profile_overrides
+        )
     elif args.dataset_dir:
         if not args.date:
             raise SystemExit("--date YYYY-MM-DD is required with --dataset-dir")
@@ -249,6 +261,7 @@ def _cmd_simulate_impl(args: argparse.Namespace) -> int:
         out_dir=Path(args.out),
         run_id=args.run_id or f"simulate_{res.session_key}_{scenario.scenario_id}",
         command=" ".join(shlex.quote(x) for x in sys.argv),
+        extra_metadata={"session_profile": sim_input.profile.__dict__},
     )
     print(
         json.dumps(
@@ -356,6 +369,11 @@ def _attach_subcommands(sub: argparse._SubParsersAction) -> None:
         "--subminute-dir",
         default=None,
         help="spx_subminute_v1 directory (with --date) or .jsonl[.zst] file",
+    )
+    sim.add_argument(
+        "--profile-overrides",
+        default=None,
+        help="JSON object of SessionProfile overrides (with --subminute-dir only)",
     )
     sim.add_argument("--dataset-dir", default=None)
     sim.add_argument("--audit-root", default=None)

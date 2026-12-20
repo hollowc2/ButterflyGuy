@@ -68,7 +68,7 @@ uv run python -m butterfly_guy.research fill-aware simulate \
 uv run python -m butterfly_guy.research fill-aware simulate \
   --subminute-dir data/spx-subminute \
   --date 2026-12-21 \
-  --entry-policy mid_walk \
+  --profile-overrides docs/research/prereg/spx-fill-aware-v1-profile.json \
   --fill-policy touch_only \
   --out /tmp/fill_aware_sim_5s
 
@@ -121,3 +121,5 @@ session cutoff.
    - Entry fill rate and signed entry adverse cost (`fill - selection_mark`),
    - Exit signal reason & timestamp agreement on matched flies,
    - Net cash P&L calibration error after confirmed Schwab fees.
+
+Frozen v1 (2026-12-20): `docs/research/prereg/spx-fill-aware-v1.md`.

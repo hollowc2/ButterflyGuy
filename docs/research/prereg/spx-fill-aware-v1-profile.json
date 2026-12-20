@@ -1,0 +1,6 @@
+{
+  "entry_pricing": "mid_walk",
+  "exit_pricing": "mid_walk",
+  "live_test_max_debit": 4.0,
+  "commission_per_contract": 1.22
+}
