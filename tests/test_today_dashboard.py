@@ -55,3 +55,24 @@ def test_session_metrics_are_ones_the_scripts_write():
     }
     for metric in used:
         assert metric in written, metric
+
+
+def test_session_watch_is_live_only():
+    panel = next(panel for panel in DASHBOARD["panels"] if panel["title"] == "Session watch")
+    targets = {target["legendFormat"]: target for target in panel["targets"]}
+    assert set(targets) == {"live session", "live bot", "health check age"}
+    assert all('job="butterfly_spx"' not in target["expr"] for target in targets.values())
+
+    state = targets["live session"]
+    assert "butterfly_spx_live_session_timers_armed" in state["expr"]
+    override = next(
+        override for override in panel["fieldConfig"]["overrides"]
+        if override["matcher"]["options"] == state["refId"]
+    )
+    mappings = override["properties"][0]["value"][0]["options"]
+    assert mappings["1"]["text"] == "ARMED · waiting"
+    assert mappings["4"]["text"] == "STOPPED"
+    assert mappings["7"]["text"] == "ACTIVATION OVERDUE"
+    for legend in ("live bot", "health check age"):
+        assert 'marker="activated"' in targets[legend]["expr"]
+        assert 'marker="stopped"' in targets[legend]["expr"]

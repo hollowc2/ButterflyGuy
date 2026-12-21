@@ -37,7 +37,12 @@ and the `STOPPED` marker; a successful stop alone does not establish complete ev
 
 ## Per session
 
-1. Copy this directory to `/opt/butterflyguy-releases/spx-live-<DATE>-<sha7>/`.
+1. Copy `deploy/spx-live/` from the current reviewed checkout on Helios to a fresh
+   `/opt/butterflyguy-releases/spx-live-<YYYYMMDD>-<sha7>/` directory. The lifecycle
+   scripts are selected independently of the approved live image. For example, an
+   existing reviewed image may be reused with the current lifecycle scripts.
+   Legacy dated session bundles may predate lifecycle metrics and dead-man monitoring;
+   use the repository's current `prepare.sh` and `arm.sh` to generate and install units.
 2. Fill in `session.env` from `session.env.example`. `REHEARSAL=1` is the Phase 3 paper-mode
    run on `butterfly_guy_spx_live_rehearsal`.
    `OBSERVE=1` runs the real live bot with every entry blocked
@@ -64,8 +69,33 @@ and the `STOPPED` marker; a successful stop alone does not establish complete ev
    On the session day, `DRY_RUN=1 ./activate.sh` runs every activation gate and prints the
    commands it would run, compose ones in full.
 4. With the owner's approval for that session: `./arm.sh "<approval text>"` (preview with
-   `DRY_RUN=1`). `./status.sh` should then print `Status: OK`. The nightly check-in
-   (`tools/spx_live_checkin.py`) posts ARMED or NOT ARMED for the next trading day.
+   `DRY_RUN=1`). `./status.sh` should then print `Status: OK`. Immediately run the
+   independent check-in on Helios to refresh the Today dashboard without posting a
+   duplicate notification. The dry run still writes the check-in metric.
+
+   ```sh
+   cd /opt/butterflyguy
+   .venv/bin/python tools/spx_live_checkin.py --dry-run
+   ```
+
+   For an evening arming, the check-in must report ARMED for the approved session
+   date and the expected timer count. If arming on the morning of the session,
+   the check-in checks today's date automatically. Verify these Prometheus series
+   for that session date using the Today dashboard's data source:
+
+   - `butterfly_spx_live_checkin_session_state` is `1`.
+   - `butterfly_spx_live_session_timers_armed` equals the expected timer count.
+   - `butterfly_spx_live_session_window_start_seconds` and
+     `butterfly_spx_live_session_window_end_seconds` match the prepared schedule.
+   - `butterfly_spx_live_marker` includes the lifecycle markers, initially zero
+     before activation.
+
+   Refresh the Today dashboard and confirm the next session reads ARMED. Lifecycle
+   markers and health heartbeats update as the session runs. If a timer is enabled
+   but the corresponding metrics are absent, verify the installed units against
+   the current lifecycle bundle and restore the documented arming workflow before
+   relying on dashboard monitoring. The scheduled check-in also posts ARMED or
+   NOT ARMED for the next trading day.
    The live container has `restart: "on-failure:3"`: a crash restarts it (reconcile, then
    re-adopt any open fly), a `docker stop` never does, and after three failed starts it stays
    down. The health timer reports each restart and a container that stays down, so a session

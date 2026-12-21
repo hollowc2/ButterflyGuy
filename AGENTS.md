@@ -104,6 +104,13 @@ Useful container names:
 - Live order pricing is chosen by `execution.entry_pricing` and `execution.exit_pricing`; live-pilot sessions set both through Compose overlays from `session.env`. Never create, restart, or stop `butterfly_spx_app` as part of live-pilot work.
 - Treat the checked-in runtime configuration and source code as the authority for active strategy parameters, schedules, limits, and infrastructure details. Do not duplicate volatile values in agent instructions.
 
+## SPX Live Session Arming
+
+- Follow the [current session lifecycle runbook](deploy/spx-live/README.md). On Helios, stage each new session from the current reviewed `deploy/spx-live/` checkout, even when reusing a previously approved immutable live image. Use the approved `REL` and `CAND` in the new session's `session.env`.
+- Run `prepare.sh`, then `arm.sh "<owner approval>"` for the approved session and `status.sh` to verify it. The current scripts generate the dated systemd units, publish lifecycle and health metrics, and preserve the approved trading configuration. Copying an earlier session's dated scripts or manually installing its timers can arm the bot while leaving dashboard status and dead-man monitoring unpopulated.
+- Immediately after arming, run the independent `tools/spx_live_checkin.py --dry-run` on Helios as described in the runbook. It updates the dashboard's check-in metric without posting another notification. Verify the correct session date is ARMED in the check-in, all expected timers are active, and the session's arming and lifecycle metrics are visible in Prometheus. A timer-only check is incomplete.
+- Use the session's `disarm.sh` to cancel before activation and the guarded live stop procedure for an active session. Review the closeout result and evidence according to the runbook.
+
 ## Working Rules
 
 - Establish the requested outcome before coding. State material assumptions and trade-offs; ask only when an unresolved choice would materially change the result or introduce risk.
