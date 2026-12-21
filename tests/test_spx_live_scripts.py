@@ -264,7 +264,7 @@ else:
                 "".join(f"{key}={value}\n" for key, value in settings.items())
             )
 
-        def run(self, script, dry_run=False, **extra):
+        def run(self, script, *args, dry_run=False, **extra):
             self.state_path.write_text(json.dumps(self.state))
             env = {
                 **os.environ,
@@ -284,7 +284,7 @@ else:
                 **extra,
             }
             result = subprocess.run(
-                ["bash", str(scripts / script)], env=env, capture_output=True, text=True
+                ["bash", str(scripts / script), *args], env=env, capture_output=True, text=True
             )
             self.state = json.loads(self.state_path.read_text())
             log = "".join(p.read_text() for p in scripts.glob("*.log"))
@@ -1887,3 +1887,141 @@ def test_rehearsal_ignores_approved_account_digest_file(session):
     exec_calls = [c for c in session.calls() if c[0] == "exec"]
     assert not any("--approved-account-digest" in c for c in exec_calls)
     assert "docker-compose.spx-live-approved-account.yml" not in out
+
+
+# --- Session lifecycle scripts and textfile metrics (operator surfaces, 2026-12-20) ---
+
+
+def _approve_account(session):
+    digest = "a" * 32 + ":" + "b" * 64
+    (session.dir.parent / "live-approved-account.sha256").write_text(f"{digest}\n")
+    return digest
+
+
+def _checksum(session):
+    subprocess.run(
+        "sha256sum README.md notify.py session.env *.sh > activation.sha256",
+        shell=True, cwd=session.dir, check=True,
+    )
+
+
+def test_preflight_passes_read_only(session):
+    _approve_account(session)
+    _checksum(session)
+
+    result, out = session.run("preflight.sh")
+
+    assert result.returncode == 0, out
+    assert "preflight passed" in out
+    assert session.notifications() == ""
+    assert not (session.dir / "REFUSED").exists()
+    assert not [c for c in session.calls() if c[0] in {"stop"} or "up" in c]
+
+
+def test_full_preflight_failure_marks_refused_but_early_does_not(session):
+    _checksum(session)  # no approved-account digest file: a live session refuses
+
+    early, out = session.run("preflight.sh", "--early")
+    assert early.returncode == 1, out
+    assert "approved account digest missing" in session.notifications()
+    assert not (session.dir / "REFUSED").exists()
+
+    full, out = session.run("preflight.sh")
+    assert full.returncode == 1, out
+    assert (session.dir / "REFUSED").exists()
+
+
+def test_preflight_refuses_changed_files(session):
+    _approve_account(session)
+    _checksum(session)
+    with open(session.dir / "session.env", "a") as f:
+        f.write("OBSERVE=1\n")
+
+    result, out = session.run("preflight.sh")
+
+    assert result.returncode == 1, out
+    assert "preflight failed" in session.notifications()
+
+
+def test_activation_abort_marks_refused_and_writes_metrics(session, tmp_path):
+    metrics = tmp_path / "metrics"
+    metrics.mkdir()
+    session.state["running"]["butterfly_spx_app"] = False
+
+    result, out = session.run("activate.sh", TEXTFILE_DIR=str(metrics))
+
+    assert result.returncode == 1, out
+    assert (session.dir / "REFUSED").exists()
+    markers = (metrics / f"spx_live_{TODAY.replace('-', '')}_markers.prom").read_text()
+    assert f'butterfly_spx_live_marker{{session_date="{TODAY}",marker="refused"}} 1' in markers
+    assert 'marker="activated"} 0' in markers
+
+
+def test_activation_already_attempted_is_not_refused(session):
+    (session.dir / "ACTIVATED").touch()
+
+    result, out = session.run("activate.sh")
+
+    assert result.returncode == 1 and "already attempted" in out
+    assert not (session.dir / "REFUSED").exists()
+
+
+def test_health_heartbeat_keeps_exit_status(session, tmp_path):
+    metrics = tmp_path / "metrics"
+    metrics.mkdir()
+    heartbeat = metrics / f"spx_live_{TODAY.replace('-', '')}_health.prom"
+
+    quiet, out = session.run("health.sh", TEXTFILE_DIR=str(metrics))  # not activated
+    assert quiet.returncode == 0, out
+    assert "butterfly_spx_live_health_last_run_timestamp_seconds" in heartbeat.read_text()
+    assert "_last_exit_code{" in heartbeat.read_text()
+    assert heartbeat.read_text().rstrip().endswith(" 0")
+
+    (session.dir / "ACTIVATED").touch()
+    (session.dir / "VERIFIED").touch()
+    down, out = session.run("health.sh", TEXTFILE_DIR=str(metrics))  # live not running
+    assert down.returncode == 1, out
+    assert heartbeat.read_text().rstrip().endswith(" 1")
+    assert not list(metrics.glob(".*"))  # no temp files left behind
+
+
+def test_metrics_never_fail_a_script(session, tmp_path):
+    blocked = tmp_path / "not-a-dir"
+    blocked.write_text("")
+
+    result, out = session.run("health.sh", TEXTFILE_DIR=str(blocked))
+
+    assert result.returncode == 0, out
+
+
+def test_capture_writes_evidence_mid_session(session):
+    session.state["running"]["butterfly_spx_live_app"] = True
+    (session.dir / "ACTIVATED").touch()
+    (session.dir / "VERIFIED").touch()
+
+    result, out = session.run("capture.sh")
+
+    assert result.returncode == 0, out
+    captures = list(session.dir.glob("capture-*"))
+    assert len(captures) == 1
+    assert (captures[0] / "paired-report.md").read_text().startswith("# paired report")
+    assert (captures[0] / "evidence.redacted.json").exists()
+    assert_paper_never_changed(session)
+
+
+def test_capture_and_after_close_skip_a_refused_session(session):
+    for script in ("capture.sh", "after-close.sh"):
+        result, out = session.run(script)
+        assert result.returncode == 0, out
+        assert "never activated" in out
+    assert session.notifications() == ""
+
+
+def test_after_close_alerts_when_live_never_stopped(session):
+    (session.dir / "ACTIVATED").touch()
+    (session.dir / "VERIFIED").touch()
+
+    result, out = session.run("after-close.sh")
+
+    assert result.returncode == 1, out
+    assert "after-close audit failed" in session.notifications()
