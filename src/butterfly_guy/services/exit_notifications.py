@@ -28,13 +28,18 @@ FEE_RECHECK_SECONDS = 15 * 60
 FEE_READ_BACKOFF_MAX_SECONDS = 60 * 60
 
 
+def pages_live_channel(role: str | None, *, paper_trading: bool = True) -> bool:
+    """True when this bot's Discord channel is the SPX-live channel (the owner's pager)."""
+    return not paper_trading or role in {"live", "live_rehearsal"}
+
+
 def trade_notifier(
     underlying: str, role: str | None, paper_webhook: str, live_webhook: str,
     *, paper_trading: bool = True,
 ) -> DiscordNotifier | None:
     """Live/rehearsal must never fall back to the paper channel."""
-    use_live_channel = not paper_trading or role in {"live", "live_rehearsal"}
-    webhook = live_webhook if use_live_channel else paper_webhook
+    live = pages_live_channel(role, paper_trading=paper_trading)
+    webhook = live_webhook if live else paper_webhook
     return DiscordNotifier(webhook) if underlying == "SPX" and webhook else None
 
 

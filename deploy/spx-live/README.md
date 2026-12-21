@@ -7,13 +7,27 @@ is archived with the historical deployment records.
 
 | Script | When | Does |
 |---|---|---|
+| `prepare.sh` | when staging a session | Renders the 7 dated units into `prepared-units/` from the PT schedule (DST handled here), and writes `activation.sha256` over the scripts, `session.env` and units. Refuses a past date, a holiday or early close, a misnamed directory, a missing image, or units already installed. Changes nothing outside this directory. |
+| `arm.sh "<approval>"` | the evening before, owner approved | Verifies the checksums, Linger and the image, logs the approval to `owner-approval.log`, installs and enables the timers, and writes `arming-result.json`. Any timer that does not schedule rolls the whole arming back. Posts **ARMED** to the live channel. |
+| `disarm.sh` | to cancel a session | Disables and removes the dated units. Refuses between `ACTIVATED` and `STOPPED` (health and close-out must keep running) unless `FORCE=1`. |
+| `status.sh` | any time | Read-only: checksum, each timer's state and next run, markers, containers, last health problem. Exit 1 if anything needs attention. |
+| `preflight.sh` | 06:20 PT (`--early`), and again before activation | Read-only gates: checksums, date, approved-account digest, broker flat, margin equity above the floor, live DB check, then (full run only) a full-day calendar and the prior session's SPX/VIX closes. A failed full run blocks activation and writes `REFUSED`. |
 | `activate.sh` | 06:35 PT, or by hand with Corey present | Runs the startup gates, tops up `daily_bars`, starts `butterfly_spx_live_app`, and verifies it and paper's fingerprint. Verification requires `/ready`, which answers only after startup reconciliation, not just `/health`. Requires an image with `spx_live_db halt-entries`. On failed verification it tries to halt and drain new entries. It stops live only after a successful drain and flatness checks. Otherwise it keeps the bot running to manage any position. |
 | `closeout.sh` | 13:45 PT | Refuses unless the running live container is this session's bot (role, DB, mode, live-test date); exports evidence and the paired paper/live report; halts and drains new entries, then stops live only when the broker and live DB are flat. Stops exactly the container it verified (by id). Exit 0 stopped or read as not flat yet, 1 failed (Docker, halt, identity, a flatness read, stop, artifacts), 3 an admitted entry did not drain |
-| `health.sh` | every 5 min | Watches from `ACTIVATED` through a confirmed `STOPPED`. Alerts if verification has no outcome after `WAIT_SECONDS` plus one minute. Also alerts on a stopped or halted bot, failed metrics or token checks, or a changed paper container. Alerts for a potentially unmanaged fly or an unresolved `ENTRY_HALT_FAILED` repeat every 15 min (`ALERT_REPEAT_MIN`). |
+| `health.sh` | every 2 min | Watches from `ACTIVATED` through a confirmed `STOPPED`. Alerts if verification has no outcome after `WAIT_SECONDS` plus one minute. Also alerts on a stopped or halted bot, failed metrics or token checks, or a changed paper container. Alerts for a potentially unmanaged fly or an unresolved `ENTRY_HALT_FAILED` repeat every 15 min (`ALERT_REPEAT_MIN`). |
 | `stop-live.sh` | manual rollback | Confirms the running live container is this session's bot, halts and drains its new entries, then stops that container (by id) once flat; otherwise refuses and alerts. A different container found running under the live name afterwards fails the stop and keeps health watching. `FORCE=1` skips every check and stops the compose service anyway (never an id from the environment), which leaves any open position **unmanaged** |
+| `capture.sh` | 12:55 and 13:10 PT | Mid-session evidence, container log and paired report into a new `capture-<UTC>/`. |
+| `after-close.sh` | 5 min after close-out | Read-only audit: deliberate stop, broker and live DB flat, paper unchanged, the live trade closed with reconciled risk accounting and a delivered exit notice. Then posts the order-pricing report. |
 
 None of them creates, recreates, restarts or stops `butterfly_spx_app`.
-`tests/test_spx_live_scripts.py` enforces this for every path.
+`tests/test_spx_live_scripts.py` enforces this for every path;
+`tests/test_spx_live_lifecycle.py` covers prepare, arm, disarm and status.
+
+Each script also writes Prometheus textfile metrics to `$TEXTFILE_DIR` (default
+`/opt/butterflyguy/state/metrics`, read by the node exporter): lifecycle markers, the
+session window, armed timers and the health heartbeat. They feed the Today dashboard and
+the dead-man alerts in `infra/monitoring/`. Writes are atomic and best effort; a missing
+directory turns them off and never fails a script.
 
 Every evidence capture uses a fresh container temporary directory, preserving earlier
 captures. Close-out still attempts its guarded stop if an export, log capture or paired
@@ -43,23 +57,21 @@ and the `STOPPED` marker; a successful stop alone does not establish complete ev
    It prints each entry's saving against the ask, each exit's time to fill, and the stop
    rule verdicts. A REVERT verdict means setting the reverting value in the next
    session.env.
-3. Preview without changing anything: `DRY_RUN=1 ./activate.sh`. All reads and gates run;
-   commands that would change anything are printed, compose ones in full.
-4. Schedule timers only with the owner's approval for that session. The live container has
-   `restart: "on-failure:3"`: a crash restarts it (reconcile, then re-adopt any open fly), a
-   `docker stop` never does, and after three failed starts it stays down. A session needs the
-   health check even when it is run by hand: it reports each restart and a container that
-   stays down.
-   It is silent outside the session, so a wide window is safe across PST and PDT:
-
-   ```sh
-   systemd-run --user --unit "spx-live-health-$DATE" \
-     --on-calendar '*-*-* 13..21:00/5:00 UTC' "$PWD/health.sh"
-   ```
-
-   Stop it after the session with `systemctl --user stop "spx-live-health-$DATE.timer"`.
-5. Set `CLOSEOUT_PT` in `session.env` to the close-out timer's time; the activation message
-   quotes it.
+3. `./prepare.sh` renders the units and prints the schedule in PT and UTC. The schedule
+   defaults (`PREFLIGHT_PT`, `ACTIVATE_PT`, `PRECLOSE_CAPTURE_PT`, `POSTCLOSE_CAPTURE_PT`,
+   `CLOSEOUT_PT`, `AFTER_CLOSE_DELAY_MIN`, `HEALTH_EVERY_MIN`) can be overridden in
+   `session.env`; re-run `prepare.sh` after any edit.
+   On the session day, `DRY_RUN=1 ./activate.sh` runs every activation gate and prints the
+   commands it would run, compose ones in full.
+4. With the owner's approval for that session: `./arm.sh "<approval text>"` (preview with
+   `DRY_RUN=1`). `./status.sh` should then print `Status: OK`. The nightly check-in
+   (`tools/spx_live_checkin.py`) posts ARMED or NOT ARMED for the next trading day.
+   The live container has `restart: "on-failure:3"`: a crash restarts it (reconcile, then
+   re-adopt any open fly), a `docker stop` never does, and after three failed starts it stays
+   down. The health timer reports each restart and a container that stays down, so a session
+   run by hand still needs it armed.
+5. To cancel: `./disarm.sh`. After the session the dated timers simply never fire again;
+   disarm removes their files.
 
 ## Prerequisites on Helios (one-time, each needs approval)
 

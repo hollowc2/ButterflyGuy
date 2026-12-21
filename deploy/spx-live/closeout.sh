@@ -4,6 +4,7 @@
 set -uo pipefail
 source "$(dirname "$0")/common.sh"
 open_log closeout
+trap 'rc=$?; session_metrics; exit "$rc"' EXIT
 echo "=== $(ts) close-out start: $LABEL $DATE"
 
 if ! state=$(running "$LIVE_C"); then

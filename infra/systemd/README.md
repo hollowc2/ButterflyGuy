@@ -71,3 +71,25 @@ engine, or accounting modules makes `update` refuse to append, by design. Stop t
 timer before starting strategy work:
 
     systemctl --user disable --now butterfly-cohort-v2-update.timer
+
+# SPX live check-in (Helios)
+
+`spx-live-checkin.{service,timer}` run `tools/spx_live_checkin.py` from the Helios
+checkout at 18:00 and 05:45 America/Los_Angeles every day:
+
+- 18:00: for the next trading day, posts ARMED, NOT ARMED (every problem found) or "no
+  live session prepared" to the SPX-live Discord channel. Silent before a non-trading day.
+- 05:45: posts only if today's session is prepared but NOT ARMED.
+
+Both runs write `spx_live_checkin.prom` (heartbeat and verdict) to
+`/opt/butterflyguy/state/metrics` for the node exporter; `ButterflyGuySPXLiveCheckinMissing`
+alerts if it stops. Preview without posting:
+
+    /opt/butterflyguy/.venv/bin/python tools/spx_live_checkin.py --dry-run --mode evening
+
+Install (as billy on Helios, with approval; Linger is already on):
+
+    install -Dm644 infra/systemd/spx-live-checkin.service ~/.config/systemd/user/spx-live-checkin.service
+    install -Dm644 infra/systemd/spx-live-checkin.timer   ~/.config/systemd/user/spx-live-checkin.timer
+    systemctl --user daemon-reload
+    systemctl --user enable --now spx-live-checkin.timer

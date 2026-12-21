@@ -20,8 +20,22 @@ INFRA=${INFRA:-$ROOT/infra}
 DATA=${DATA:-$ROOT/data}
 PY=${PY:-$ROOT/.venv/bin/python}
 WAIT_SECONDS=${WAIT_SECONDS:-120}
-# The close-out timer's time, for messages only.
+# The close-out timer's time. prepare.sh schedules it; activation quotes it.
 CLOSEOUT_PT=${CLOSEOUT_PT:-13:45}
+# The rest of the session schedule (America/Los_Angeles); prepare.sh renders the dated
+# units from these, so DST is handled there and never typed in by hand.
+PREFLIGHT_PT=${PREFLIGHT_PT:-06:20}
+ACTIVATE_PT=${ACTIVATE_PT:-06:35}
+PRECLOSE_CAPTURE_PT=${PRECLOSE_CAPTURE_PT:-12:55}
+POSTCLOSE_CAPTURE_PT=${POSTCLOSE_CAPTURE_PT:-13:10}
+AFTER_CLOSE_DELAY_MIN=${AFTER_CLOSE_DELAY_MIN:-5}
+HEALTH_EVERY_MIN=${HEALTH_EVERY_MIN:-2}
+# One timer per kind, named spx-live-<kind>-<YYYYMMDD>.
+UNIT_KINDS=(preflight activate health preclose-capture postclose-capture closeout after-close)
+STAMP=${DATE//-/}
+UNIT_DIR=${UNIT_DIR:-$HOME/.config/systemd/user}
+# Prometheus node-exporter textfile directory. Missing means metrics are off.
+TEXTFILE_DIR=${TEXTFILE_DIR:-$ROOT/state/metrics}
 LIVE_PORT=8002
 PAPER_C=butterfly_spx_app
 PAPER_DB=butterfly_guy
@@ -173,6 +187,41 @@ LIVE_ID=""
 STOP_FAIL=""
 
 ts() { date -u +%FT%TZ; }
+
+pt_epoch() { date -d "TZ=\"America/Los_Angeles\" $DATE $1" +%s; }  # HH:MM PT on DATE
+utc_hm() { TZ=UTC date -d "@$1" +%H:%M; }
+pt_hm() { TZ=America/Los_Angeles date -d "@$1" +%H:%M; }
+unit_name() { echo "spx-live-$1-$STAMP"; }
+unit_timers() { local k; for k in "${UNIT_KINDS[@]}"; do echo "$(unit_name "$k").timer"; done; }
+
+write_metrics() {
+  # Atomically replaces $TEXTFILE_DIR/<$1>.prom with stdin. Best effort: metrics never fail
+  # a session script, and a missing directory (metrics not deployed) skips silently.
+  local tmp
+  if [ "$DRY_RUN" = 1 ] || [ ! -d "$TEXTFILE_DIR" ]; then cat >/dev/null; return 0; fi
+  tmp=$(mktemp "$TEXTFILE_DIR/.$1.XXXXXX" 2>/dev/null) || { cat >/dev/null; return 0; }
+  if cat >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$TEXTFILE_DIR/$1.prom"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 0
+}
+
+session_metrics() {
+  # The session's lifecycle markers as gauges, for the Today dashboard and the
+  # "armed but never activated" alert. Reads marker files only.
+  local m l="session_date=\"$DATE\""
+  {
+    echo "# HELP butterfly_spx_live_marker 1 when the session's lifecycle marker file exists."
+    echo "# TYPE butterfly_spx_live_marker gauge"
+    for m in ACTIVATED REFUSED VERIFIED VERIFY_FAILED ENTRY_HALT_FAILED STOPPED; do
+      echo "butterfly_spx_live_marker{$l,marker=\"${m,,}\"} $([ -e "$D/$m" ] && echo 1 || echo 0)"
+    done
+    echo "# HELP butterfly_spx_live_session_info The session's settings from session.env."
+    echo "# TYPE butterfly_spx_live_session_info gauge"
+    echo "butterfly_spx_live_session_info{$l,label=\"$LABEL\",release=\"${CAND:7:12}\",observe=\"$OBSERVE\",rehearsal=\"$REHEARSAL\",entry_pricing=\"$ENTRY_PRICING\",exit_pricing=\"$EXIT_PRICING\",closeout_pt=\"$CLOSEOUT_PT\"} 1"
+  } | write_metrics "spx_live_${STAMP}_markers"
+}
 
 open_log() {
   # Dry runs print to the terminal; real runs append to the session log.
@@ -419,4 +468,36 @@ stop_live() {
     [ "$DRY_RUN" = 1 ] || [ "$(running "$LIVE_C")" = 0 ] || return 1
   fi
   act touch "$D/STOPPED"
+}
+
+arming_metrics() {
+  # $1 = 1 armed, 0 disarmed. The session window (from prepare.sh) bounds the dead-man
+  # alerts: no health heartbeat, or no activation, while the session should be running.
+  local start end l="session_date=\"$DATE\""
+  read -r start end <"$D/prepared-units/window" 2>/dev/null || return 0
+  {
+    echo "# HELP butterfly_spx_live_session_timers_armed Dated session timers installed by arm.sh (0 after disarm)."
+    echo "# TYPE butterfly_spx_live_session_timers_armed gauge"
+    echo "butterfly_spx_live_session_timers_armed{$l} $([ "$1" = 1 ] && echo "${#UNIT_KINDS[@]}" || echo 0)"
+    echo "# HELP butterfly_spx_live_session_window_start_seconds Scheduled activation time."
+    echo "# TYPE butterfly_spx_live_session_window_start_seconds gauge"
+    echo "butterfly_spx_live_session_window_start_seconds{$l} $start"
+    echo "# HELP butterfly_spx_live_session_window_end_seconds Ten minutes after the after-close audit."
+    echo "# TYPE butterfly_spx_live_session_window_end_seconds gauge"
+    echo "butterfly_spx_live_session_window_end_seconds{$l} $end"
+  } | write_metrics "spx_live_${STAMP}_arming"
+}
+
+health_metrics() {
+  # $1 = health.sh's exit status. The heartbeat feeds the dead-man alert: a session window
+  # with no recent health run means nothing is watching the live bot.
+  local l="session_date=\"$DATE\""
+  {
+    echo "# HELP butterfly_spx_live_health_last_run_timestamp_seconds Last health.sh run, any outcome."
+    echo "# TYPE butterfly_spx_live_health_last_run_timestamp_seconds gauge"
+    echo "butterfly_spx_live_health_last_run_timestamp_seconds{$l} $(date +%s)"
+    echo "# HELP butterfly_spx_live_health_last_exit_code health.sh exit status (0 healthy or outside the session)."
+    echo "# TYPE butterfly_spx_live_health_last_exit_code gauge"
+    echo "butterfly_spx_live_health_last_exit_code{$l} $1"
+  } | write_metrics "spx_live_${STAMP}_health"
 }

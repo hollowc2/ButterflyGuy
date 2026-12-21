@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from butterfly_guy.backtest.chain_cache import save_snapshot
 from butterfly_guy.core.config import AppConfig
@@ -31,6 +31,9 @@ from butterfly_guy.data.providers import (
 from butterfly_guy.data.schwab_client import SCHWAB_CHAIN_SYMBOLS, SCHWAB_SPOT_SYMBOLS
 from butterfly_guy.db.queries import ChainQueries, DailyBarQueries, SpotQueries
 from butterfly_guy.notify import send_async as notify
+
+if TYPE_CHECKING:
+    from butterfly_guy.services.notifier import DiscordNotifier
 
 log = get_logger(__name__)
 UNOBSERVED_SOURCE = "unobserved"  # a provider without timing metadata (shadow reads)
@@ -62,8 +65,11 @@ class OptionChainCollector:
         chain_queries: ChainQueries,
         spot_queries: SpotQueries,
         daily_bar_queries: DailyBarQueries | None = None,
+        notifier: DiscordNotifier | None = None,
     ) -> None:
         self.config = config
+        # Discord copy of the data alerts (the live bot's pager channel); None = Telegram only.
+        self.notifier = notifier
         self.schwab = schwab
         self.chain_queries = chain_queries
         self.spot_queries = spot_queries
@@ -337,6 +343,15 @@ class OptionChainCollector:
             await self._store_meta(meta)
             return count
 
+    async def _alert(self, text: str) -> None:
+        """Telegram, plus the Discord channel when one is configured. Never raises."""
+        try:
+            await notify(text)
+        except Exception as error:  # noqa: BLE001 - alerting must not break collection
+            log.warning("collector_telegram_alert_failed", error_type=type(error).__name__)
+        if self.notifier is not None and not await self.notifier.send_checked(text):
+            log.warning("collector_discord_alert_failed")
+
     async def _store_meta(self, meta: dict[str, Any]) -> None:
         underlying = self.config.strategy.underlying
         try:
@@ -346,13 +361,13 @@ class OptionChainCollector:
             if not self._meta_alert_sent:
                 self._meta_alert_sent = True
                 try:
-                    await notify(f"⚠️ {underlying} snapshot timing metadata write failed: {e}")
+                    await self._alert(f"⚠️ {underlying} snapshot timing metadata write failed: {e}")
                 except Exception:  # noqa: BLE001 - alerting must not break collection
                     pass
             return
         if self._meta_alert_sent:
             self._meta_alert_sent = False
-            await notify(f"✅ {underlying} snapshot timing metadata writes recovered.")
+            await self._alert(f"✅ {underlying} snapshot timing metadata writes recovered.")
 
     async def _sleep_until(self, deadline: dt.datetime) -> None:
         """Sleep to an absolute wall-clock deadline, measured on the monotonic clock."""
@@ -389,7 +404,7 @@ class OptionChainCollector:
                     log.warning("collector_ticks_missed", scheduled_at=deadline.isoformat(),
                                 skipped=skipped, streak=missed_streak)
                     if missed_streak >= MISSED_TICK_ALERT and not missed_alert_sent:
-                        await notify(f"⚠️ {underlying} collector missed {missed_streak} "
+                        await self._alert(f"⚠️ {underlying} collector missed {missed_streak} "
                                      "minute ticks in a row (passes overrunning their slot).")
                         missed_alert_sent = True
                 deadline = upcoming
@@ -414,14 +429,14 @@ class OptionChainCollector:
                 # After the minute's snapshot, so a once-a-day refresh never delays it.
                 await self.collect_daily_bars()
                 if alert_sent:
-                    await notify(f"✅ {underlying} data collection recovered.")
+                    await self._alert(f"✅ {underlying} data collection recovered.")
                     alert_sent = False
                 consecutive_failures = 0
             except Exception as e:
                 log.error("snapshot_failed", error=str(e))
                 consecutive_failures += 1
                 if consecutive_failures >= 3 and not alert_sent:
-                    await notify(
+                    await self._alert(
                         f"⚠️ {underlying} data collection has failed "
                         f"{consecutive_failures} times in a row. Last error: {e}"
                     )
@@ -430,7 +445,7 @@ class OptionChainCollector:
             if self._now() <= deadline:
                 missed_streak = 0
                 if missed_alert_sent:
-                    await notify(f"✅ {underlying} collector is back on its minute grid.")
+                    await self._alert(f"✅ {underlying} collector is back on its minute grid.")
                     missed_alert_sent = False
 
     async def run_loop(self) -> None:
@@ -455,14 +470,14 @@ class OptionChainCollector:
                 await self.collect_daily_bars()
                 await self.collect_snapshot()
                 if alert_sent:
-                    await notify(f"✅ {underlying} data collection recovered.")
+                    await self._alert(f"✅ {underlying} data collection recovered.")
                     alert_sent = False
                 consecutive_failures = 0
             except Exception as e:
                 log.error("snapshot_failed", error=str(e))
                 consecutive_failures += 1
                 if consecutive_failures >= 3 and not alert_sent:
-                    await notify(
+                    await self._alert(
                         f"⚠️ {underlying} data collection has failed "
                         f"{consecutive_failures} times in a row. Last error: {e}"
                     )

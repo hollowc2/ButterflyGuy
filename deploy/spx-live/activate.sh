@@ -4,10 +4,13 @@
 set -uo pipefail
 source "$(dirname "$0")/common.sh"
 open_log activation
+trap 'rc=$?; session_metrics; exit "$rc"' EXIT
 echo "=== $(ts) activation start: $LABEL $DATE"
 
 abort() {
   echo "$(ts) ABORT: $1"
+  # Tells the "armed but never activated" alert that activation ran and refused.
+  [ -e "$D/ACTIVATED" ] || act touch "$D/REFUSED"
   notify "🛑 $LABEL $DATE NOT started: $1 (paper bot untouched)"
   exit 1
 }

@@ -1,0 +1,9 @@
+[Unit]
+Description=Butterfly Guy SPX live check-in (is the next session armed?)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/butterflyguy
+UMask=0077
+TimeoutStartSec=120
+ExecStart=/opt/butterflyguy/.venv/bin/python /opt/butterflyguy/tools/spx_live_checkin.py

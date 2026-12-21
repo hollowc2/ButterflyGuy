@@ -6,6 +6,7 @@
 set -uo pipefail
 source "$(dirname "$0")/common.sh"
 open_log stop-live
+trap 'rc=$?; session_metrics; exit "$rc"' EXIT
 echo "=== $(ts) stop-live start: $LABEL $DATE"
 
 if ! state=$(running "$LIVE_C"); then

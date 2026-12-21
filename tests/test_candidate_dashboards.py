@@ -30,6 +30,7 @@ def _expressions(dashboard: dict) -> set[str]:
 
 def test_only_primary_butterfly_dashboards_remain() -> None:
     assert {path.name for path in DASHBOARDS.glob("*.json")} == {
+        "butterfly_today.json",
         "butterfly_trade_detail.json",
         "butterfly_trading.json",
         "performance.json",

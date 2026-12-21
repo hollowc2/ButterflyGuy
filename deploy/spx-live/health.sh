@@ -11,6 +11,8 @@
 # ENTRY_HALT_FAILED alerts independently of other health problems.
 set -uo pipefail
 source "$(dirname "$0")/common.sh"
+# Every run, including the quiet ones, leaves a heartbeat for the dead-man alert.
+trap 'rc=$?; health_metrics "$rc"; session_metrics; exit "$rc"' EXIT
 
 [ "$(date -u +%F)" = "$DATE" ] || exit 0
 [ -e "$D/ACTIVATED" ] || exit 0
