@@ -1,0 +1,812 @@
+{
+  "title": "Butterfly Today",
+  "uid": "butterfly-today",
+  "description": "Phone-sized glance for the SPX live pilot: is tomorrow armed, is today's session watched, what is the trade doing, what is firing. Read-only; act in thinkorswim.",
+  "tags": [
+    "options",
+    "trading",
+    "index"
+  ],
+  "links": [
+    {
+      "title": "Performance",
+      "type": "link",
+      "url": "/d/butterfly-performance/butterfly-performance?var-strategy_datasource=timescaledb-spx-live",
+      "icon": "external link",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "title": "Trading",
+      "type": "link",
+      "url": "/d/butterfly-trading/butterfly-trading?var-strategy_datasource=timescaledb-spx-live&var-underlying=SPX",
+      "icon": "external link",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    },
+    {
+      "title": "Trade Detail",
+      "type": "link",
+      "url": "/d/butterfly-trade-detail/butterfly-trade-detail?var-strategy_datasource=timescaledb-spx-live&var-underlying=SPX",
+      "icon": "external link",
+      "keepTime": false,
+      "includeVars": false,
+      "targetBlank": false
+    }
+  ],
+  "schemaVersion": 38,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Next live session",
+      "description": "Verdict of the last check-in (18:00 and 05:45 PT) for the session it checked. NOT ARMED also posts to the SPX-live Discord channel.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 4
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "ARMED",
+                  "color": "green",
+                  "index": 0
+                },
+                "0": {
+                  "text": "NOT ARMED",
+                  "color": "red",
+                  "index": 1
+                },
+                "-1": {
+                  "text": "none prepared",
+                  "color": "text",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "check-in not reporting"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "butterfly_spx_live_checkin_session_state",
+          "legendFormat": "{{session_date}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Schwab token left",
+      "description": "Time until the 7-day Schwab refresh token expires. Re-auth before it runs out; the check-in blocks a session that would outlive it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 4
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 86400
+              },
+              {
+                "color": "green",
+                "value": 172800
+              }
+            ]
+          },
+          "noValue": "unknown"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "schwab_gateway_refresh_token_expires_timestamp_seconds{job=\"schwab_gateway\"} - time()",
+          "legendFormat": "refresh token",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Latest session lifecycle",
+      "description": "Marker files of the most recently scheduled session (deploy/spx-live/). refused = preflight or activation refused to start; stopped = close-out stopped the live bot.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "yes",
+                  "color": "green",
+                  "index": 0
+                },
+                "0": {
+                  "text": "\u2014",
+                  "color": "transparent",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "no session armed yet"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "refused"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "YES",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "no",
+                        "color": "transparent",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "verify_failed"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "YES",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "no",
+                        "color": "transparent",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "entry_halt_failed"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "YES",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "no",
+                        "color": "transparent",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "butterfly_spx_live_marker and on(session_date) topk(1, butterfly_spx_live_session_window_start_seconds)",
+          "legendFormat": "{{marker}}",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Session watch",
+      "description": "Inside a session window: seconds since health.sh last ran (dead-man alert at 10 min) and whether Prometheus can scrape the live bot. The paper bot is always shown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "outside session"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 300
+                    },
+                    {
+                      "color": "red",
+                      "value": 600
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "UP",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "DOWN",
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "UP",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "DOWN",
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "time() - (butterfly_spx_live_health_last_run_timestamp_seconds and on(session_date) ((time() - butterfly_spx_live_session_window_start_seconds > 0) and on(session_date) (butterfly_spx_live_session_window_end_seconds - time() > 0)))",
+          "legendFormat": "health check age",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "up{job=\"butterfly_spx_live\"} and on() (count((time() - butterfly_spx_live_session_window_start_seconds > 0) and on(session_date) (butterfly_spx_live_session_window_end_seconds - time() > 0)) > 0)",
+          "legendFormat": "live bot",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "up{job=\"butterfly_spx\"}",
+          "legendFormat": "paper bot",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Today's SPX trade",
+      "datasource": {
+        "type": "datasource",
+        "uid": "-- Mixed --"
+      },
+      "description": "One row per book for today's Pacific date. Live P&L is broker net once fees reconcile; open trades use the latest monitored mark. Manage the position in thinkorswim.",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 5
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cost"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "P&L"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "text",
+                      "value": 0
+                    },
+                    {
+                      "color": "green",
+                      "value": 0.005
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trade"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Trade detail",
+                    "url": "/d/butterfly-trade-detail/butterfly-trade-detail?var-underlying=SPX&var-trade_id=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb-spx-live"
+          },
+          "refId": "A",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code",
+          "rawSql": "-- Live SPX trade today, by Pacific date (the DB clock is UTC). Open trades use the latest\n-- monitored fly mark; reconciled live trades use broker net P&L, as after-close.sh does.\nSELECT 'Live' AS \"Book\", t.id AS \"Trade\",\n  CASE WHEN t.id IS NULL THEN 'no trade' WHEN t.status = 'OPEN' THEN 'OPEN'\n       ELSE initcap(replace(COALESCE(t.exit_reason, t.status), '_', ' ')) END AS \"Status\",\n  left(t.direction, 1) || ' ' || t.center_strike::int || ' w' || t.wing_width AS \"Fly\",\n  (t.entry_price * 100 * t.quantity)::float AS \"Cost\",\n  (CASE\n     WHEN t.metadata->>'risk_fees_reconciled' = 'true'\n          AND t.metadata->'broker_cash_pnl'->>'net_pnl_usd' IS NOT NULL\n       THEN (t.metadata->'broker_cash_pnl'->>'net_pnl_usd')::numeric\n     ELSE (COALESCE(t.pnl, CASE WHEN t.status = 'OPEN' THEN\n             (SELECT fly_mark FROM monitoring_leg_quotes\n              WHERE trade_id = t.id AND underlying = t.underlying ORDER BY ts DESC LIMIT 1)\n             - t.entry_price END)) * 100 * t.quantity\n   END)::float AS \"P&L\"\nFROM (SELECT 1) AS one\nLEFT JOIN LATERAL (\n  SELECT * FROM butterfly_trades\n  WHERE underlying = 'SPX' AND status != 'CANCELLED'\n    AND trade_date = (NOW() AT TIME ZONE 'America/Los_Angeles')::date\n  ORDER BY entry_time DESC LIMIT 1\n) AS t ON TRUE"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "timescaledb"
+          },
+          "refId": "B",
+          "rawQuery": true,
+          "format": "table",
+          "editorMode": "code",
+          "rawSql": "-- Paper SPX trade today, by Pacific date (the DB clock is UTC). Open trades use the latest\n-- monitored fly mark; reconciled live trades use broker net P&L, as after-close.sh does.\nSELECT 'Paper' AS \"Book\", t.id AS \"Trade\",\n  CASE WHEN t.id IS NULL THEN 'no trade' WHEN t.status = 'OPEN' THEN 'OPEN'\n       ELSE initcap(replace(COALESCE(t.exit_reason, t.status), '_', ' ')) END AS \"Status\",\n  left(t.direction, 1) || ' ' || t.center_strike::int || ' w' || t.wing_width AS \"Fly\",\n  (t.entry_price * 100 * t.quantity)::float AS \"Cost\",\n  (CASE\n     WHEN t.metadata->>'risk_fees_reconciled' = 'true'\n          AND t.metadata->'broker_cash_pnl'->>'net_pnl_usd' IS NOT NULL\n       THEN (t.metadata->'broker_cash_pnl'->>'net_pnl_usd')::numeric\n     ELSE (COALESCE(t.pnl, CASE WHEN t.status = 'OPEN' THEN\n             (SELECT fly_mark FROM monitoring_leg_quotes\n              WHERE trade_id = t.id AND underlying = t.underlying ORDER BY ts DESC LIMIT 1)\n             - t.entry_price END)) * 100 * t.quantity\n   END)::float AS \"P&L\"\nFROM (SELECT 1) AS one\nLEFT JOIN LATERAL (\n  SELECT * FROM butterfly_trades\n  WHERE underlying = 'SPX' AND status != 'CANCELLED'\n    AND trade_date = (NOW() AT TIME ZONE 'America/Los_Angeles')::date\n  ORDER BY entry_time DESC LIMIT 1\n) AS t ON TRUE"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Firing alerts",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Butterfly Guy and Schwab gateway alerts firing now. Live ones also page the SPX-live Discord channel every 15 min.",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 6
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No alerts firing",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "severity"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "critical": {
+                        "text": "critical",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "warning": {
+                        "text": "warning",
+                        "color": "yellow",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "ALERTS{alertstate=\"firing\", alertname=~\"ButterflyGuy.*|SchwabGateway.*\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "alertstate": true,
+              "notify": true,
+              "project": true,
+              "instance": true
+            },
+            "indexByName": {
+              "alertname": 0,
+              "severity": 1,
+              "session_date": 2,
+              "underlying": 3,
+              "job": 4
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

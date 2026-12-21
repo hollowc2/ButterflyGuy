@@ -24,6 +24,11 @@ nothing until they are installed and Prometheus is reloaded.
    the lifecycle API is enabled, otherwise restart the Prometheus container).
 3. Confirm: `curl -s 127.0.0.1:9090/api/v1/rules | grep SPXLive` and, after the first
    check-in run, `butterfly_spx_live_checkin_last_run_timestamp_seconds` in Prometheus.
+4. Today dashboard: copy `infra/grafana/dashboards/butterfly_today.json` into the
+   provisioned dashboards directory under `/opt/monitoring/grafana/dashboards/`. The file
+   provider picks it up within 30 s, at `/d/butterfly-today` on the tailnet Grafana.
+   Its session tiles stay on "check-in not reporting" / "no session armed yet" until steps
+   1–3 are live.
 
 The test file ends in `.test.yaml` on purpose: Prometheus loads `/etc/prometheus/alerts/*.yml`,
 and a test file matching that glob would break the reload.
