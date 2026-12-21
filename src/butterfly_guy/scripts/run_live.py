@@ -92,7 +92,11 @@ from butterfly_guy.reports.live_performance import trade_pnl_dollars
 from butterfly_guy.reports.trade_accounting import trade_accounting
 from butterfly_guy.risk.risk_engine import RiskEngine
 from butterfly_guy.services.account_monitor import AccountMonitor
-from butterfly_guy.services.exit_notifications import ExitNotifications, trade_notifier
+from butterfly_guy.services.exit_notifications import (
+    ExitNotifications,
+    pages_live_channel,
+    trade_notifier,
+)
 from butterfly_guy.services.notifier import (
     AlertmanagerNotifier,
     DiscordNotifier,
@@ -1308,12 +1312,12 @@ async def main() -> None:
         tent_q = TentQueries(db)
 
         # Discord trade notifications for SPX only (paper and live).
-        # NDX/XSP stay on logs/metrics; risk warnings use Telegram.
+        # NDX/XSP stay on logs/metrics; risk warnings use Telegram, and on the live bot
+        # also its SPX-live channel (the owner's pager, 2026-12-20).
         webhook = os.environ.get("DISCORD_WEBHOOK_URL") or dotenv_values(".env").get(
             "DISCORD_WEBHOOK_URL",
             "",
         )
-        risk_notifier = TelegramNotifier(instance_role=instance_role)
         alertmanager_url = os.getenv("ALERTMANAGER_URL", "")
         critical_notifier = (
             AlertmanagerNotifier(
@@ -1329,6 +1333,12 @@ async def main() -> None:
             config.strategy.underlying, instance_role, webhook, live_webhook,
             paper_trading=config.execution.paper_trading,
         )
+        # Data and risk warnings that used to reach only Telegram also page the live
+        # channel. Paper keeps them on Telegram: they carry raw errors and are not urgent.
+        pager = notifier if pages_live_channel(
+            instance_role, paper_trading=config.execution.paper_trading
+        ) else None
+        risk_notifier = TelegramNotifier(instance_role=instance_role, discord=pager)
         exit_notifications = ExitNotifications(
             db, config.strategy.underlying, instance_role, notifier,
             enabled=config.strategy.underlying == "SPX",
@@ -1406,6 +1416,7 @@ async def main() -> None:
             chain_queries=chain_q,
             spot_queries=spot_q,
             daily_bar_queries=daily_bar_q,
+            notifier=pager,
         )
 
         # Recover any open trade and initialize daily metrics from DB

@@ -443,13 +443,15 @@ class PositionService:
             self._held_quote_recovery = None
 
     async def _send_recovery_ok(self, trade_id: int) -> None:
+        text = (
+            f"OK: position market data recovered for trade {trade_id}; "
+            "valuation-dependent exits resumed."
+        )
         try:
-            await asyncio.wait_for(notify_telegram(
-                f"OK: position market data recovered for trade {trade_id}; "
-                "valuation-dependent exits resumed."
-            ), timeout=3.0)
+            await asyncio.wait_for(notify_telegram(text), timeout=3.0)
         except Exception as notify_error:
             log.warning("position_market_data_telegram_alert_failed", error=str(notify_error))
+        await self._notify_discord_copy(text, context="position_market_data_recovered")
 
     async def _monitor_loop(
         self,
@@ -1482,8 +1484,10 @@ class PositionService:
                         net_pnl_dollars=settlement.net_pnl_dollars,
                     )
                     if pending_alerted:
-                        await notify_telegram(
-                            f"OK: broker cash settlement posted for trade {trade.trade_id}."
+                        text = f"OK: broker cash settlement posted for trade {trade.trade_id}."
+                        await notify_telegram(text)
+                        await self._notify_discord_copy(
+                            text, context="broker_cash_settlement_posted"
                         )
                     return settlement
             except SettlementEvidenceError:
@@ -1743,10 +1747,9 @@ class PositionService:
         if getattr(self, "_operator_exit_alerted_at", None) is not None:
             self._operator_exit_alerted_at = None
             clear_readiness("operator_exit_unpersisted")
-            await self._best_effort(
-                "operator_exit_saved_telegram",
-                notify_telegram(f"OK: trade {trade.trade_id}: exit handoff saved."),
-            )
+            text = f"OK: trade {trade.trade_id}: exit handoff saved."
+            await self._best_effort("operator_exit_saved_telegram", notify_telegram(text))
+            await self._notify_discord_copy(text, context="operator_exit_saved")
         return True
 
     async def _announce_operator_exit(self, trade: TradeRecord, reason: str) -> bool:
@@ -1922,6 +1925,22 @@ class PositionService:
                 ),
             )
 
+    async def _notify_discord_copy(self, text: str, *, context: str) -> None:
+        """Discord copy of a notice that used to reach only Telegram. Never raises.
+
+        Recovery notices follow their alerts, which already go to both channels.
+        """
+        if not self.notifier:
+            return
+        try:
+            await asyncio.wait_for(self.notifier.notify_text(text), timeout=5.0)
+        except Exception as notify_error:
+            log.warning(
+                "position_discord_notice_failed",
+                context=context,
+                error_type=type(notify_error).__name__,
+            )
+
     async def _best_effort(self, name: str, operation: Awaitable[Any]) -> tuple[bool, Any]:
         """Await non-critical DB telemetry; log and count failures, never raise.
 
@@ -1975,9 +1994,9 @@ class PositionService:
             )
             if not self._telemetry_alerted:
                 clear_readiness("position_telemetry_unavailable")
-                await notify_telegram(
-                    f"OK: position DB writes recovered for trade {self._telemetry_trade_id}."
-                )
+                text = f"OK: position DB writes recovered for trade {self._telemetry_trade_id}."
+                await notify_telegram(text)
+                await self._notify_discord_copy(text, context="position_telemetry_recovered")
         return True, result
 
     async def _exit_mark_parity_report(

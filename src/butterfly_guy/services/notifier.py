@@ -364,11 +364,18 @@ class DiscordNotifier:
 
 
 class TelegramNotifier:
-    """Sends risk notifications through the existing Telegram notify helper."""
+    """Sends risk notifications through the existing Telegram notify helper.
 
-    def __init__(self, instance_role: str | None = None) -> None:
+    With `discord`, each warning is also posted there: the live bot passes its SPX-live
+    channel, the owner's pager (2026-12-20), so a Telegram outage cannot hide it.
+    """
+
+    def __init__(
+        self, instance_role: str | None = None, discord: DiscordNotifier | None = None,
+    ) -> None:
         # A paper and a live bot share the Telegram chat; the role tells them apart.
         self.prefix = f"[{instance_role.upper()}] " if instance_role else ""
+        self.discord = discord
 
     async def notify_consecutive_loss_warning(
         self,
@@ -389,6 +396,8 @@ class TelegramNotifier:
             from butterfly_guy.notify import send as send_telegram
         except ModuleNotFoundError:
             log.warning("telegram_notify_unavailable")
-            return
-        if not send_telegram(msg):
-            log.warning("telegram_post_failed", context="consecutive_loss_warning")
+        else:
+            if not send_telegram(msg):
+                log.warning("telegram_post_failed", context="consecutive_loss_warning")
+        if self.discord is not None and not await self.discord.send_checked(msg):
+            log.warning("discord_post_failed", context="consecutive_loss_warning")
