@@ -1,0 +1,12 @@
+[Unit]
+Description=SPX live check-in at 18:00 (next session) and 05:45 (last warning) Pacific
+
+[Timer]
+OnCalendar=*-*-* 18:00:00 America/Los_Angeles
+OnCalendar=*-*-* 05:45:00 America/Los_Angeles
+AccuracySec=1min
+Persistent=false
+Unit=spx-live-checkin.service
+
+[Install]
+WantedBy=timers.target

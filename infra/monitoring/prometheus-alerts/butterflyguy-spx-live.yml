@@ -1,0 +1,98 @@
+# Reviewable copy of /opt/monitoring/prometheus-alerts/butterflyguy-spx-live.yml on Helios.
+# Merely adding or editing this file does not install or reload the live rules.
+#
+# Every rule carries instance_role="live", so the existing Alertmanager route sends it to the
+# SPX-live Discord channel (the owner's single pager, 2026-12-20) and repeats it every 15 min.
+#
+# The session rules read Prometheus textfile metrics written by deploy/spx-live/ (node
+# exporter textfile collector) and tools/spx_live_checkin.py:
+#   butterfly_spx_live_session_window_{start,end}_seconds, ..._session_timers_armed  (arm.sh)
+#   butterfly_spx_live_health_last_run_timestamp_seconds                            (health.sh)
+#   butterfly_spx_live_marker{marker=...}                                     (every script)
+#   butterfly_spx_live_checkin_last_run_timestamp_seconds                       (check-in)
+groups:
+  - name: butterflyguy-spx-live
+    rules:
+      - alert: ButterflyGuySPXLiveRestarted
+        expr: changes(process_start_time_seconds{job="butterfly_spx_live"}[15m]) > 0
+        labels:
+          project: butterflyguy
+          notify: discord
+          instance_role: live
+          underlying: SPX
+          severity: critical
+        annotations:
+          summary: "SPX live process restarted; verify reconciliation and position adoption"
+
+      # Dead-man: inside an armed session's window, health.sh has not run for 10 min. Then
+      # nothing would report a crashed or halted live bot holding a fly.
+      - alert: ButterflyGuySPXLiveHealthCheckSilent
+        expr: >-
+          (
+            (time() - butterfly_spx_live_session_window_start_seconds > 300)
+            and on(session_date) (butterfly_spx_live_session_window_end_seconds - time() > 0)
+            and on(session_date) (butterfly_spx_live_session_timers_armed > 0)
+          )
+          unless on(session_date)
+          (time() - butterfly_spx_live_health_last_run_timestamp_seconds < 600)
+        labels:
+          project: butterflyguy
+          notify: discord
+          instance_role: live
+          underlying: SPX
+          severity: critical
+        annotations:
+          summary: "SPX live {{ $labels.session_date }}: the session health check has not run for 10+ min"
+          description: >-
+            Nothing is watching the live bot. Check ToS for an open fly, then on Helios:
+            systemctl --user list-timers 'spx-live-*' and the session's status.sh.
+
+      # The session was armed, but 10 min after the scheduled activation neither activation
+      # nor a refusal happened: the timer never fired (the 2026-12-15 failure, caught live).
+      - alert: ButterflyGuySPXLiveDidNotActivate
+        expr: >-
+          (
+            (time() - butterfly_spx_live_session_window_start_seconds > 600)
+            and on(session_date) (butterfly_spx_live_session_window_end_seconds - time() > 0)
+            and on(session_date) (butterfly_spx_live_session_timers_armed > 0)
+          )
+          unless on(session_date)
+          (max by (session_date) (butterfly_spx_live_marker{marker=~"activated|refused"}) == 1)
+        labels:
+          project: butterflyguy
+          notify: discord
+          instance_role: live
+          underlying: SPX
+          severity: critical
+        annotations:
+          summary: "SPX live {{ $labels.session_date }}: armed, but activation never ran"
+          description: >-
+            No ACTIVATED or REFUSED marker 10 min after the scheduled activation. Run the
+            session's status.sh on Helios; activate by hand only with the owner present.
+
+      # The check-in runs at 18:00 and 05:45 PT every day; 13 h without a run means the next
+      # NOT ARMED warning would never come.
+      - alert: ButterflyGuySPXLiveCheckinMissing
+        expr: time() - butterfly_spx_live_checkin_last_run_timestamp_seconds > 13 * 3600
+        for: 10m
+        labels:
+          project: butterflyguy
+          notify: discord
+          instance_role: live
+          underlying: SPX
+          severity: warning
+        annotations:
+          summary: "SPX live check-in has not run for 13+ h"
+          description: "systemctl --user status spx-live-checkin.timer spx-live-checkin.service on Helios."
+
+      - alert: ButterflyGuySPXLiveCheckinMetricAbsent
+        expr: absent(butterfly_spx_live_checkin_last_run_timestamp_seconds)
+        for: 14h
+        labels:
+          project: butterflyguy
+          notify: discord
+          instance_role: live
+          underlying: SPX
+          severity: warning
+        annotations:
+          summary: "SPX live check-in metric is missing (check-in or textfile collector not running)"

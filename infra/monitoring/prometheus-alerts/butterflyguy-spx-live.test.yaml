@@ -1,0 +1,135 @@
+# promtool test rules butterflyguy-spx-live.test.yaml
+# Synthetic session: activation at 10 min (600 s), window ends at 10 h (36000 s).
+rule_files:
+  - butterflyguy-spx-live.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Health runs every minute for 20 min, then stops: silent from 30 min on (10 min stale).
+  - interval: 1m
+    input_series:
+      - series: 'butterfly_spx_live_session_window_start_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '600x120'
+      - series: 'butterfly_spx_live_session_window_end_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '36000x120'
+      - series: 'butterfly_spx_live_session_timers_armed{session_date="2027-03-09",job="nodes"}'
+        values: '7x120'
+      - series: 'butterfly_spx_live_health_last_run_timestamp_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '0+60x20 1200x100'
+      - series: 'butterfly_spx_live_marker{session_date="2027-03-09",job="nodes",marker="activated"}'
+        values: '0x10 1x110'
+      - series: 'butterfly_spx_live_marker{session_date="2027-03-09",job="nodes",marker="refused"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ButterflyGuySPXLiveHealthCheckSilent
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: ButterflyGuySPXLiveHealthCheckSilent
+        exp_alerts:
+          - exp_labels:
+              session_date: "2027-03-09"
+              job: nodes
+              project: butterflyguy
+              notify: discord
+              instance_role: live
+              underlying: SPX
+              severity: critical
+            exp_annotations:
+              summary: "SPX live 2027-03-09: the session health check has not run for 10+ min"
+              description: "Nothing is watching the live bot. Check ToS for an open fly, then on Helios: systemctl --user list-timers 'spx-live-*' and the session's status.sh."
+      # Activated at 10 min, so no did-not-activate alert.
+      - eval_time: 40m
+        alertname: ButterflyGuySPXLiveDidNotActivate
+        exp_alerts: []
+
+  # Armed, health fine, but neither ACTIVATED nor REFUSED: the activation timer never fired.
+  - interval: 1m
+    input_series:
+      - series: 'butterfly_spx_live_session_window_start_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '600x60'
+      - series: 'butterfly_spx_live_session_window_end_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '36000x60'
+      - series: 'butterfly_spx_live_session_timers_armed{session_date="2027-03-09",job="nodes"}'
+        values: '7x60'
+      - series: 'butterfly_spx_live_health_last_run_timestamp_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '0+60x60'
+      - series: 'butterfly_spx_live_marker{session_date="2027-03-09",job="nodes",marker="activated"}'
+        values: '0x60'
+      - series: 'butterfly_spx_live_marker{session_date="2027-03-09",job="nodes",marker="refused"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ButterflyGuySPXLiveDidNotActivate
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ButterflyGuySPXLiveDidNotActivate
+        exp_alerts:
+          - exp_labels:
+              session_date: "2027-03-09"
+              job: nodes
+              project: butterflyguy
+              notify: discord
+              instance_role: live
+              underlying: SPX
+              severity: critical
+            exp_annotations:
+              summary: "SPX live 2027-03-09: armed, but activation never ran"
+              description: "No ACTIVATED or REFUSED marker 10 min after the scheduled activation. Run the session's status.sh on Helios; activate by hand only with the owner present."
+      - eval_time: 25m
+        alertname: ButterflyGuySPXLiveHealthCheckSilent
+        exp_alerts: []
+
+  # A refused activation (preflight failed) is not "did not activate"; a disarmed session
+  # (timers_armed 0) raises nothing at all.
+  - interval: 1m
+    input_series:
+      - series: 'butterfly_spx_live_session_window_start_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '600x60'
+      - series: 'butterfly_spx_live_session_window_end_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '36000x60'
+      - series: 'butterfly_spx_live_session_timers_armed{session_date="2027-03-09",job="nodes"}'
+        values: '7x60'
+      - series: 'butterfly_spx_live_health_last_run_timestamp_seconds{session_date="2027-03-09",job="nodes"}'
+        values: '0+60x60'
+      - series: 'butterfly_spx_live_marker{session_date="2027-03-09",job="nodes",marker="activated"}'
+        values: '0x60'
+      - series: 'butterfly_spx_live_marker{session_date="2027-03-09",job="nodes",marker="refused"}'
+        values: '0x10 1x50'
+      - series: 'butterfly_spx_live_session_window_start_seconds{session_date="2027-03-10",job="nodes"}'
+        values: '600x60'
+      - series: 'butterfly_spx_live_session_window_end_seconds{session_date="2027-03-10",job="nodes"}'
+        values: '36000x60'
+      - series: 'butterfly_spx_live_session_timers_armed{session_date="2027-03-10",job="nodes"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ButterflyGuySPXLiveDidNotActivate
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ButterflyGuySPXLiveHealthCheckSilent
+        exp_alerts: []
+
+  # The check-in last ran at 0 s: no alert at 12 h, alert (after for: 10m) at 13 h 30 min.
+  - interval: 5m
+    input_series:
+      - series: 'butterfly_spx_live_checkin_last_run_timestamp_seconds{job="nodes"}'
+        values: '0x200'
+    alert_rule_test:
+      - eval_time: 12h
+        alertname: ButterflyGuySPXLiveCheckinMissing
+        exp_alerts: []
+      - eval_time: 13h30m
+        alertname: ButterflyGuySPXLiveCheckinMissing
+        exp_alerts:
+          - exp_labels:
+              job: nodes
+              project: butterflyguy
+              notify: discord
+              instance_role: live
+              underlying: SPX
+              severity: warning
+            exp_annotations:
+              summary: "SPX live check-in has not run for 13+ h"
+              description: "systemctl --user status spx-live-checkin.timer spx-live-checkin.service on Helios."
