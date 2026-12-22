@@ -279,7 +279,8 @@ async def test_intermittent_missing_held_leg_degrades_then_recovers_without_brok
     assert service.schwab.mock_calls == []
     # Recovery is only announced once it has held; the loop ends before that.
     assert telegram_notify.call_count == 1
-    assert monitor_log.warning.call_count == 1
+    warnings = [c.args[0] for c in monitor_log.warning.call_args_list]
+    assert warnings.count("position_market_data_degraded") == 1
     assert monitor_log.error.call_count == 1
     set_readiness(None)
 
@@ -297,7 +298,8 @@ async def test_prolonged_outage_reminders_are_rate_limited_and_reset_on_recovery
     service = _service([incomplete] * 10 + [complete] + [incomplete] * 3 + [complete])
     service.state_machine.evaluate.side_effect = None
     service.state_machine.evaluate.return_value = None
-    service.notifier = MagicMock(notify_text=AsyncMock())
+    service.error_notifier = MagicMock(notify_text=AsyncMock())
+    service.config.execution.paper_trading = True
     times = iter([0, 2, 4, 59, 60, 61, 299, 300, 301, 600, 601, 700, 702, 760, 761])
     clock = [0.0]
     helper = SimpleNamespace(
@@ -323,7 +325,7 @@ async def test_prolonged_outage_reminders_are_rate_limited_and_reset_on_recovery
     telegram = AsyncMock(return_value=True)
     if notification_fails:
         # Initial alert succeeds; prolonged alerts must not stop monitoring.
-        service.notifier.notify_text.side_effect = [None] + [TimeoutError()] * 3 + [None, None]
+        service.error_notifier.notify_text.side_effect = [None, *([TimeoutError()] * 3), None, None]
         telegram.side_effect = [True] + [TimeoutError()] * 3 + [True, True, True, True]
     with (
         patch("butterfly_guy.services.position_service.is_market_open", return_value=True),
@@ -347,7 +349,8 @@ async def test_prolonged_outage_reminders_are_rate_limited_and_reset_on_recovery
         "unusable_quotes" if fallback else "disabled",
     }
     assert all(e["held_legs"][-1]["strike"] == HELD_STRIKES[-1] for e in prolonged)
-    messages = [c.args[0] for c in telegram.await_args_list]
+    messages = [c.args[0] for c in service.error_notifier.notify_text.await_args_list]
+    telegram.assert_not_awaited()
     # The flap at t=700 follows a recovery at t=601 that had not held for 120s, so it is
     # one incident: a single initial alert, three reminders, and no premature "OK".
     assert len(messages) == 4

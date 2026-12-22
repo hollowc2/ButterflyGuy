@@ -1,9 +1,4 @@
-"""Notices that used to reach only Telegram also reach Discord (pager decision 2026-12-20).
-
-Telegram silently dropped every bot message from 2026-11-20 to 12-15. The live bot's
-collector and risk warnings now also go to its SPX-live channel, and recovery notices
-follow their alerts, which already went to both.
-"""
+"""Operational notices use the shared errors channel, with urgent Telegram copies."""
 
 from __future__ import annotations
 
@@ -40,11 +35,11 @@ def _collector(notifier):
 
 
 @pytest.mark.asyncio
-async def test_collector_alert_goes_to_telegram_and_discord():
+async def test_collector_alert_goes_only_to_errors_discord():
     discord = MagicMock(send_checked=AsyncMock(return_value=True))
     with patch.object(collector_module, "notify", AsyncMock(return_value=True)) as telegram:
         await _collector(discord)._alert("⚠️ SPX data collection has failed 3 times")
-    telegram.assert_awaited_once_with("⚠️ SPX data collection has failed 3 times")
+    telegram.assert_not_awaited()
     discord.send_checked.assert_awaited_once_with("⚠️ SPX data collection has failed 3 times")
 
 
@@ -64,12 +59,12 @@ async def test_collector_alert_survives_both_channels_failing():
 
 
 @pytest.mark.asyncio
-async def test_consecutive_loss_warning_copies_to_discord():
+async def test_consecutive_loss_warning_goes_only_to_errors_discord():
     discord = MagicMock(send_checked=AsyncMock(return_value=True))
     with patch("butterfly_guy.notify.send", return_value=False) as telegram:
         await TelegramNotifier(instance_role="live", discord=discord) \
             .notify_consecutive_loss_warning("SPX", 5, [-100.0, -90.0])
-    telegram.assert_called_once()
+    telegram.assert_not_called()
     text = discord.send_checked.await_args.args[0]
     assert text.startswith("⚠️ [LIVE] SPX RISK WARNING") and "5 consecutive losses" in text
 
@@ -87,6 +82,9 @@ async def test_consecutive_loss_warning_without_discord_is_unchanged():
 async def test_market_data_recovery_notice_follows_alert_to_discord():
     service = PositionService.__new__(PositionService)
     service.notifier = MagicMock(notify_text=AsyncMock())
+    service.error_notifier = MagicMock(notify_text=AsyncMock())
+    service.config = MagicMock()
+    service.config.execution.paper_trading = False
     with patch(
         "butterfly_guy.services.position_service.notify_telegram",
         new=AsyncMock(return_value=True),
@@ -94,13 +92,27 @@ async def test_market_data_recovery_notice_follows_alert_to_discord():
         await service._send_recovery_ok(42)
     text = telegram.await_args.args[0]
     assert text.startswith("OK: position market data recovered for trade 42")
-    service.notifier.notify_text.assert_awaited_once_with(text)
+    service.error_notifier.notify_text.assert_awaited_once_with(text)
+    service.notifier.notify_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_discord_copy_never_raises():
     service = PositionService.__new__(PositionService)
-    service.notifier = MagicMock(notify_text=AsyncMock(side_effect=RuntimeError("boom")))
+    service.error_notifier = MagicMock(notify_text=AsyncMock(side_effect=RuntimeError("boom")))
     await service._notify_discord_copy("OK", context="test")
-    service.notifier = None
+    service.error_notifier = None
     await service._notify_discord_copy("OK", context="test")
+
+
+@pytest.mark.asyncio
+async def test_critical_telegram_independent_of_discord_failure():
+    service = PositionService.__new__(PositionService)
+    service.error_notifier = MagicMock(notify_text=AsyncMock(side_effect=RuntimeError("down")))
+    service.notifier = MagicMock(notify_text=AsyncMock())
+    with patch("butterfly_guy.services.position_service.notify_telegram",
+               new=AsyncMock(return_value=True)) as telegram:
+        await service._notify_incident("critical", context="test", critical=True)
+    telegram.assert_awaited_once_with("critical")
+    service.error_notifier.notify_text.assert_awaited_once_with("critical")
+    service.notifier.notify_text.assert_not_awaited()

@@ -923,23 +923,26 @@ def test_session_template_aborts_at_the_date_gate(session):
     assert session.calls() == []
 
 
-def test_notify_posts_only_to_the_live_webhook():
+def test_notify_never_uses_paper_trade_webhook():
     source = (SCRIPTS / "notify.py").read_text()
-    assert 'get("DISCORD_WEBHOOK_URL_SPX_LIVE")' in source
-    assert 'get("DISCORD_WEBHOOK_URL")' not in source
+    assert '"DISCORD_WEBHOOK_URL_SPX_LIVE"' in source
+    assert '"DISCORD_ERROR_WEBHOOK_URL"' in source
+    assert '"DISCORD_WEBHOOK_URL"' not in source
     assert textwrap.dedent(source).count("urlopen(") == 1
 
 
 @pytest.mark.parametrize(
-    ("critical", "discord_ok", "telegram_ok"),
-    [(False, True, True), (True, True, True), (True, False, True), (True, True, False)],
+    ("critical", "error", "discord_ok", "telegram_ok"),
+    [(False, False, True, True), (False, True, True, True), (True, False, True, True),
+     (True, False, False, True), (True, False, True, False)],
 )
-def test_critical_notice_copies_to_telegram(monkeypatch, critical, discord_ok, telegram_ok):
+def test_critical_notice_copies_to_telegram(monkeypatch, critical, error, discord_ok, telegram_ok):
     spec = importlib.util.spec_from_file_location("live_notice", SCRIPTS / "notify.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "dotenv_values", lambda _: {
         "DISCORD_WEBHOOK_URL_SPX_LIVE": "https://live.example/webhook",
+        "DISCORD_ERROR_WEBHOOK_URL": "https://errors.example/webhook",
         "DISCORD_WEBHOOK_URL": "https://paper.example/webhook",
         "TELEGRAM_BOT_TOKEN": "fake-token",
         "TELEGRAM_CHAT_ID": "fake-chat",
@@ -954,10 +957,14 @@ def test_critical_notice_copies_to_telegram(monkeypatch, critical, discord_ok, t
     monkeypatch.setattr(module, "send_telegram", telegram)
 
     argv = ["Notice"]
+    if error:
+        argv.append("--error")
     if critical:
         argv.append("--critical")
     assert module.main(argv) == (0 if discord_ok else 1)
-    assert discord.call_args.args[0].full_url == "https://live.example/webhook"
+    assert discord.call_args.args[0].full_url == (
+        "https://errors.example/webhook" if critical or error else "https://live.example/webhook"
+    )
     if critical:
         telegram.assert_called_once_with("Notice", bot_token="fake-token", chat_id="fake-chat")
     else:

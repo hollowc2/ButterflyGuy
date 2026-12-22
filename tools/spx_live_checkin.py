@@ -264,12 +264,13 @@ def write_metrics(directory: Path, now: dt.datetime, day: dt.date | None, state:
         pass
 
 
-def post(env_file: Path, message: str) -> bool:
+def post(env_file: Path, message: str, *, error: bool = False) -> bool:
     from dotenv import dotenv_values
 
-    url = dotenv_values(env_file).get("DISCORD_WEBHOOK_URL_SPX_LIVE")
+    key = "DISCORD_ERROR_WEBHOOK_URL" if error else "DISCORD_WEBHOOK_URL_SPX_LIVE"
+    url = dotenv_values(env_file).get(key)
     if not url:
-        print("DISCORD_WEBHOOK_URL_SPX_LIVE missing", file=sys.stderr)
+        print(f"{key} missing", file=sys.stderr)
         return False
     try:
         request = urllib.request.Request(
@@ -334,7 +335,7 @@ def main(argv: Sequence[str] | None = None, runner: Runner = run) -> int:
     print(message)
     if args.dry_run:
         return 0
-    discord_accepted = post(args.env_file, message)
+    discord_accepted = post(args.env_file, message, error=state == NOT_ARMED)
     if state == NOT_ARMED and not post_telegram(args.env_file, message):
         print("critical Telegram copy failed", file=sys.stderr)
     return 0 if discord_accepted else 1

@@ -88,13 +88,13 @@ from butterfly_guy.execution.order_manager import (
     matches_underlying as _matches_underlying,
 )
 from butterfly_guy.gateway_client.shadow import ShadowComparingMarketDataProvider
+from butterfly_guy.notify import send_async as notify_telegram
 from butterfly_guy.reports.live_performance import trade_pnl_dollars
 from butterfly_guy.reports.trade_accounting import trade_accounting
 from butterfly_guy.risk.risk_engine import RiskEngine
 from butterfly_guy.services.account_monitor import AccountMonitor
 from butterfly_guy.services.exit_notifications import (
     ExitNotifications,
-    pages_live_channel,
     trade_notifier,
 )
 from butterfly_guy.services.notifier import (
@@ -1311,9 +1311,7 @@ async def main() -> None:
         daily_bar_q = DailyBarQueries(db)
         tent_q = TentQueries(db)
 
-        # Discord trade notifications for SPX only (paper and live).
-        # NDX/XSP stay on logs/metrics; risk warnings use Telegram, and on the live bot
-        # also its SPX-live channel (the owner's pager, 2026-12-20).
+        # SPX trade receipts and operational alerts use distinct destinations.
         webhook = os.environ.get("DISCORD_WEBHOOK_URL") or dotenv_values(".env").get(
             "DISCORD_WEBHOOK_URL",
             "",
@@ -1333,12 +1331,19 @@ async def main() -> None:
             config.strategy.underlying, instance_role, webhook, live_webhook,
             paper_trading=config.execution.paper_trading,
         )
-        # Data and risk warnings that used to reach only Telegram also page the live
-        # channel. Paper keeps them on Telegram: they carry raw errors and are not urgent.
-        pager = notifier if pages_live_channel(
-            instance_role, paper_trading=config.execution.paper_trading
-        ) else None
-        risk_notifier = TelegramNotifier(instance_role=instance_role, discord=pager)
+        error_webhook = os.environ.get("DISCORD_ERROR_WEBHOOK_URL") or dotenv_values(
+            ".env"
+        ).get("DISCORD_ERROR_WEBHOOK_URL", "")
+        role = instance_role or ("paper" if config.execution.paper_trading else "live")
+        error_notifier = (
+            DiscordNotifier(
+                error_webhook,
+                prefix=f"**ButterflyGuy · {config.strategy.underlying} · {role.upper()}**\n",
+            ) if error_webhook else None
+        )
+        if error_notifier is None:
+            log.warning("discord_error_webhook_not_configured")
+        risk_notifier = TelegramNotifier(instance_role=instance_role, discord=error_notifier)
         exit_notifications = ExitNotifications(
             db, config.strategy.underlying, instance_role, notifier,
             enabled=config.strategy.underlying == "SPX",
@@ -1349,7 +1354,7 @@ async def main() -> None:
         # Account warnings use Discord for every asset, independently of trade alerts.
         account_monitor = AccountMonitor(
             db, schwab, config.account_monitor,
-            DiscordNotifier(webhook) if webhook else None,
+            error_notifier,
         ) if config.should_monitor_account else None
 
         # Classify today's market regime (must precede TradeService construction);
@@ -1408,6 +1413,7 @@ async def main() -> None:
             tent_queries=tent_q,
             notifier=notifier,
             market_data=market_data,
+            error_notifier=error_notifier,
         )
 
         collector = OptionChainCollector(
@@ -1416,7 +1422,7 @@ async def main() -> None:
             chain_queries=chain_q,
             spot_queries=spot_q,
             daily_bar_queries=daily_bar_q,
-            notifier=pager,
+            notifier=error_notifier,
         )
 
         # Recover any open trade and initialize daily metrics from DB
@@ -1617,8 +1623,13 @@ async def main() -> None:
             task_group_failed = True
             for exc in eg.exceptions:
                 log.error("task_group_error", error=str(exc))
-                if notifier:
-                    await notifier.notify_error(str(exc), context="TaskGroup")
+                if error_notifier:
+                    await error_notifier.notify_error(str(exc), context="TaskGroup")
+                if not config.execution.paper_trading:
+                    await notify_telegram(
+                        f"CRITICAL: ButterflyGuy {config.strategy.underlying} {role.upper()} "
+                        f"TaskGroup failed: {exc}"
+                    )
     finally:
         set_readiness("shutting_down")
         try:

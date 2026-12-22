@@ -87,7 +87,7 @@ def run(
     if monkeypatch is not None:
         monkeypatch.setattr(checkin, "token_expiry", lambda url: token)
         monkeypatch.setattr(
-            checkin, "post", lambda env_file, message: posts.append(message) or True
+            checkin, "post", lambda env_file, message, **kwargs: posts.append(message) or True
         )
 
         def record_telegram(_env_file, message):
@@ -217,7 +217,7 @@ def test_morning_posts_only_when_not_armed(host, monkeypatch):
 def test_checkin_critical_copy_is_independent_of_discord(host, monkeypatch):
     prepare(host)
     monkeypatch.setattr(checkin, "token_expiry", lambda url: None)
-    monkeypatch.setattr(checkin, "post", lambda env_file, message: False)
+    monkeypatch.setattr(checkin, "post", lambda env_file, message, **kwargs: False)
     telegram_posts = []
     monkeypatch.setattr(
         checkin, "post_telegram", lambda env_file, message: telegram_posts.append(message) or True,
@@ -228,7 +228,7 @@ def test_checkin_critical_copy_is_independent_of_discord(host, monkeypatch):
 
 def test_failed_post_fails_the_unit(host, monkeypatch):
     monkeypatch.setattr(checkin, "token_expiry", lambda url: None)
-    monkeypatch.setattr(checkin, "post", lambda env_file, message: False)
+    monkeypatch.setattr(checkin, "post", lambda env_file, message, **kwargs: False)
     assert run(host) == 1
 
 
