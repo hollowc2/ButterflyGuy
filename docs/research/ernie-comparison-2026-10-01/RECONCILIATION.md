@@ -28,7 +28,10 @@ those observations helped design the rule.
 Placement, trend-indicator direction, and mechanical GEX/round-number trigger
 comparisons did not establish a replacement that beat their baseline in both halves.
 They do not evaluate Ernie's discretionary trading performance. Width changes and
-Time Warp remain proposals in the historical plan, not approved implementations.
+Time Warp were proposals in the historical plan. The subsequent December 7
+Time Warp replay rejected the two-fly strategy. See the
+[December 22 closeout](../spx-1dte-eod-2026-11-12.md#december-22-status--time-warp-follow-up)
+for the closed research decision and deferred execution diagnostic.
 
 ## Distinct datasets and source versions
 

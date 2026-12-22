@@ -91,6 +91,9 @@ Current decision and verification records:
 - [Prospective v2 registration and activation](research/spx-prospective-v2-activation-2026-10-01.md).
 - [Ernie comparison reconciliation](research/ernie-comparison-2026-10-01/RECONCILIATION.md),
   including the rejected H-TR1 result and historical provenance limits.
+- [SPX 1-DTE and Time Warp decision](research/spx-1dte-eod-2026-11-12.md):
+  research closed after negative single- and two-fly results. The three-fill
+  execution comparison is deferred as an optional diagnostic.
 
 ## Reviews and agent handoffs
 
