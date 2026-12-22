@@ -1,0 +1,35 @@
+{
+  "code_commit": "156e177113f25ba189ff60bf7b2f2c43c18435f3",
+  "effective_session": "2026-11-27",
+  "original_manifest_sha256": "ce7144c24d3f0620b45501b224eaf55d5c0431be81285a5df11bcebe87d779db",
+  "owner_approval": "2026-12-22: Register a narrow early-close amendment and resume chronologically under existing criteria.",
+  "preserved_ledgers": {
+    "daily_runs.jsonl": {
+      "bytes": 33364,
+      "records": 39,
+      "sha256": "a30add18ff58ca1120e438dd23e46313ba4a24b6748d7be7a8eaa510c85442ce"
+    },
+    "deferred_runs.jsonl": {
+      "bytes": 46704,
+      "records": 56,
+      "sha256": "e5a87ab91e04b2c206bb588965250dab5c0333acd43c52c2f27fb03b8c442dc9"
+    },
+    "trades.jsonl": {
+      "bytes": 140328,
+      "records": 38,
+      "sha256": "7e29f209f249e3c1e3f52d02b450f4a9615492a89d51ae7c192c6f9c06cb50f3"
+    }
+  },
+  "registered_at": "2026-12-22T19:18:54.061531+00:00",
+  "scope": "Scheduled cash-market close determines the final-hour data threshold and minutes remaining; official settlement is still required. Preserve all original ledger records, deferrals, configuration, decision rules and endpoint. Resume at first deferred session. Previously observed negative interim results were known at registration.",
+  "source_changes": {
+    "src/butterfly_guy/backtest/prospective_execution.py": {
+      "after": "f3ef9666f96838480ede212996e178e69caa1e46dee05df49dd886913fda0036",
+      "before": "b781a776f634379c559091a618d67f007fd3545321795fc0aedfd0e0bf43903e"
+    },
+    "src/butterfly_guy/backtest/simulation_engine.py": {
+      "after": "8a723f906c8f4a95332f6559fca1a7fa1e0a04fb1c9c070cf9f177eeacfcabfc",
+      "before": "ba97b6a11532f9540ce30f98e60bb47d627e07aa70e01b8bb08e0154c6eb0218"
+    }
+  }
+}
