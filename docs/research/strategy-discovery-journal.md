@@ -2421,3 +2421,38 @@ of 0.50, the one setting that met it there, was pre-registered as a sensitivity 
 Conclusion: stop. No forward test of SVI-mark arming is warranted. If arming on mark noise
 is to be revisited, a peak threshold or multi-poll confirmation with its own
 pre-registration is the cheaper route.
+
+## 2026-12-22 — Closeout of the 2026-11-23 SPX placement study (retrospective)
+
+The November study compared VIX-anchored placement against two price-based rules,
+retaining VIX-dependent widths, gap direction, the configured entry window and exits.
+Each rule independently selected its first qualifying entry, including days the VIX
+baseline skipped. `TARGET_COST` removed the center anchor while preserving the original
+cost cap and reward/risk minimum. `PRICE_RR_7_12` removed the anchor and selected the
+candidate closest to 10R within a 7–12R mark-based band.
+
+| Dataset | Sessions | VIX trades / stressed net | Target cost trades / stressed net | Price 7–12R trades / stressed net |
+|---|---:|---:|---:|---:|
+| ThetaData development (2022-01-03 → 2024-06-28) | 585 | 362 / −$11,200 | 581 / −$41,502 | 585 / −$36,727 |
+| ThetaData validation (2026-03-17 → 2026-09-25) | 128 | 128 / +$6,237 | 128 / +$6,011 | 128 / +$582 |
+| Recorded Schwab (2026-03-17 → 2026-09-25) | 131 | 123 / +$14,277 | 124 / +$5,949 | 124 / +$8,231 |
+
+The 219 additional target-cost trades on VIX-skip days lost $25,639 stressed in
+development; the 223 additional 7–12R trades lost $19,161. Both replacement rules
+underperformed the VIX baseline on all three samples and failed the study's evidence
+criteria. The two 2026 samples overlap in dates. All samples were previously inspected,
+and selected entries use marks with modeled execution costs. The replay does not model
+limit-order fill probability or cross-day risk state. The later SVI study also found
+2026 vendor spot/quote timing differences, so the independently recorded Schwab results
+are important corroboration.
+
+**Decision.** Close the study and retain VIX placement. No strategy change is supported
+by these replacement rules. The original results were recovered and all 13 files listed
+in the two output hash manifests verified on 2026-12-22. The nine original registry
+records have been restored verbatim, retaining their original dates, stages and hashes.
+The study was not rerun during closeout.
+
+Evidence resides locally in `reports/research/spx-placement-20261123/` (HTML report,
+summary, paired daily P&L, frozen plans and runners, per-dataset result JSON and trade
+ledgers). The experimental runner and tests are preserved at commit `73f87a5` on
+`archive/spx-placement-study-20261123`.
