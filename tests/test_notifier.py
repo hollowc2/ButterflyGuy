@@ -146,6 +146,24 @@ def test_telegram_send_logs_rejection_and_transport_errors_without_token(monkeyp
     assert "fake-token" not in str(log.mock_calls)
 
 
+def test_telegram_send_can_use_explicit_host_credentials(monkeypatch):
+    import butterfly_guy.notify as notify
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "different-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "different-chat")
+    urlopen = MagicMock()
+    urlopen.return_value.__enter__.return_value.status = 200
+    monkeypatch.setattr(notify.urllib.request, "urlopen", urlopen)
+
+    assert notify.send("critical notice", bot_token="host-token", chat_id="host-chat")
+    request = urlopen.call_args.args[0]
+    assert request.full_url == "https://api.telegram.org/bothost-token/sendMessage"
+    assert json.loads(request.data) == {"chat_id": "host-chat", "text": "critical notice"}
+    urlopen.reset_mock()
+    assert not notify.send("critical notice", bot_token="", chat_id="")
+    urlopen.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_telegram_senders_log_missing_configuration(monkeypatch):
     import butterfly_guy.notify as notify

@@ -242,12 +242,14 @@ act() {
 }
 
 notify() {
-  if act "$PY" "$D/notify.py" "$1"; then
+  if act "$PY" "$D/notify.py" "$@"; then
     return 0
   fi
   echo "$(ts) notify failed"
   return 1
 }
+
+notify_critical() { notify "$1" --critical; }
 
 compose() {
   local extra_env=()

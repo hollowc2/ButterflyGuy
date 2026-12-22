@@ -9,7 +9,7 @@ REASON=""
 # A failed full preflight (activation's ExecStartPre) means activate.sh never runs: REFUSED
 # tells the "armed but never activated" alert that the session was refused, not missed.
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then
-  notify "⚠️ $LABEL $DATE preflight failed${REASON:+: $REASON}; check $D/preflight.log. No automatic bypass or forced stop." || true
+  notify_critical "⚠️ $LABEL $DATE preflight failed${REASON:+: $REASON}; check $D/preflight.log. No automatic bypass or forced stop." || true
   [ "${1:-}" = --early ] || [ -e "$D/ACTIVATED" ] || touch "$D/REFUSED"
 fi; session_metrics' EXIT
 echo "$(ts) $LABEL $DATE preflight${1:+ $1}"

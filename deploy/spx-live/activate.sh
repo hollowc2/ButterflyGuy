@@ -11,7 +11,7 @@ abort() {
   echo "$(ts) ABORT: $1"
   # Tells the "armed but never activated" alert that activation ran and refused.
   [ -e "$D/ACTIVATED" ] || act touch "$D/REFUSED"
-  notify "🛑 $LABEL $DATE NOT started: $1 (paper bot untouched)"
+  notify_critical "🛑 $LABEL $DATE NOT started: $1 (paper bot untouched)"
   exit 1
 }
 
@@ -76,12 +76,12 @@ if [ -n "$fail" ]; then
   act touch "$D/VERIFY_FAILED"
   if [ "$halt_rc" = 0 ] && live_flat_for_stop; then
     if stop_live; then
-      notify "🛑 $LABEL $DATE failed verification ($fail). Live container stopped; paper untouched. Log: $D/activation.log"
+      notify_critical "🛑 $LABEL $DATE failed verification ($fail). Live container stopped; paper untouched. Log: $D/activation.log"
     else
-      notify "🚨 $LABEL $DATE failed verification ($fail) AND the live container did not stop ($entries). Check Helios now: $D/activation.log"
+      notify_critical "🚨 $LABEL $DATE failed verification ($fail) AND the live container did not stop ($entries). Check Helios now: $D/activation.log"
     fi
   else
-    notify "🚨 $LABEL $DATE failed verification ($fail), and it could not be shown flat with entries drained, so the live container was LEFT RUNNING to manage any position; $entries. Check ToS and Helios now; stop it once flat with $D/stop-live.sh. Log: $D/activation.log"
+    notify_critical "🚨 $LABEL $DATE failed verification ($fail), and it could not be shown flat with entries drained, so the live container was LEFT RUNNING to manage any position; $entries. Check ToS and Helios now; stop it once flat with $D/stop-live.sh. Log: $D/activation.log"
   fi
   exit 1
 fi

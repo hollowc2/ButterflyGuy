@@ -65,7 +65,7 @@ done
 if [ -n "$bad" ]; then
   rollback
   echo "$(date -u +%FT%T.%6N+00:00) ARM FAILED and rolled back: $bad" >>"$D/owner-approval.log"
-  notify "🛑 $LABEL $DATE arming FAILED and was rolled back: $bad" || true
+  notify_critical "🛑 $LABEL $DATE arming FAILED and was rolled back: $bad" || true
   die "a timer did not schedule ($bad); rolled back, nothing armed"
 fi
 

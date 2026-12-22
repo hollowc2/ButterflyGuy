@@ -32,3 +32,36 @@ nothing until they are installed and Prometheus is reloaded.
 
 The test file ends in `.test.yaml` on purpose: Prometheus loads `/etc/prometheus/alerts/*.yml`,
 and a test file matching that glob would break the reload.
+
+## Critical Telegram delivery
+
+The shared Alertmanager on Helios also routes `project="butterflyguy"`,
+`severity="critical"` to `butterflyguy-critical-telegram` using ButterflyGuyBot.
+Discord remains the primary pager. The Telegram route is first in the root route's
+children, with `continue: true`, so every existing Discord route still runs.
+Warning alerts and unrelated projects keep their existing routing.
+
+The Alertmanager config lives at `/opt/monitoring/alertmanager/alertmanager.yml`.
+The Telegram receiver uses private file references under its existing secrets mount:
+
+```yaml
+name: butterflyguy-critical-telegram
+telegram_configs:
+  - bot_token_file: /etc/alertmanager/secrets/butterflyguy-telegram-token
+    chat_id_file: /etc/alertmanager/secrets/butterflyguy-telegram-chat-id
+    send_resolved: true
+    parse_mode: ""
+```
+
+The corresponding route groups by project, alert name, severity, instance role,
+underlying, job and session date, with a 10-second group wait, 1-minute group
+interval and 15-minute repeat interval. The two credential files are mode 0600,
+owned by the Alertmanager runtime user, and use the same configured bot and chat as
+ButterflyGuy's host `.env`. Keep their contents out of Git and tool output.
+
+After owner-approved routing changes, validate the proposed config with `amtool
+check-config` and `amtool config routes test` for an SPX-live critical alert, a paper
+critical alert, a live warning and an unrelated project before reloading Alertmanager.
+Verify `alertmanager_config_last_reload_successful` and delivery counters at its
+`/metrics` endpoint. With owner approval, a clearly labeled, short-lived test alert
+through `/api/v2/alerts` verifies both the Telegram and existing Discord recipients.

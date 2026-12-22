@@ -29,6 +29,15 @@ session window, armed timers and the health heartbeat. They feed the Today dashb
 the dead-man alerts in `infra/monitoring/`. Writes are atomic and best effort; a missing
 directory turns them off and never fails a script.
 
+Direct safety notices use `notify_critical` for a secondary ButterflyGuyBot Telegram
+copy in addition to the live Discord webhook. This covers refused activation,
+failed verification, unsafe or unsuccessful stops, unresolved entry halts, overdue
+verification and potential unmanaged positions. The independent check-in also
+copies `NOT ARMED` to Telegram. Delivery status and retries continue to follow the
+Discord result; Telegram failures are logged separately. Prometheus and
+application critical alerts use the separate Alertmanager route documented in
+[`infra/monitoring/README.md`](../../infra/monitoring/README.md).
+
 Every evidence capture uses a fresh container temporary directory, preserving earlier
 captures. Close-out still attempts its guarded stop if an export, log capture or paired
 report fails. It returns nonzero for those failures, a failed stop, or an unaccepted
