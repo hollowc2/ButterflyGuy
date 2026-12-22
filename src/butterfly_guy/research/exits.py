@@ -35,7 +35,7 @@ from butterfly_guy.research.market import FlyPath, et_us
 
 REGULAR_CLOSE = dt.time(16, 0)
 # Data must reach this long before the scheduled close: on a regular session that is
-# SimulationEngine's MIN_END_OF_DAY_DATA_TIME, 15:00 (a test pins the equality).
+# SimulationEngine's regular-session cutoff, 15:00 (a test pins the equality).
 END_OF_DAY_DATA_LEAD = dt.timedelta(hours=1)
 HELD = "cash_settled"
 INCOMPLETE = "incomplete_data"

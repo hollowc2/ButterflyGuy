@@ -400,10 +400,13 @@ def test_end_of_data_exit_applies_exit_slippage_and_commission(monkeypatch):
     assert result.pnl == pytest.approx(0.874)
 
 
-def test_held_to_close_butterfly_uses_settlement_intrinsic_value(monkeypatch):
-    date = dt.date(2026, 7, 2)
-    entry_time = dt.datetime(2026, 7, 2, 10, 0, tzinfo=simulation_engine.EASTERN)
-    exit_time = dt.datetime(2026, 7, 2, 15, 59, tzinfo=simulation_engine.EASTERN)
+@pytest.mark.parametrize(("date", "last_hour"), [
+    (dt.date(2026, 7, 2), 15),
+    (dt.date(2026, 11, 27), 12),
+])
+def test_held_to_close_butterfly_uses_settlement_intrinsic_value(monkeypatch, date, last_hour):
+    entry_time = dt.datetime.combine(date, dt.time(10), simulation_engine.EASTERN)
+    exit_time = dt.datetime.combine(date, dt.time(last_hour, 59), simulation_engine.EASTERN)
     candidate = ButterflyCandidate(
         direction="CALL",
         wing_width=10,

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,7 @@ from butterfly_guy.backtest.execution_accounting import price_frozen_trade
 from butterfly_guy.backtest.prospective_execution import (
     EXECUTABLE_MODELS,
     MIDPOINT_MODEL,
+    CohortError,
     CohortSpec,
     LedgerConflictError,
     ManifestDriftError,
@@ -19,7 +22,9 @@ from butterfly_guy.backtest.prospective_execution import (
     daily_runs_path,
     deferred_runs_path,
     leg_provenance,
+    load_manifest,
     manifest_drift,
+    sha256_path,
     read_jsonl,
     record_session,
     summarize_cohort,
@@ -936,3 +941,50 @@ def test_existing_cohort_accounting_results_are_preserved():
     )
     assert summary["models"] == recorded["models"]
     assert summary["breakdowns"] == recorded["breakdowns"]
+
+
+def test_registered_amendment_preserves_original_ledger_and_requires_new_revision(tmp_path):
+    cohort_dir, manifest, repo = _cohort(tmp_path)
+    record_session(cohort_dir=cohort_dir, manifest=manifest, outcome=_session(START),
+                   repo_root=repo, command="update")
+    effective = START + dt.timedelta(days=1)
+    record_session(cohort_dir=cohort_dir, manifest=manifest,
+                   outcome=SessionOutcome(session_date=effective, status="incomplete_data",
+                                          detail="early close"),
+                   repo_root=repo, command="update")
+    original_manifest = (cohort_dir / "manifest.json").read_bytes()
+    preserved = {}
+    for path in (trades_path(cohort_dir), daily_runs_path(cohort_dir), deferred_runs_path(cohort_dir)):
+        data = path.read_bytes()
+        preserved[path.name] = {"bytes": len(data), "records": len(data.splitlines()),
+                                "sha256": hashlib.sha256(data).hexdigest()}
+    changed = repo / TRACKED
+    changed.write_text("amended implementation")
+    amendment = {
+        "original_manifest_sha256": hashlib.sha256(original_manifest).hexdigest(),
+        "owner_approval": "approved mechanical correction",
+        "effective_session": effective.isoformat(),
+        "code_commit": "amended-commit",
+        "source_changes": {
+            TRACKED: {"before": manifest["source_hashes"][TRACKED], "after": sha256_path(changed)}
+        },
+        "preserved_ledgers": preserved,
+    }
+    (cohort_dir / "amendment.json").write_text(json.dumps(amendment))
+    amended = load_manifest(cohort_dir)
+    assert manifest_drift(amended, repo) == []
+    assert verify_cohort(cohort_dir, repo) == []
+    record_session(cohort_dir=cohort_dir, manifest=amended, outcome=_session(effective),
+                   repo_root=repo, command="update")
+    assert verify_cohort(cohort_dir, repo) == []
+    assert (cohort_dir / "manifest.json").read_bytes() == original_manifest
+    rows = read_jsonl(trades_path(cohort_dir))
+    assert rows[0]["git_commit"] == manifest["git"]["commit"]
+    assert rows[1]["git_commit"] == "amended-commit"
+    with pytest.raises(CohortError, match="before the registered amendment"):
+        record_session(cohort_dir=cohort_dir, manifest=amended, outcome=_session(START),
+                       repo_root=repo, command="update")
+    path = trades_path(cohort_dir)
+    path.write_bytes(path.read_bytes().replace(b'"CALL"', b'"PUT"', 1))
+    with pytest.raises(CohortError, match="original ledger prefix changed"):
+        load_manifest(cohort_dir)
