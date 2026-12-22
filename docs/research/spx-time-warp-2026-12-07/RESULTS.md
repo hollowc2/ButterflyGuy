@@ -250,5 +250,11 @@ He enters on Fidelity's web tool, one fly per order, with the put side first.
   but no plausible fill level makes the trade positive. On 0DTE flies, the 2026-10-28
   limit-entry study found below-mid limits fill mostly on the days that go badly.
 
-**Open item:** pull 2026-12-07 SPXW 1DTE quotes (15:40–15:50) once the Theta Terminal is up,
-and place his three fills against bid, ask and mid. This is research only.
+**Closed December 22, 2026 — owner decision.** Time Warp is removed from the active research
+backlog. The three-fill comparison is deferred as an optional execution diagnostic because the
+local archive lacks December 7 quotes and the Theta Terminal is offline. If revisited, obtain
+SPXW quotes for December 7, 15:40–15:50 ET, for the two December 8 expiry flies and the
+December 11 expiry put fly (exact strikes still needed). Compare the reported fills with the
+synthetic spread bid, ask and mid. The comparison remains unverified and does not change the
+registered rejection. Reopening the strategy would require representative execution evidence
+and a fresh evaluation design.
