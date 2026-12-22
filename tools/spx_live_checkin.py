@@ -186,24 +186,27 @@ def token_expiry(prometheus_url: str) -> float | None:
 
 def describe(session: Session, token_expires: float | None) -> str:
     settings = session.settings
+    rehearsal = settings.get("REHEARSAL") == "1"
     if settings.get("OBSERVE") == "1":
-        mode = "OBSERVE (entries blocked)"
+        mode = "**Mode**  Observe · Entries blocked"
     else:
-        entries = settings.get("ENTRY_PRICING") or "mid_walk"
-        exits = settings.get("EXIT_PRICING") or "mid_walk"
-        mode = f"{entries} entries, {exits} exits"
+        entries = settings.get("ENTRY_PRICING") or ("ask" if rehearsal else "mid_walk")
+        exits = settings.get("EXIT_PRICING") or ("bid_ladder" if rehearsal else "mid_walk")
+        entry_label = entries.replace("_", "-").capitalize()
+        exit_label = exits.replace("_", "-").capitalize()
+        mode = f"**Pricing**  Entry {entry_label} · Exit {exit_label}"
     image = settings.get("CAND", "")[7:19] or "?"
     parts = [
+        f"**Schedule**  {settings.get('ACTIVATE_PT', '06:35')}–"
+        f"{settings.get('CLOSEOUT_PT', '13:45')} PT",
         mode,
-        f"image {image}",
-        f"activation {settings.get('ACTIVATE_PT', '06:35')} PT",
-        f"close-out {settings.get('CLOSEOUT_PT', '13:45')} PT",
-        f"{session.installed}/{len(KINDS)} timers",
+        f"**Timers**  {session.installed}/{len(KINDS)} enabled",
+        f"**Image**  `{image}`",
     ]
     if token_expires is not None:
         expiry = dt.datetime.fromtimestamp(token_expires, PACIFIC)
-        parts.append(f"Schwab token expires {expiry:%a %m-%d %H:%M} PT")
-    return ", ".join(parts)
+        parts.append(f"**Schwab token**  Expires {expiry:%a, %b %d · %H:%M} PT")
+    return "\n".join(parts)
 
 
 def verdict(
@@ -218,15 +221,17 @@ def verdict(
         d for d in releases.glob(f"spx-live-{day:%Y%m%d}-*") if (d / "session.env").exists()
     )
     if not dirs:
-        return NONE, f"📅 No {label} session prepared; paper only."
+        return NONE, f"📅 **SPX Live — PAPER ONLY**\n{day:%a, %b %d, %Y}\nNo live session prepared."
     sessions = [check_session(d, day, unit_dir, runner, token_expires) for d in dirs]
     armed = [s for s in sessions if s.installed]
     others = [s.name for s in sessions if not s.installed]
     if len(armed) == 1 and not armed[0].problems:
-        note = f" (also prepared, not armed: {', '.join(others)})" if others else ""
+        session = armed[0]
+        title = "SPX Rehearsal" if session.settings.get("REHEARSAL") == "1" else "SPX Live"
+        note = f"\n**Other prepared sessions**  {len(others)}" if others else ""
         return ARMED, (
-            f"✅ {label} ARMED: {describe(armed[0], token_expires)}. "
-            f"{armed[0].name}{note}"
+            f"✅ **{title} — ARMED**\n{day:%a, %b %d, %Y}\n"
+            f"{describe(session, token_expires)}{note}"
         )
     target = armed[0] if len(armed) == 1 else sessions[-1]
     problems = list(target.problems)
