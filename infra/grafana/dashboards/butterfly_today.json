@@ -379,7 +379,7 @@
       "id": 4,
       "type": "stat",
       "title": "Session watch",
-      "description": "Inside a session window: seconds since health.sh last ran (dead-man alert at 10 min) and whether Prometheus can scrape the live bot. The paper bot is always shown.",
+      "description": "Live pilot only. The latest session state follows its schedule and lifecycle markers. While an activated session awaits a confirmed stop, show the age of its health check and the live bot scrape status. An unexpected running live bot is also shown.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -419,7 +419,7 @@
               }
             ]
           },
-          "noValue": "outside session"
+          "noValue": "live status unavailable"
         },
         "overrides": [
           {
@@ -498,15 +498,55 @@
                   {
                     "type": "value",
                     "options": {
-                      "1": {
-                        "text": "UP",
-                        "color": "green",
+                      "-1": {
+                        "text": "NOT ARMED",
+                        "color": "red",
                         "index": 0
                       },
                       "0": {
-                        "text": "DOWN",
-                        "color": "red",
+                        "text": "IDLE",
+                        "color": "text",
                         "index": 1
+                      },
+                      "1": {
+                        "text": "ARMED \u00b7 waiting",
+                        "color": "green",
+                        "index": 2
+                      },
+                      "2": {
+                        "text": "ACTIVATION PENDING",
+                        "color": "yellow",
+                        "index": 3
+                      },
+                      "3": {
+                        "text": "VERIFIED",
+                        "color": "green",
+                        "index": 4
+                      },
+                      "4": {
+                        "text": "STOPPED",
+                        "color": "text",
+                        "index": 5
+                      },
+                      "5": {
+                        "text": "REFUSED",
+                        "color": "red",
+                        "index": 6
+                      },
+                      "6": {
+                        "text": "ATTENTION",
+                        "color": "red",
+                        "index": 7
+                      },
+                      "7": {
+                        "text": "ACTIVATION OVERDUE",
+                        "color": "red",
+                        "index": 8
+                      },
+                      "8": {
+                        "text": "ARMED \u00b7 metrics missing",
+                        "color": "yellow",
+                        "index": 9
                       }
                     }
                   }
@@ -522,8 +562,20 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "refId": "C",
+          "expr": "(max((butterfly_spx_live_marker{marker=~\"verify_failed|entry_halt_failed\"} == 1) and on(session_date) topk(1, butterfly_spx_live_session_window_start_seconds)) * 6)\nor (max((butterfly_spx_live_marker{marker=\"refused\"} == 1) and on(session_date) topk(1, butterfly_spx_live_session_window_start_seconds)) * 5)\nor (max((butterfly_spx_live_marker{marker=\"stopped\"} == 1) and on(session_date) topk(1, butterfly_spx_live_session_window_start_seconds)) * 4)\nor (max((butterfly_spx_live_marker{marker=\"verified\"} == 1) and on(session_date) topk(1, butterfly_spx_live_session_window_start_seconds)) * 3)\nor (max((butterfly_spx_live_marker{marker=\"activated\"} == 1) and on(session_date) topk(1, butterfly_spx_live_session_window_start_seconds)) * 2)\nor (max((butterfly_spx_live_checkin_session_state == 0) and on(session_date) topk(1, butterfly_spx_live_session_window_start_seconds)) - 1)\nor (max((butterfly_spx_live_session_timers_armed == 0) and on(session_date) topk(1, butterfly_spx_live_session_window_start_seconds)) - 1)\nor (max((time() - topk(1, butterfly_spx_live_session_window_start_seconds) > 600) and on(session_date) (butterfly_spx_live_session_timers_armed > 0)) * 0 + 7)\nor (max((topk(1, butterfly_spx_live_session_window_start_seconds) <= time()) and on(session_date) (butterfly_spx_live_session_timers_armed > 0)) * 0 + 2)\nor (max((topk(1, butterfly_spx_live_session_window_start_seconds) > time()) and on(session_date) (butterfly_spx_live_session_timers_armed > 0)) * 0 + 1)\nor (max(butterfly_spx_live_checkin_session_state == 0) - 1)\nor (max(butterfly_spx_live_checkin_session_state == 1) * 8)\nor (vector(0))",
+          "legendFormat": "live session",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
           "refId": "A",
-          "expr": "time() - (butterfly_spx_live_health_last_run_timestamp_seconds and on(session_date) ((time() - butterfly_spx_live_session_window_start_seconds > 0) and on(session_date) (butterfly_spx_live_session_window_end_seconds - time() > 0)))",
+          "expr": "(time() - butterfly_spx_live_health_last_run_timestamp_seconds) and on(session_date) ((butterfly_spx_live_marker{marker=\"activated\"} == 1) unless on(session_date) (butterfly_spx_live_marker{marker=\"stopped\"} == 1))",
           "legendFormat": "health check age",
           "instant": true,
           "range": false,
@@ -535,20 +587,8 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "up{job=\"butterfly_spx_live\"} and on() (count((time() - butterfly_spx_live_session_window_start_seconds > 0) and on(session_date) (butterfly_spx_live_session_window_end_seconds - time() > 0)) > 0)",
+          "expr": "((up{job=\"butterfly_spx_live\"} or on() vector(0)) and on() (count((butterfly_spx_live_marker{marker=\"activated\"} == 1) unless on(session_date) (butterfly_spx_live_marker{marker=\"stopped\"} == 1)) > 0)) or on() (up{job=\"butterfly_spx_live\"} == 1)",
           "legendFormat": "live bot",
-          "instant": true,
-          "range": false,
-          "format": "time_series"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "refId": "C",
-          "expr": "up{job=\"butterfly_spx\"}",
-          "legendFormat": "paper bot",
           "instant": true,
           "range": false,
           "format": "time_series"
