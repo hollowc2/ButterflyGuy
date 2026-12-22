@@ -11,7 +11,7 @@ echo "=== $(ts) stop-live start: $LABEL $DATE"
 
 if ! state=$(running "$LIVE_C"); then
   echo "$(ts) FAILED: Docker could not list containers; nothing was stopped"
-  notify "🚨 $LABEL $DATE: stop-live FAILED: Docker could not say whether the live container is running; nothing was halted or stopped. Check Helios: $D/stop-live.log"
+  notify_critical "🚨 $LABEL $DATE: stop-live FAILED: Docker could not say whether the live container is running; nothing was halted or stopped. Check Helios: $D/stop-live.log"
   exit 1
 fi
 if [ "$state" = 0 ]; then
@@ -20,7 +20,7 @@ if [ "$state" = 0 ]; then
 fi
 refuse() {
   echo "$(ts) REFUSED: $1 (FORCE=1 to override)"
-  notify "⚠️ $LABEL $DATE: stop-live REFUSED, live container left running to manage any position; $1. Log: $D/stop-live.log"
+  notify_critical "⚠️ $LABEL $DATE: stop-live REFUSED, live container left running to manage any position; $1. Log: $D/stop-live.log"
   exit 1
 }
 if [ "${FORCE:-0}" != 1 ]; then
@@ -37,9 +37,13 @@ act save_logs "$D" || echo "$(ts) saving container logs FAILED"
 target=$LIVE_ID
 [ "${FORCE:-0}" = 1 ] && target=""
 if stop_live "$target"; then
-  notify "⏹️ $LABEL $DATE: live container stopped by operator${FORCE:+ (FORCE=$FORCE)}; paper untouched."
+  if [ "${FORCE:-0}" = 1 ]; then
+    notify_critical "⏹️ $LABEL $DATE: live container stopped by operator (FORCE=1); paper untouched."
+  else
+    notify "⏹️ $LABEL $DATE: live container stopped by operator${FORCE:+ (FORCE=$FORCE)}; paper untouched."
+  fi
 else
-  notify "🚨 $LABEL $DATE: stop-live did not stop the live container${STOP_FAIL:+: $STOP_FAIL}. Check Helios: $D/stop-live.log"
+  notify_critical "🚨 $LABEL $DATE: stop-live did not stop the live container${STOP_FAIL:+: $STOP_FAIL}. Check Helios: $D/stop-live.log"
   exit 1
 fi
 echo "=== $(ts) stop-live done"

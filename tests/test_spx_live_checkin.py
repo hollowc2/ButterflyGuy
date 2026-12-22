@@ -81,12 +81,21 @@ def arm(host, session):
         (host.unit_dir / unit.name).write_bytes(unit.read_bytes())
 
 
-def run(host, now=EVENING, mode="auto", monkeypatch=None, posts=None, token=None):
+def run(
+    host, now=EVENING, mode="auto", monkeypatch=None, posts=None, token=None, telegram_posts=None,
+):
     if monkeypatch is not None:
         monkeypatch.setattr(checkin, "token_expiry", lambda url: token)
         monkeypatch.setattr(
             checkin, "post", lambda env_file, message: posts.append(message) or True
         )
+
+        def record_telegram(_env_file, message):
+            if telegram_posts is not None:
+                telegram_posts.append(message)
+            return True
+
+        monkeypatch.setattr(checkin, "post_telegram", record_telegram)
     return checkin.main(
         [
             "--releases", str(host.releases),
@@ -189,13 +198,32 @@ def test_evening_before_a_weekend_is_silent_but_heartbeats(host, monkeypatch):
 
 def test_morning_posts_only_when_not_armed(host, monkeypatch):
     posts: list[str] = []
+    telegram_posts: list[str] = []
     session = prepare(host)
-    assert run(host, now=MORNING, monkeypatch=monkeypatch, posts=posts) == 0
+    assert run(
+        host, now=MORNING, monkeypatch=monkeypatch, posts=posts, telegram_posts=telegram_posts,
+    ) == 0
     assert len(posts) == 1
     assert posts[0].startswith("⏰ Last check before the 06:20 PT preflight. 🚨")
+    assert telegram_posts == posts
     arm(host, session)
-    assert run(host, now=MORNING, monkeypatch=monkeypatch, posts=posts) == 0
+    assert run(
+        host, now=MORNING, monkeypatch=monkeypatch, posts=posts, telegram_posts=telegram_posts,
+    ) == 0
     assert len(posts) == 1
+    assert len(telegram_posts) == 1
+
+
+def test_checkin_critical_copy_is_independent_of_discord(host, monkeypatch):
+    prepare(host)
+    monkeypatch.setattr(checkin, "token_expiry", lambda url: None)
+    monkeypatch.setattr(checkin, "post", lambda env_file, message: False)
+    telegram_posts = []
+    monkeypatch.setattr(
+        checkin, "post_telegram", lambda env_file, message: telegram_posts.append(message) or True,
+    )
+    assert run(host) == 1
+    assert len(telegram_posts) == 1 and "NOT ARMED" in telegram_posts[0]
 
 
 def test_failed_post_fails_the_unit(host, monkeypatch):

@@ -1,16 +1,49 @@
-"""Post one message to the live SPX Discord channel (decision D6: never paper's webhook)."""
+"""Post to live SPX Discord, with a secondary Telegram copy for critical notices."""
+import argparse
 import json
 import sys
 import urllib.request
 
 from dotenv import dotenv_values
 
-url = dotenv_values("/opt/butterflyguy/.env").get("DISCORD_WEBHOOK_URL_SPX_LIVE")
-if not url:
-    sys.exit("DISCORD_WEBHOOK_URL_SPX_LIVE missing")
-request = urllib.request.Request(
-    url,
-    data=json.dumps({"content": sys.argv[1][:2000]}).encode(),
-    headers={"Content-Type": "application/json", "User-Agent": "butterflyguy-spx-live"},
-)
-urllib.request.urlopen(request, timeout=15)
+from butterfly_guy.notify import send as send_telegram
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("message")
+    parser.add_argument("--critical", action="store_true")
+    args = parser.parse_args(argv)
+
+    config = dotenv_values("/opt/butterflyguy/.env")
+    url = config.get("DISCORD_WEBHOOK_URL_SPX_LIVE")
+    discord_accepted = False
+    if url:
+        try:
+            request = urllib.request.Request(
+                url,
+                data=json.dumps({"content": args.message[:2000]}).encode(),
+                headers={"Content-Type": "application/json", "User-Agent": "butterflyguy-spx-live"},
+            )
+            with urllib.request.urlopen(request, timeout=15) as response:
+                discord_accepted = 200 <= response.status < 300
+        except (OSError, ValueError) as exc:
+            # A transport error can contain the webhook URL. Log the class only.
+            print(f"discord post failed: {type(exc).__name__}", file=sys.stderr)
+    else:
+        print("DISCORD_WEBHOOK_URL_SPX_LIVE missing", file=sys.stderr)
+
+    if args.critical and not send_telegram(
+        args.message[:4000],
+        bot_token=config.get("TELEGRAM_BOT_TOKEN") or "",
+        chat_id=config.get("TELEGRAM_CHAT_ID") or "",
+    ):
+        print("critical Telegram copy failed", file=sys.stderr)
+
+    # Preserve the Discord acceptance contract used by the session scripts for
+    # retries and deduplication. Telegram is an independent secondary copy.
+    return 0 if discord_accepted else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

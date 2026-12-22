@@ -9,6 +9,7 @@ America/Los_Angeles, every day.
   session prepared". Nights before a non-trading day post nothing.
 - Morning: for today's session, posts only when it is prepared but NOT ARMED: a last
   warning before the 06:20 PT preflight.
+- NOT ARMED also sends a secondary copy to Telegram.
 
 It checks the session independently of the session's own scripts: the release directory
 (`spx-live-<YYYYMMDD>-<sha7>`), its checksums, each dated timer (installed, identical to
@@ -270,17 +271,29 @@ def post(env_file: Path, message: str) -> bool:
     if not url:
         print("DISCORD_WEBHOOK_URL_SPX_LIVE missing", file=sys.stderr)
         return False
-    request = urllib.request.Request(
-        url,
-        data=json.dumps({"content": message[:2000]}).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": "butterflyguy-spx-live"},
-    )
     try:
-        urllib.request.urlopen(request, timeout=15)
-    except OSError as exc:
+        request = urllib.request.Request(
+            url,
+            data=json.dumps({"content": message[:2000]}).encode(),
+            headers={"Content-Type": "application/json", "User-Agent": "butterflyguy-spx-live"},
+        )
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return 200 <= response.status < 300
+    except (OSError, ValueError) as exc:
         print(f"discord post failed: {type(exc).__name__}", file=sys.stderr)
         return False
-    return True
+
+
+def post_telegram(env_file: Path, message: str) -> bool:
+    from dotenv import dotenv_values
+
+    from butterfly_guy.notify import send
+
+    config = dotenv_values(env_file)
+    return send(
+        message[:4000], bot_token=config.get("TELEGRAM_BOT_TOKEN") or "",
+        chat_id=config.get("TELEGRAM_CHAT_ID") or "",
+    )
 
 
 def main(argv: Sequence[str] | None = None, runner: Runner = run) -> int:
@@ -321,7 +334,10 @@ def main(argv: Sequence[str] | None = None, runner: Runner = run) -> int:
     print(message)
     if args.dry_run:
         return 0
-    return 0 if post(args.env_file, message) else 1
+    discord_accepted = post(args.env_file, message)
+    if state == NOT_ARMED and not post_telegram(args.env_file, message):
+        print("critical Telegram copy failed", file=sys.stderr)
+    return 0 if discord_accepted else 1
 
 
 if __name__ == "__main__":

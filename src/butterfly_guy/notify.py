@@ -38,10 +38,16 @@ def _telegram_description(body: bytes | str) -> str | None:
     return str(description)[:200] if description else None
 
 
-def send(message: str) -> bool:
-    """Send a Telegram message. Returns True on success, False on failure."""
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+def send(
+    message: str, *, bot_token: str | None = None, chat_id: str | None = None,
+) -> bool:
+    """Send a Telegram message using explicit credentials or the process environment.
+
+    Returns True on success, False on failure.
+    """
+    token = os.environ.get("TELEGRAM_BOT_TOKEN") if bot_token is None else bot_token
+    if chat_id is None:
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
 
     if not token or not chat_id:
         log.warning("telegram_not_configured")
@@ -49,9 +55,10 @@ def send(message: str) -> bool:
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = json.dumps({"chat_id": chat_id, "text": message}).encode()
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-
     try:
+        req = urllib.request.Request(
+            url, data=payload, headers={"Content-Type": "application/json"},
+        )
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status == 200
     except urllib.error.HTTPError as exc:

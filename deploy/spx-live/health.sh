@@ -125,7 +125,7 @@ if [ "$halt_unresolved" = 1 ]; then
   if [ ! -e "$halt_alerted" ] || [ "$halt_since" -ge $(( ${ALERT_REPEAT_MIN:-15} * 60 )) ]; then
     halt_repeat=""
     [ -e "$halt_alerted" ] && halt_repeat=" STILL UNRESOLVED after $(( halt_since / 60 )) min."
-    if notify "🚨 $LABEL $DATE: live entries may still be ENABLED: activation failed verification and could not halt them.$halt_repeat Stop live once flat ($D/stop-live.sh), or halt entries by hand and remove $D/ENTRY_HALT_FAILED. Log: $D/health.log"; then
+    if notify_critical "🚨 $LABEL $DATE: live entries may still be ENABLED: activation failed verification and could not halt them.$halt_repeat Stop live once flat ($D/stop-live.sh), or halt entries by hand and remove $D/ENTRY_HALT_FAILED. Log: $D/health.log"; then
       date +%s >"$halt_alerted"
     fi
   fi
@@ -162,8 +162,10 @@ if [ "$unmanaged" = 1 ]; then
   else
     held="$LIVE_DB may hold an OPEN live fly that nothing is managing"
   fi
-  notify "🚨 $LABEL $DATE: $fail; $held.$repeat Check ToS and Helios now. Log: $D/health.log" || exit 1
+  notify_critical "🚨 $LABEL $DATE: $fail; $held.$repeat Check ToS and Helios now. Log: $D/health.log" || exit 1
   date +%s >"$alerted"
+elif [ "$verification_overdue" = 1 ]; then
+  notify_critical "🚨 $LABEL $DATE health: $fail. Log: $D/health.log" || exit 1
 else
   notify "⚠️ $LABEL $DATE health: $fail. Log: $D/health.log" || exit 1
 fi

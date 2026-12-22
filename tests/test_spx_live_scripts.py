@@ -7,6 +7,7 @@ so the scripts run end to end with no Docker, Schwab or database.
 from __future__ import annotations
 
 import datetime as dt
+import importlib.util
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -211,6 +213,7 @@ else:
         f'#!/bin/sh\n[ "$1" != "-c" ] || exec {sys.executable} "$@"\n'
         f'echo "$2" >> {tmp_path}/notify-attempts.log\n'
         '[ "${FAKE_NOTIFY_FAIL:-0}" != 1 ] || exit 1\n'
+        f'[ "${{3:-}}" != "--critical" ] || echo "$2" >> {tmp_path}/notify-critical.log\n'
         f'echo "$2" >> {tmp_path}/notify.log\n'
     )
     for path in bin_dir.iterdir():
@@ -252,6 +255,7 @@ else:
         state_path = tmp_path / "state.json"
         calls_path = tmp_path / "calls.log"
         notify_log = tmp_path / "notify.log"
+        critical_log = tmp_path / "notify-critical.log"
         curl_calls_path = tmp_path / "curl-calls.log"
 
         def __init__(self):
@@ -926,6 +930,40 @@ def test_notify_posts_only_to_the_live_webhook():
     assert textwrap.dedent(source).count("urlopen(") == 1
 
 
+@pytest.mark.parametrize(
+    ("critical", "discord_ok", "telegram_ok"),
+    [(False, True, True), (True, True, True), (True, False, True), (True, True, False)],
+)
+def test_critical_notice_copies_to_telegram(monkeypatch, critical, discord_ok, telegram_ok):
+    spec = importlib.util.spec_from_file_location("live_notice", SCRIPTS / "notify.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "dotenv_values", lambda _: {
+        "DISCORD_WEBHOOK_URL_SPX_LIVE": "https://live.example/webhook",
+        "DISCORD_WEBHOOK_URL": "https://paper.example/webhook",
+        "TELEGRAM_BOT_TOKEN": "fake-token",
+        "TELEGRAM_CHAT_ID": "fake-chat",
+    })
+    discord = MagicMock()
+    if discord_ok:
+        discord.return_value.__enter__.return_value.status = 204
+    else:
+        discord.side_effect = OSError("private webhook URL must not be logged")
+    monkeypatch.setattr(module.urllib.request, "urlopen", discord)
+    telegram = MagicMock(return_value=telegram_ok)
+    monkeypatch.setattr(module, "send_telegram", telegram)
+
+    argv = ["Notice"]
+    if critical:
+        argv.append("--critical")
+    assert module.main(argv) == (0 if discord_ok else 1)
+    assert discord.call_args.args[0].full_url == "https://live.example/webhook"
+    if critical:
+        telegram.assert_called_once_with("Notice", bot_token="fake-token", chat_id="fake-chat")
+    else:
+        telegram.assert_not_called()
+
+
 def test_activation_message_quotes_the_session_closeout_time(session):
     session.env_file(CLOSEOUT_PT="13:15")
     result, out = session.run("activate.sh")
@@ -964,6 +1002,7 @@ def test_health_reports_an_interrupted_activation(session, running):
     assert result.returncode == 1, out
     alert = session.notifications()
     assert "activation did not finish verification" in alert
+    assert "activation did not finish verification" in session.critical_log.read_text()
     if running:
         assert "confirm whether live entries are enabled" in alert
     else:
