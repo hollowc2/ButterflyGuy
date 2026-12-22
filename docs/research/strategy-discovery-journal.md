@@ -2378,3 +2378,46 @@ and the unchanged fallback. 3862 completed records plus
 67 tests, Ruff and desktop/mobile checks pass. The8,944-row journal and all
 input/source receipts remain private, fresh and hashed. Original evidence and
 unrelated changes are preserved. No runtime changes, orders or activation.
+
+## 2026-12-20 — SVI smile marks for SPXW 0-DTE flies: not a better measurement (descriptive; nothing registered)
+
+Full write-up: [svi-smile-study-2026-12-20.md](svi-smile-study-2026-12-20.md). Code:
+`research/svi.py` (raw SVI, quasi-explicit calibration written from Gatheral 2004,
+Gatheral & Jacquier 2014 and Zeliade 2009) and `tools/research_studies/svi_smile_study.py`.
+Archived branch `archive/svi-smile-20261220` (study tip `1903b9c`); no registry record, no live or research-core change.
+
+**Question.** Is a fly value read off a per-minute SVI smile (the "SVI mark") a better
+measurement than the raw 4-leg mid, and does the fit catch bad quotes? If so, how often did
+"ever in profit" arming fire on mark noise (test B)?
+
+**Discipline.** Settings were tuned on ThetaData development sessions only (2022-01 →
+2024-06) and frozen in commit `453a1e1` before any confirmation session was fitted:
+price floor 0.10, a checked minimum-variance bound, inverse squared band weights, no
+extrapolation outside the quoted strikes, flag when the fit lies outside the quote. The
+frozen setting already missed the 90% fit-adequacy bar on development data (77%); a floor
+of 0.50, the one setting that met it there, was pre-registered as a sensitivity run.
+
+**Results (both confirmation samples fail every test):**
+
+| | Spent holdout 2024-07 → 2026-03 | Validation 2026-03 → 09 |
+|---|---|---|
+| A3 fit inside bid/ask 10–15 ET (bar 90%) | 75.9% FAIL | 60.4% FAIL |
+| A1 ΔMAE at h = 1, grid / E0 (SVI − raw, points) | +0.009 / +0.015 FAIL | +0.017 / +0.023 FAIL |
+| A1 ΔMAE at h = 5, grid / E0 | −0.001 / +0.003 | +0.005 / +0.009 |
+| A2 matched snap-back lift (bar +0.15) | −0.066 FAIL | −0.078 FAIL |
+| Floor 0.50 sensitivity: A3 / A1 | 89.4% / near-tie, FAIL | 83.1% / near-tie, FAIL |
+
+- The SVI mark predicts the next raw mid *worse* than the raw mid does: its model error is
+  larger than the transient quote noise it removes. The two converge by five minutes.
+- Quotes far from the fit stay far from it: flags mark model misfit, not bad quotes.
+- A4 (Schwab vs ThetaData, matched minutes, 126 sessions): smoothing narrows the fly-mark
+  gap by about one cent (E0 0.174 → 0.166, grid 0.120 → 0.109). Too small to account for
+  the 2026-10-01 backtest gap, which came from few-cent arming knife edges.
+- Test B was not run (it needed A1 to pass on both samples).
+- By-product: the 2026 vendor spot lags the option quotes by about half a minute (parity
+  forward check), so `vendor_1m` replays on the validation sample select on a slightly
+  stale spot. 2022–2025 is aligned.
+
+Conclusion: stop. No forward test of SVI-mark arming is warranted. If arming on mark noise
+is to be revisited, a peak threshold or multi-poll confirmation with its own
+pre-registration is the cheaper route.
