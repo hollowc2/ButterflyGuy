@@ -1215,8 +1215,8 @@ def _ndx_436_service(chain_data: dict, pos_state: PositionState | None = None) -
 
 
 @pytest.mark.asyncio
-async def test_paper_chain_fallback_uses_spot_intrinsic_when_available() -> None:
-    """Regression for NDX #436 (2026-11-27): chain spot 26726.39 settles 26290/26370/26450C at 0."""
+async def test_paper_recovers_using_official_daily_close_when_final_bar_unavailable() -> None:
+    """Recover the early-close NDX trade using its own official daily close."""
     from butterfly_guy.data.schemas import ButterflyCandidate
 
     candidate = ButterflyCandidate(
@@ -1247,6 +1247,7 @@ async def test_paper_chain_fallback_uses_spot_intrinsic_when_available() -> None
     )
     bogus_pos = _pos_state(current=221.75, peak=221.75, entry=5.98)
     service = _ndx_436_service({"underlyingPrice": 26726.39}, pos_state=bogus_pos)
+    service.trade_queries.get_official_settlement_close = AsyncMock(return_value=26726.39)
 
     with patch(
         "butterfly_guy.services.position_service.is_market_open", return_value=False
@@ -1263,20 +1264,22 @@ async def test_paper_chain_fallback_uses_spot_intrinsic_when_available() -> None
     assert args[3] == "cash_settled"
     assert args[4] == pytest.approx(-5.98)
     assert args[5] == 8.5
-    assert kwargs["metadata"]["settlement_source"] == "option_chain_spot_fallback"
+    assert kwargs["metadata"]["settlement_source"] == "official_daily_close"
+    assert kwargs["metadata"]["paper_settlement_provisional"] is False
+    assert args[2] == dt.datetime(2026, 11, 27, 13, 0, tzinfo=EASTERN)
+    service.trade_queries.get_official_settlement_close.assert_awaited_once_with(
+        "NDX", trade.trade_date
+    )
+    service.market_data.get_option_chain.assert_not_awaited()
     assert kwargs["metadata"]["settlement_spot"] == pytest.approx(26726.39)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("raw_mark", "expected_settlement", "expected_peak"),
-    [(221.75, 80.0, 80.0), (-5.0, 0.0, 8.5)],
+    "raw_mark",
+    [221.75, -5.0],
 )
-async def test_paper_chain_mark_fallback_clamps_to_payoff_bounds(
-    raw_mark: float,
-    expected_settlement: float,
-    expected_peak: float,
-) -> None:
+async def test_paper_chain_mark_cannot_establish_settlement(raw_mark: float) -> None:
     from butterfly_guy.data.schemas import ButterflyCandidate
 
     candidate = ButterflyCandidate(
@@ -1309,17 +1312,34 @@ async def test_paper_chain_mark_fallback_clamps_to_payoff_bounds(
         {}, pos_state=_pos_state(current=raw_mark, peak=max(raw_mark, 8.5), entry=5.98)
     )
 
+    service.trade_queries.get_official_settlement_close = AsyncMock(return_value=None)
     with patch(
         "butterfly_guy.services.position_service.is_market_open", return_value=False
-    ), patch(
-        "butterfly_guy.services.position_service.get_0dte_expiration",
-        return_value=trade.trade_date,
-    ):
+    ), pytest.raises(SettlementEvidenceError, match="open trade 436"):
         await service.monitor_loop(trade, candidate)
 
-    args, kwargs = service.trade_queries.close_trade.await_args
-    assert args[1] == expected_settlement
-    assert args[4] == pytest.approx(expected_settlement - 5.98)
-    assert args[5] == expected_peak
-    assert kwargs["metadata"]["settlement_source"] == "option_chain_mark_fallback"
-    assert kwargs["metadata"]["settlement_spot"] is None
+    service.trade_queries.close_trade.assert_not_awaited()
+    service.market_data.get_option_chain.assert_not_awaited()
+    assert readiness_snapshot() == (False, "settlement_evidence_unavailable")
+    set_readiness(None)
+
+
+@pytest.mark.parametrize("date, hour, minute", [
+    (dt.date(2026, 6, 16), 10, 12),
+    (dt.date(2026, 11, 27), 12, 58),
+    (dt.date(2026, 11, 27), 15, 59),
+])
+def test_final_regular_close_refuses_inadequate_timestamp(date, hour, minute):
+    candle = _candle(dt.datetime.combine(date, dt.time(hour, minute), EASTERN), 7500.0)
+    assert final_regular_session_close_from_candles([candle], date) is None
+
+
+@pytest.mark.asyncio
+async def test_missing_final_bar_does_not_read_current_spot():
+    service = PositionService.__new__(PositionService)
+    service.market_data = AsyncMock()
+    service.market_data.get_intraday_bars_for_day.return_value = []
+    service.market_data.get_spot_price.return_value = 7500.0
+    with pytest.raises(SettlementEvidenceError, match="final session bar unavailable"):
+        await service._settlement_spot_price("SPX", dt.date(2026, 6, 16))
+    service.market_data.get_spot_price.assert_not_awaited()

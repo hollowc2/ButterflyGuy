@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import math
 from time import monotonic
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -170,25 +171,20 @@ def _session_open_from_intraday_candles(
     candles: list[dict],
     session_date: dt.date,
 ) -> float | None:
-    """Return the first regular-session open for the requested Eastern date."""
-    regular_session: list[tuple[dt.datetime, float]] = []
+    """Require the opening minute of the requested Eastern session."""
+    opening_prices: set[float] = set()
     for candle in candles:
-        open_price = candle.get("open")
-        ts_ms = candle.get("datetime")
-        if open_price is None or ts_ms is None:
+        try:
+            ts = dt.datetime.fromtimestamp(candle["datetime"] / 1000, tz=dt.timezone.utc)
+            ts_et = ts.astimezone(EASTERN)
+            open_price = float(candle["open"])
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
             continue
+        if ts_et.date() == session_date and ts_et.time() == MARKET_OPEN:
+            if math.isfinite(open_price) and open_price > 0:
+                opening_prices.add(open_price)
 
-        ts = dt.datetime.fromtimestamp(ts_ms / 1000, tz=dt.timezone.utc)
-        ts_et = ts.astimezone(EASTERN)
-        if ts_et.date() != session_date or ts_et.time() < MARKET_OPEN:
-            continue
-
-        regular_session.append((ts, float(open_price)))
-
-    if not regular_session:
-        return None
-    regular_session.sort(key=lambda item: item[0])
-    return regular_session[0][1]
+    return opening_prices.pop() if len(opening_prices) == 1 else None
 
 
 def _discard_unreleased_connection(conn: Any) -> None:

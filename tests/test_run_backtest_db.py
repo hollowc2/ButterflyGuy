@@ -314,6 +314,22 @@ async def test_prev_close_across_a_holiday_weekend_is_fresh():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_friday", [True, False])
+async def test_prev_close_ignores_sunday_bar_only_with_actual_friday_close(has_friday):
+    class Connection:
+        async def fetchrow(self, query, underlying, date):
+            assert underlying == "SPX"
+            if "date <" in query:
+                assert date == dt.date(2026, 12, 7)
+                return {"date": dt.date(2026, 12, 6), "close": 7297.07}
+            assert date == dt.date(2026, 12, 4)
+            return {"date": date, "close": 7297.07} if has_friday else None
+
+    result = await fetch_prev_close(Connection(), "SPX", dt.date(2026, 12, 7))
+    assert result == ((7297.07, None) if has_friday else (None, "prev_close_stale"))
+
+
+@pytest.mark.asyncio
 async def test_load_date_data_skips_day_without_fresh_prev_close(monkeypatch):
     async def fake_chains(*_args):
         return {"snapshot": []}
