@@ -1,0 +1,12 @@
+[Unit]
+Description=Run daily SPX prospective evidence ingestion
+
+[Timer]
+# Post-close capture (21:15 UTC) and next-morning official-close catch-up (14:15 UTC).
+OnCalendar=Mon..Fri *-*-* 21:15:00 UTC
+OnCalendar=Tue..Sat *-*-* 14:15:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

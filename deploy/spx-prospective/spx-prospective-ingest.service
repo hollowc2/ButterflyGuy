@@ -1,0 +1,13 @@
+[Unit]
+Description=Ingest SPX prospective evidence and run frozen v3 evaluator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/Repos/Trading/Butterflyguy
+Environment=PATH=/home/corey/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/corey/.local/bin/uv run python deploy/spx-prospective/ingest_daily.py
+StandardOutput=append:/mnt/Repos/Trading/Butterflyguy/reports/research/spx-regime-adaptation-prospective-v3/daily-ingestion-systemd.log
+StandardError=append:/mnt/Repos/Trading/Butterflyguy/reports/research/spx-regime-adaptation-prospective-v3/daily-ingestion-systemd.log
+TimeoutStartSec=900
