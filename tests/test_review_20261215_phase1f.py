@@ -223,13 +223,13 @@ async def test_periodic_check_alert_never_carries_raw_broker_errors(error):
     set_readiness(None)
     service = real_exit_service(error, _reads([]))
     service.state_machine.evaluate.side_effect = lambda _state: None
-    service.notifier = AsyncMock()
+    service.error_notifier = AsyncMock()
 
     telegram = await _run(service, polls=6)
 
     assert "account" in telegram.await_args.args[0]
     _assert_shareable([c.args[0] for c in telegram.await_args_list])
-    _assert_shareable([c.args[0] for c in service.notifier.notify_text.await_args_list])
+    _assert_shareable([c.args[0] for c in service.error_notifier.notify_text.await_args_list])
     set_readiness(None)
 
 
@@ -245,7 +245,7 @@ async def test_stalled_exit_alert_never_carries_raw_broker_errors():
     set_readiness(None)
     sim = _Leaky(failures=10**6, max_sleeps=400)
     service = _failing_service(sim)
-    service.notifier = AsyncMock()
+    service.error_notifier = AsyncMock()
 
     telegram = await _run_sim(service, sim)
 
@@ -254,7 +254,7 @@ async def test_stalled_exit_alert_never_carries_raw_broker_errors():
     assert "order history" in stalls[0]
     _assert_shareable(stalls)
     _assert_shareable([
-        c.args[0] for c in service.notifier.notify_text.await_args_list
+        c.args[0] for c in service.error_notifier.notify_text.await_args_list
         if "exit blocked" in c.args[0]
     ])
     set_readiness(None)

@@ -7,7 +7,7 @@ lagged behind, so every job died in load_config() and only the log knew.
 
 This wrapper passes the job's output through unchanged (cron still appends it to
 the job's log) and, on a non-zero exit, posts the job name, exit code and last
-output lines to DISCORD_WEBHOOK_URL (environment first, then .env). It uses only
+output lines to DISCORD_ERROR_WEBHOOK_URL (environment first, then .env). It uses only
 the standard library plus python-dotenv, so it still alerts when the
 butterfly_guy package itself cannot import.
 
@@ -59,7 +59,7 @@ def run(command: list[str]) -> tuple[int, list[str]]:
 
 
 def format_alert(job: str, returncode: int, tail: list[str]) -> str:
-    header = f"⚠️ Cron job `{job}` failed on {socket.gethostname()} (exit {returncode})"
+    header = f"⚠️ ButterflyGuy cron job `{job}` failed on {socket.gethostname()} (exit {returncode})"
     body = "\n".join(tail)
     room = DISCORD_LIMIT - len(header) - len("\n```\n\n```")
     if len(body) > room:
@@ -68,22 +68,22 @@ def format_alert(job: str, returncode: int, tail: list[str]) -> str:
 
 
 def webhook_url() -> str | None:
-    return os.environ.get("DISCORD_WEBHOOK_URL") or dotenv_values(ROOT / ".env").get(
-        "DISCORD_WEBHOOK_URL"
+    return os.environ.get("DISCORD_ERROR_WEBHOOK_URL") or dotenv_values(ROOT / ".env").get(
+        "DISCORD_ERROR_WEBHOOK_URL"
     )
 
 
 def post(url: str, content: str) -> bool:
     request = urllib.request.Request(
         url,
-        data=json.dumps({"content": content}).encode(),
+        data=json.dumps({"content": content, "allowed_mentions": {"parse": []}}).encode(),
         headers={"Content-Type": "application/json", "User-Agent": "butterflyguy-cron-guard"},
     )
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return 200 <= response.status < 300
     except Exception as exc:
-        print(f"cron_guard: Discord alert failed: {exc}", flush=True)
+        print(f"cron_guard: Discord alert failed: {type(exc).__name__}", flush=True)
         return False
 
 
@@ -102,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         if url:
             post(url, format_alert(args.job, returncode, tail))
         else:
-            print("cron_guard: DISCORD_WEBHOOK_URL not set; no alert sent", flush=True)
+            print("cron_guard: DISCORD_ERROR_WEBHOOK_URL not set; no alert sent", flush=True)
     return returncode
 
 

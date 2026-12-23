@@ -88,13 +88,13 @@ from butterfly_guy.execution.order_manager import (
     matches_underlying as _matches_underlying,
 )
 from butterfly_guy.gateway_client.shadow import ShadowComparingMarketDataProvider
+from butterfly_guy.notify import send_async as notify_telegram
 from butterfly_guy.reports.live_performance import trade_pnl_dollars
 from butterfly_guy.reports.trade_accounting import trade_accounting
 from butterfly_guy.risk.risk_engine import RiskEngine
 from butterfly_guy.services.account_monitor import AccountMonitor
 from butterfly_guy.services.exit_notifications import (
     ExitNotifications,
-    pages_live_channel,
     trade_notifier,
 )
 from butterfly_guy.services.notifier import (
@@ -158,21 +158,33 @@ async def gateway_market_data_readiness_loop(
     """Warm missing gateway surfaces without entering or managing a trade."""
     spot_symbol = SCHWAB_SPOT_SYMBOLS.get(underlying, f"${underlying}")
     chain_symbol = SCHWAB_CHAIN_SYMBOLS.get(underlying, underlying)
+    was_market_open: bool | None = None
     while True:
-        try:
-            await market_data.warm_readiness(
-                spot_symbol=spot_symbol,
-                chain_symbol=chain_symbol,
-                expiration=get_0dte_expiration(),
-            )
-        except Exception as exc:
-            log.warning("gateway_market_data_readiness_probe_failed", error=str(exc))
+        now = now_eastern()
+        market_open = is_market_open(now)
+        if market_open:
+            if not was_market_open:
+                market_data.begin_readiness_tracking()
+            try:
+                await market_data.warm_readiness(
+                    spot_symbol=spot_symbol,
+                    chain_symbol=chain_symbol,
+                    expiration=get_0dte_expiration(now),
+                )
+            except Exception as exc:
+                log.warning("gateway_market_data_readiness_probe_failed", error=str(exc))
+        elif was_market_open is not False:
+            market_data.pause_readiness_tracking()
+            log.info("gateway_market_data_readiness_market_closed", underlying=underlying)
+        was_market_open = market_open
         await asyncio.sleep(GATEWAY_READINESS_PROBE_INTERVAL_SECONDS)
 
 
 def _build_collector_market_data(
     schwab: SchwabClientWrapper,
     settings: GatewayClientSettings | None = None,
+    *,
+    held_quote_client: GatewayMarketDataClient | None = None,
 ) -> tuple[
     CollectorMarketDataProvider,
     ShadowComparingMarketDataProvider | None,
@@ -189,7 +201,9 @@ def _build_collector_market_data(
             timeout_seconds=GATEWAY_HTTP_TIMEOUT_SECONDS,
         )
         log.info("gateway_market_data_authoritative")
-        return GatewayAuthoritativeMarketDataProvider(gateway), None, gateway
+        return GatewayAuthoritativeMarketDataProvider(
+            gateway, held_quote_client=held_quote_client
+        ), None, gateway
 
     if not gateway_settings.shadow_reads:
         return direct, None, None
@@ -1242,6 +1256,14 @@ async def main() -> None:
     # Validate opt-in gateway settings before opening the DB or direct Schwab client.
     gateway_settings = GatewayClientSettings()
     _assert_live_config_supported(config, gateway_settings)
+    post_exit_key = os.getenv("SCHWAB_POST_EXIT_GATEWAY_API_KEY", "")
+    position_key = os.getenv("SCHWAB_POSITION_GATEWAY_API_KEY", "")
+    if config.position_data.post_exit_gateway and not (
+        post_exit_key and gateway_settings.gateway_url
+    ):
+        raise ValueError("post-exit gateway recording requires a scoped key and gateway URL")
+    if position_key and gateway_settings.access_mode != "gateway":
+        raise ValueError("the position quote key requires authoritative gateway market data")
 
     log.info(
         "live_trading_starting",
@@ -1265,6 +1287,7 @@ async def main() -> None:
     schwab: SchwabClientWrapper | None = None
     shadow_market_data: ShadowComparingMarketDataProvider | None = None
     gateway_client: GatewayMarketDataClient | None = None
+    auxiliary_gateway_clients: list[GatewayMarketDataClient] = []
     position_service: PositionService | None = None
     trade_service: TradeService | None = None
     order_manager: OrderManager | None = None
@@ -1295,8 +1318,25 @@ async def main() -> None:
                     )
                     raise SystemExit(2) from e
                 log.info("approved_account_verified", digest=verified_digest)
+        position_client = None
+        post_exit_market_data = None
+        if position_key:
+            position_client = GatewayMarketDataClient(
+                gateway_settings.gateway_url, position_key,
+                timeout_seconds=GATEWAY_HTTP_TIMEOUT_SECONDS,
+            )
+            auxiliary_gateway_clients.append(position_client)
+        if config.position_data.post_exit_gateway:
+            post_exit_client = GatewayMarketDataClient(
+                gateway_settings.gateway_url, post_exit_key,
+                timeout_seconds=GATEWAY_HTTP_TIMEOUT_SECONDS,
+            )
+            auxiliary_gateway_clients.append(post_exit_client)
+            post_exit_market_data = GatewayAuthoritativeMarketDataProvider(
+                post_exit_client, max_attempts=1, track_readiness=False,
+            )
         market_data, shadow_market_data, gateway_client = _build_collector_market_data(
-            schwab, gateway_settings
+            schwab, gateway_settings, held_quote_client=position_client,
         )
 
         # Build query objects
@@ -1311,9 +1351,7 @@ async def main() -> None:
         daily_bar_q = DailyBarQueries(db)
         tent_q = TentQueries(db)
 
-        # Discord trade notifications for SPX only (paper and live).
-        # NDX/XSP stay on logs/metrics; risk warnings use Telegram, and on the live bot
-        # also its SPX-live channel (the owner's pager, 2026-12-20).
+        # SPX trade receipts and operational alerts use distinct destinations.
         webhook = os.environ.get("DISCORD_WEBHOOK_URL") or dotenv_values(".env").get(
             "DISCORD_WEBHOOK_URL",
             "",
@@ -1333,12 +1371,19 @@ async def main() -> None:
             config.strategy.underlying, instance_role, webhook, live_webhook,
             paper_trading=config.execution.paper_trading,
         )
-        # Data and risk warnings that used to reach only Telegram also page the live
-        # channel. Paper keeps them on Telegram: they carry raw errors and are not urgent.
-        pager = notifier if pages_live_channel(
-            instance_role, paper_trading=config.execution.paper_trading
-        ) else None
-        risk_notifier = TelegramNotifier(instance_role=instance_role, discord=pager)
+        error_webhook = os.environ.get("DISCORD_ERROR_WEBHOOK_URL") or dotenv_values(
+            ".env"
+        ).get("DISCORD_ERROR_WEBHOOK_URL", "")
+        role = instance_role or ("paper" if config.execution.paper_trading else "live")
+        error_notifier = (
+            DiscordNotifier(
+                error_webhook,
+                prefix=f"**ButterflyGuy · {config.strategy.underlying} · {role.upper()}**\n",
+            ) if error_webhook else None
+        )
+        if error_notifier is None:
+            log.warning("discord_error_webhook_not_configured")
+        risk_notifier = TelegramNotifier(instance_role=instance_role, discord=error_notifier)
         exit_notifications = ExitNotifications(
             db, config.strategy.underlying, instance_role, notifier,
             enabled=config.strategy.underlying == "SPX",
@@ -1349,7 +1394,7 @@ async def main() -> None:
         # Account warnings use Discord for every asset, independently of trade alerts.
         account_monitor = AccountMonitor(
             db, schwab, config.account_monitor,
-            DiscordNotifier(webhook) if webhook else None,
+            error_notifier,
         ) if config.should_monitor_account else None
 
         # Classify today's market regime (must precede TradeService construction);
@@ -1408,6 +1453,8 @@ async def main() -> None:
             tent_queries=tent_q,
             notifier=notifier,
             market_data=market_data,
+            post_exit_market_data=post_exit_market_data,
+            error_notifier=error_notifier,
         )
 
         collector = OptionChainCollector(
@@ -1416,7 +1463,7 @@ async def main() -> None:
             chain_queries=chain_q,
             spot_queries=spot_q,
             daily_bar_queries=daily_bar_q,
-            notifier=pager,
+            notifier=error_notifier,
         )
 
         # Recover any open trade and initialize daily metrics from DB
@@ -1617,8 +1664,13 @@ async def main() -> None:
             task_group_failed = True
             for exc in eg.exceptions:
                 log.error("task_group_error", error=str(exc))
-                if notifier:
-                    await notifier.notify_error(str(exc), context="TaskGroup")
+                if error_notifier:
+                    await error_notifier.notify_error(str(exc), context="TaskGroup")
+                if not config.execution.paper_trading:
+                    await notify_telegram(
+                        f"CRITICAL: ButterflyGuy {config.strategy.underlying} {role.upper()} "
+                        f"TaskGroup failed: {exc}"
+                    )
     finally:
         set_readiness("shutting_down")
         try:
@@ -1630,12 +1682,15 @@ async def main() -> None:
             if order_manager is not None:
                 await order_manager.stop_background_tasks()
         finally:
-            await _close_runtime_resources(
-                shadow_market_data,
-                gateway_client,
-                schwab,
-                db,
-            )
+            try:
+                await asyncio.gather(*(client.close() for client in auxiliary_gateway_clients))
+            finally:
+                await _close_runtime_resources(
+                    shadow_market_data,
+                    gateway_client,
+                    schwab,
+                    db,
+                )
     if task_group_failed:
         # Non-zero so a restart policy (live: on-failure:3) sees a failure, not a clean stop.
         raise SystemExit(1)

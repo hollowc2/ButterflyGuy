@@ -85,11 +85,19 @@ json.dump({
 PY
 arming_metrics 1
 session_metrics
-when="activation $ACTIVATE_PT PT, close-out $CLOSEOUT_PT PT"
+title="SPX Live"
+[ "$REHEARSAL" != 1 ] || title="SPX Rehearsal"
 if [ "$OBSERVE" = 1 ]; then
-  notify "🗓️ $LABEL $DATE ARMED: entries BLOCKED (observe), $when. 7 timers enabled. Disarm: $D/disarm.sh" || true
+  mode="**Mode**  Observe · Entries blocked"
 else
-  notify "🗓️ $LABEL $DATE ARMED: $ENTRIES, $EXITS, image ${CAND:7:12}, $when. 7 timers enabled. Disarm: $D/disarm.sh" || true
+  entry_label=${ENTRY_PRICING//_/-}
+  exit_label=${EXIT_PRICING//_/-}
+  mode="**Pricing**  Entry ${entry_label^} · Exit ${exit_label^}"
 fi
+printf -v message '✅ **%s — ARMED**\n%s\n**Schedule**  %s–%s PT\n%s\n**Timers**  %s/%s enabled\n**Image**  `%s`' \
+  "$title" "$(date -d "$DATE" '+%a, %b %d, %Y')" "$ACTIVATE_PT" "$CLOSEOUT_PT" "$mode" \
+  "${#TIMERS[@]}" "${#TIMERS[@]}" "${CAND:7:12}"
+notify "$message" || true
+
 echo "armed $DATE: ${#TIMERS[@]} timers enabled"
 for t in "${TIMERS[@]}"; do printf '  %-40s %s\n' "$t" "${NEXT[$t]}"; done

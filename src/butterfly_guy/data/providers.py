@@ -250,6 +250,8 @@ class GatewayAuthoritativeMarketDataProvider:
         max_current_age_seconds: float = 30.0,
         max_attempts: int = 2,
         retry_backoff_seconds: float = 0.25,
+        held_quote_client: GatewayMarketDataClient | None = None,
+        track_readiness: bool = True,
     ) -> None:
         if max_current_age_seconds <= 0:
             raise ValueError("max_current_age_seconds must be positive")
@@ -258,16 +260,26 @@ class GatewayAuthoritativeMarketDataProvider:
         if retry_backoff_seconds < 0:
             raise ValueError("retry_backoff_seconds must be nonnegative")
         self._client = client
+        self._held_quote_client = held_quote_client or client
+        self._track_readiness = track_readiness
         self._max_current_age_seconds = max_current_age_seconds
         self._max_attempts = max_attempts
         self._retry_backoff_seconds = retry_backoff_seconds
         self._required_surfaces_ready: set[str] = set()
-        self.begin_readiness_tracking()
+        if track_readiness:
+            self.begin_readiness_tracking()
 
     def begin_readiness_tracking(self) -> None:
         self._required_surfaces_ready.clear()
-        clear_readiness("gateway_market_data_unavailable")
         set_readiness("gateway_market_data_warming")
+        clear_readiness("gateway_market_data_unavailable")
+        clear_readiness("gateway_market_closed")
+
+    def pause_readiness_tracking(self) -> None:
+        """Retire the session's warmup state until regular trading resumes."""
+        set_readiness("gateway_market_closed")
+        self._required_surfaces_ready.clear()
+        clear_readiness("gateway_market_data_warming")
 
     async def warm_readiness(
         self,
@@ -287,12 +299,16 @@ class GatewayAuthoritativeMarketDataProvider:
                 await operation()
 
     def _required_surface_succeeded(self, surface: str) -> None:
+        if not self._track_readiness:
+            return
         self._required_surfaces_ready.add(surface)
         if self._required_surfaces_ready == GATEWAY_REQUIRED_SURFACES:
             clear_readiness("gateway_market_data_warming")
             clear_readiness("gateway_market_data_unavailable")
 
     def _required_surface_failed(self) -> None:
+        if not self._track_readiness:
+            return
         self._required_surfaces_ready.clear()
         clear_readiness("gateway_market_data_warming")
         set_readiness("gateway_market_data_unavailable")
@@ -374,7 +390,7 @@ class GatewayAuthoritativeMarketDataProvider:
 
     async def get_held_quotes_observed(self, symbols: tuple[str, ...]) -> PartialQuoteResponseV1:
         """One partial-capable read; no retries or readiness changes."""
-        response = await self._client.get_available_quotes(symbols)
+        response = await self._held_quote_client.get_available_quotes(symbols)
         returned = {quote.symbol for quote in response.quotes}
         missing = set(response.missing_symbols)
         if returned | missing != set(symbols):

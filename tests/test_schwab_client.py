@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import fcntl
 import json
@@ -491,3 +492,28 @@ async def test_intraday_bars_uses_eastern_session_date(monkeypatch):
         dt.date(2026, 9, 25), dt.time.max, tzinfo=eastern
     )
     assert kwargs["start_datetime"].tzinfo is not None
+
+
+@pytest.mark.asyncio
+async def test_opt_in_chain_throttle_honors_retry_after_and_suppresses_local_retry(no_sleep):
+    from butterfly_guy.data.schwab_client import SchwabChainRateLimitedError
+
+    schwab = SchwabClientWrapper(SchwabSettings(
+        account_id="123", chain_rate_limit_fail_fast=True,
+    ))
+    throttled = _http_response(429)
+    throttled.headers["Retry-After"] = "20"
+    ok = _http_response(200)
+    func = AsyncMock(side_effect=[throttled, ok])
+    with pytest.raises(SchwabChainRateLimitedError, match="rate limited"):
+        await schwab._retry(func, endpoint="get_option_chain")
+    with pytest.raises(SchwabChainRateLimitedError, match="cooldown active"):
+        await schwab._retry(func, endpoint="get_option_chain")
+    assert func.await_count == 1
+    assert schwab._chain_cooldown_until - asyncio.get_running_loop().time() > 19
+    # Another endpoint is still available, and normal chain polling recovers.
+    other = AsyncMock(return_value=ok)
+    assert await schwab._retry(other, endpoint="get_quote") is ok
+    schwab._chain_cooldown_until = 0
+    assert await schwab._retry(func, endpoint="get_option_chain") is ok
+    assert func.await_count == 2

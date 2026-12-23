@@ -134,7 +134,8 @@ async def test_unknown_broker_state_keeps_bot_exit_ownership_and_alerts(snapshot
     # The bot still owns and attempts its exit (its own pre-submit check re-reads Schwab).
     assert service.order_manager.execute_exit.await_count > 0
     service.trade_queries.close_trade.assert_not_awaited()
-    assert telegram.await_count == 1  # reconciliation alert on the repeated problem
+    assert sum("exit check:" in c.args[0] for c in telegram.await_args_list) == 1
+    assert sum("EXIT ORDER FAILED" in c.args[0] for c in telegram.await_args_list) == 1
     assert readiness_snapshot() == (False, "broker_state_unknown")
     set_readiness(None)
 
@@ -149,7 +150,8 @@ async def test_position_visibility_delay_after_entry_is_not_an_operator_handoff(
 
     assert _handoffs(service) == []
     assert service.order_manager.execute_exit.await_count > 0
-    telegram.assert_not_awaited()  # one transient read never alerts
+    assert not any("exit check:" in c.args[0] for c in telegram.await_args_list)
+    assert sum("EXIT ORDER FAILED" in c.args[0] for c in telegram.await_args_list) == 1
     assert readiness_snapshot() == (True, None)
 
 

@@ -23,6 +23,7 @@ class SchwabSettings(ConfigModel):
     token_path: str = "tokens.json"
     account_id: str = ""
     max_token_age: int = 518400
+    chain_rate_limit_fail_fast: bool = False
 
 
 class VixWidthBucket(ConfigModel):
@@ -190,7 +191,7 @@ class CollectorSettings(ConfigModel):
     # Collect on a fixed wall-clock grid (HH:MM:00 + offset ET) instead of sleeping
     # snapshot_interval_seconds after each pass; overrun ticks are skipped, not caught up.
     align_to_minute: bool = False
-    align_offset_seconds: float = 0.0
+    align_offset_seconds: float = Field(default=0.0, ge=0.0, lt=60.0)
 
 
 class DatabaseSettings(ConfigModel):
@@ -229,6 +230,9 @@ class PositionDataSettings(ConfigModel):
     shadow_timeout_seconds: float = Field(default=3.0, gt=0, le=10.0)
     # Candidate only: recover missing chain legs from a complete fresh quote response.
     recover_held_quotes: bool = False
+    # Optional shared-cache path solely for recording after a confirmed exit.
+    post_exit_gateway: bool = False
+    post_exit_poll_interval_seconds: float | None = Field(default=None, ge=2.0, le=60.0)
 
 
 class AppConfig(BaseSettings):
@@ -364,5 +368,22 @@ def load_config(config_path: str | Path = "config.yaml", env_file: str = ".env")
     if "ACCOUNT_MONITOR__ENABLED" in os.environ:
         account_monitor_data["enabled"] = os.environ["ACCOUNT_MONITOR__ENABLED"]
     yaml_data["account_monitor"] = account_monitor_data
+
+    # Reviewed deployment overrides must take precedence over YAML values.
+    for section, fields in (
+        ("schwab", ("chain_rate_limit_fail_fast",)),
+        ("collector", ("align_offset_seconds",)),
+        ("position_data", ("post_exit_gateway", "post_exit_poll_interval_seconds",
+                           "recover_held_quotes")),
+    ):
+        for field in fields:
+            env_name = f"{section}__{field}".upper()
+            if env_name in os.environ:
+                yaml_data.setdefault(section, {})[field] = os.environ[env_name]
+
+    if (offset := os.getenv("BUTTERFLY_COLLECTOR_ALIGN_OFFSET", "")):
+        yaml_data.setdefault("collector", {})["align_offset_seconds"] = offset
+    if (recover := os.getenv("BUTTERFLY_XSP_RECOVER_HELD_QUOTES", "")):
+        yaml_data.setdefault("position_data", {})["recover_held_quotes"] = recover
 
     return AppConfig(**yaml_data)

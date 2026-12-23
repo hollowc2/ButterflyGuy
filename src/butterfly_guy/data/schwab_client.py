@@ -7,6 +7,7 @@ import datetime as dt
 import math
 import re
 from collections.abc import Mapping
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from butterfly_guy.core.logging import get_logger
 from butterfly_guy.core.metrics import (
     schwab_api_calls,
     schwab_api_errors,
+    schwab_chain_cooldown_rejected,
     schwab_rate_limited,
 )
 from butterfly_guy.core.time_utils import EASTERN, market_close_time, now_eastern, session_date
@@ -67,6 +69,28 @@ class OrderRejectedError(RuntimeError):
         super().__init__(f"Schwab rejected order submit with HTTP {status_code}: {body}")
 
 
+def _chain_retry_after(response: httpx.Response) -> float:
+    """Bound provider-specified cooldowns without holding a polling task asleep."""
+    raw = response.headers.get("Retry-After", "").strip()
+    if not raw or len(raw) > 128:
+        return 0.0
+    try:
+        if raw.isdigit():
+            seconds = float(raw)
+        else:
+            date = parsedate_to_datetime(raw)
+            if date.tzinfo is None:
+                return 0.0
+            seconds = (date - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return min(3600.0, max(0.0, seconds)) if math.isfinite(seconds) else 0.0
+
+
+class SchwabChainRateLimitedError(RuntimeError):
+    """A direct option-chain read hit a provider or local cooldown."""
+
+
 class BrokerStateUnknownError(RuntimeError):
     """A Schwab account or order read was incomplete: it proves neither flat nor changed."""
 
@@ -100,6 +124,9 @@ class SchwabClientWrapper:
         # The client displaced by the most recent reload. Held rather than closed so
         # that requests still in flight against it can finish; see reload_if_reauthorized.
         self._retired_client: Any = None
+        self._chain_cooldown_until = 0.0
+        self._last_chain_throttle: float | None = None
+        self._chain_backoff = 1.0
 
     def _read_token(self) -> object:
         with self._token_store.locked(TOKEN_LOCK_TIMEOUT) as transaction:
@@ -293,13 +320,34 @@ class SchwabClientWrapper:
         """
         last_err: Exception | None = None
         last_response_body: str | None = None
+        chain_fail_fast = (
+            endpoint == "get_option_chain" and self.settings.chain_rate_limit_fail_fast
+        )
+        loop = asyncio.get_running_loop()
         for attempt in range(MAX_RETRIES):
+            if chain_fail_fast and loop.time() < self._chain_cooldown_until:
+                schwab_chain_cooldown_rejected.inc()
+                raise SchwabChainRateLimitedError("Schwab option-chain cooldown active")
             try:
                 schwab_api_calls.labels(endpoint=endpoint).inc()
                 resp = await func(*args, **kwargs)
                 if resp.status_code == 429:
                     schwab_rate_limited.labels(endpoint=endpoint).inc()
                     wait = RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)]
+                    if chain_fail_fast:
+                        now = loop.time()
+                        if (
+                            self._last_chain_throttle is not None
+                            and now - self._last_chain_throttle < 10
+                        ):
+                            self._chain_backoff = min(8.0, self._chain_backoff * 2)
+                        else:
+                            self._chain_backoff = 1.0
+                        self._last_chain_throttle = now
+                        wait = max(self._chain_backoff, _chain_retry_after(resp))
+                        self._chain_cooldown_until = max(self._chain_cooldown_until, now + wait)
+                        log.warning("chain_rate_limit_cooldown", cooldown_seconds=wait)
+                        raise SchwabChainRateLimitedError("Schwab option-chain rate limited")
                     log.warning("rate_limited", endpoint=endpoint, wait=wait)
                     last_err = RuntimeError(f"HTTP 429 rate limited on {endpoint}")
                     last_response_body = None
@@ -307,6 +355,8 @@ class SchwabClientWrapper:
                     continue
                 resp.raise_for_status()
                 return resp
+            except SchwabChainRateLimitedError:
+                raise
             except Exception as e:
                 schwab_api_errors.labels(endpoint=endpoint).inc()
                 last_err = e

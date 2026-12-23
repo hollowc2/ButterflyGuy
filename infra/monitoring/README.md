@@ -4,7 +4,7 @@ Files here mirror what runs under `/opt/monitoring/` on Helios. Editing them cha
 nothing until they are installed and Prometheus is reloaded.
 
 - `prometheus-alerts/butterflyguy-spx-live.yml`: SPX live alerts, all labelled
-  `instance_role="live"` so Alertmanager pages the SPX-live Discord channel every 15 min.
+  `instance_role="live"` so Alertmanager pages the shared errors Discord channel every 15 min.
   Includes the session dead-man rules fed by textfile metrics from `deploy/spx-live/` and
   `tools/spx_live_checkin.py`.
 - `prometheus-alerts/butterflyguy-spx-live.test.yaml`: `promtool test rules` cases for them.
@@ -38,8 +38,9 @@ and a test file matching that glob would break the reload.
 The shared Alertmanager on Helios also routes `project="butterflyguy"`,
 `severity="critical"` to `butterflyguy-critical-telegram` using ButterflyGuyBot.
 Discord remains the primary pager. The Telegram route is first in the root route's
-children, with `continue: true`, so every existing Discord route still runs.
-Warning alerts and unrelated projects keep their existing routing.
+children, with `continue: true`. Live ButterflyGuy alerts then match the shared
+`infra-discord` receiver with `continue: false`, avoiding duplicate Discord deliveries
+while retaining the 15-minute repeat interval. Other alerts retain their existing routing.
 
 The Alertmanager config lives at `/opt/monitoring/alertmanager/alertmanager.yml`.
 The Telegram receiver uses private file references under its existing secrets mount:

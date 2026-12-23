@@ -69,7 +69,7 @@ elif [ "$flat_rc" != 0 ] && [ "$flat_rc" != 3 ]; then
   rc=1
   notify_critical "🚨 $LABEL $DATE close-out: could not read whether the broker and $LIVE_DB are flat (a check failed: auth, broker response or DB). Live container LEFT RUNNING ($HALT_NOTE). Check Helios: $D/closeout.log. $ev. $paper_note.$artifact_note" || rc=1
 elif [ "$flat_rc" = 3 ]; then
-  notify "⚠️ $LABEL $DATE: not flat yet (broker positions/orders or an open live trade, e.g. settlement not posted). Live container left running ($HALT_NOTE; none after today). $ev. Stop it once flat: $D/stop-live.sh. $paper_note.$artifact_note" || rc=1
+  notify_critical "⚠️ $LABEL $DATE: not flat yet (broker positions/orders or an open live trade, e.g. settlement not posted). Live container left running ($HALT_NOTE; none after today). $ev. Stop it once flat: $D/stop-live.sh. $paper_note.$artifact_note" || rc=1
 elif ! same_live_container; then
   rc=1
   echo "$(ts) REFUSED: the live container was replaced during the checks"

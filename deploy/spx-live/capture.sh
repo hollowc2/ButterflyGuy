@@ -5,7 +5,7 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 exec >>"$D/capture.log" 2>&1
-trap 'rc=$?; if [ "$rc" -ne 0 ]; then notify "⚠️ $LABEL $DATE evidence capture failed; check $D/capture.log. No automatic bypass or forced stop." || true; fi' EXIT
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then notify_error "⚠️ $LABEL $DATE evidence capture failed; check $D/capture.log. No automatic bypass or forced stop." || true; fi' EXIT
 [ "$(date -u +%F)" = "$DATE" ]
 [ -e "$D/ACTIVATED" ] || { echo "$(ts) never activated (preflight or activation refused); nothing to do"; exit 0; }
 [ -e "$D/VERIFIED" ]

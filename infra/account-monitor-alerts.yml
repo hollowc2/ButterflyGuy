@@ -29,3 +29,38 @@ groups:
         annotations:
           summary: ButterflyGuy scheduled account equity verification is overdue
           description: No valid broker equity observation covers the latest required session check.
+
+  - name: butterfly_position_monitor
+    rules:
+      # Both timestamps must be old. A new monitor has a full initial grace
+      # period, and a closed position immediately clears monitor_started.
+      - alert: ButterflyGuyPositionMarkUnavailable
+        expr: >-
+          (butterfly_position_mark_monitor_started_timestamp_seconds{job!="butterfly_spx_live"} > 0)
+          and
+          (time() - butterfly_position_mark_monitor_started_timestamp_seconds > 30)
+          and
+          (time() - butterfly_position_mark_last_usable_timestamp_seconds > 30)
+        for: 15s
+        labels:
+          project: butterflyguy
+          severity: warning
+        annotations:
+          summary: ButterflyGuy paper position has no recent usable mark
+          description: Check held-leg quote freshness, gateway failures and position monitoring logs.
+      - alert: ButterflyGuyLivePositionMarkUnavailable
+        expr: >-
+          (butterfly_position_mark_monitor_started_timestamp_seconds{job="butterfly_spx_live"} > 0)
+          and
+          (time() - butterfly_position_mark_monitor_started_timestamp_seconds > 15)
+          and
+          (time() - butterfly_position_mark_last_usable_timestamp_seconds > 15)
+        for: 15s
+        labels:
+          project: butterflyguy
+          notify: discord
+          instance_role: live
+          severity: critical
+        annotations:
+          summary: SPX live position has no recent usable mark
+          description: Check held-leg quote availability and the open position in the approved broker workflow.

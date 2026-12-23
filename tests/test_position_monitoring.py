@@ -138,6 +138,7 @@ def _service(observations: list[dict[float, OptionQuote]]) -> PositionService:
     service.trade_queries = MagicMock(
         update_peak_value=AsyncMock(),
         merge_metadata=AsyncMock(),
+        append_metadata_item=AsyncMock(),
     )
     service.order_manager = MagicMock(
         execute_exit=AsyncMock(), bot_order_ids=AsyncMock(return_value=set()),
@@ -279,7 +280,8 @@ async def test_intermittent_missing_held_leg_degrades_then_recovers_without_brok
     assert service.schwab.mock_calls == []
     # Recovery is only announced once it has held; the loop ends before that.
     assert telegram_notify.call_count == 1
-    assert monitor_log.warning.call_count == 1
+    warnings = [c.args[0] for c in monitor_log.warning.call_args_list]
+    assert warnings.count("position_market_data_degraded") == 1
     assert monitor_log.error.call_count == 1
     set_readiness(None)
 
@@ -297,7 +299,8 @@ async def test_prolonged_outage_reminders_are_rate_limited_and_reset_on_recovery
     service = _service([incomplete] * 10 + [complete] + [incomplete] * 3 + [complete])
     service.state_machine.evaluate.side_effect = None
     service.state_machine.evaluate.return_value = None
-    service.notifier = MagicMock(notify_text=AsyncMock())
+    service.error_notifier = MagicMock(notify_text=AsyncMock())
+    service.config.execution.paper_trading = True
     times = iter([0, 2, 4, 59, 60, 61, 299, 300, 301, 600, 601, 700, 702, 760, 761])
     clock = [0.0]
     helper = SimpleNamespace(
@@ -323,7 +326,7 @@ async def test_prolonged_outage_reminders_are_rate_limited_and_reset_on_recovery
     telegram = AsyncMock(return_value=True)
     if notification_fails:
         # Initial alert succeeds; prolonged alerts must not stop monitoring.
-        service.notifier.notify_text.side_effect = [None] + [TimeoutError()] * 3 + [None, None]
+        service.error_notifier.notify_text.side_effect = [None, *([TimeoutError()] * 3), None, None]
         telegram.side_effect = [True] + [TimeoutError()] * 3 + [True, True, True, True]
     with (
         patch("butterfly_guy.services.position_service.is_market_open", return_value=True),
@@ -347,7 +350,8 @@ async def test_prolonged_outage_reminders_are_rate_limited_and_reset_on_recovery
         "unusable_quotes" if fallback else "disabled",
     }
     assert all(e["held_legs"][-1]["strike"] == HELD_STRIKES[-1] for e in prolonged)
-    messages = [c.args[0] for c in telegram.await_args_list]
+    messages = [c.args[0] for c in service.error_notifier.notify_text.await_args_list]
+    telegram.assert_not_awaited()
     # The flap at t=700 follows a recovery at t=601 that had not held for 120s, so it is
     # one incident: a single initial alert, three reminders, and no premature "OK".
     assert len(messages) == 4
@@ -677,3 +681,38 @@ async def test_manual_close_preserves_exit_broker_fill_evidence() -> None:
     metadata = service._close_filled_trade.await_args.kwargs["metadata"]
     assert metadata["broker_fill_evidence"] == exit_evidence
     assert metadata["exit_broker_fill_evidence"] == exit_evidence
+
+
+@pytest.mark.asyncio
+async def test_gateway_post_exit_recording_uses_one_row_per_real_receipt() -> None:
+    from types import SimpleNamespace
+
+    service = _post_exit_service([])
+    receipt = dt.datetime.combine(EXPIRATION, dt.time(19, 0), tzinfo=dt.timezone.utc)
+    service.post_exit_market_data = SimpleNamespace(get_option_chain_observed=AsyncMock(
+        side_effect=[
+            ({"underlyingPrice": 750.5}, SimpleNamespace(gateway_received_at=receipt)),
+            ({"underlyingPrice": 750.5}, SimpleNamespace(gateway_received_at=receipt)),
+            ({"underlyingPrice": 750.0}, SimpleNamespace(
+                gateway_received_at=receipt + dt.timedelta(seconds=8),
+            )),
+        ]
+    ))
+    trade = TradeRecord(
+        trade_id=415, trade_date=EXPIRATION, entry_price=0.50, exit_time=receipt,
+    )
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open",
+        side_effect=[True, True, True, False],
+    ), patch(
+        "butterfly_guy.services.position_service.session_date", return_value=EXPIRATION,
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration", return_value=EXPIRATION,
+    ), patch("butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()):
+        await service._post_exit_recording(trade, _candidate(), 2)
+    calls = service.monitoring_leg_queries.insert_post_exit_quotes.await_args_list
+    assert [call.kwargs["ts"] for call in calls] == [
+        receipt, receipt + dt.timedelta(seconds=8),
+    ]
+    service.market_data.get_option_chain.assert_not_awaited()
+    service.order_manager.execute_exit.assert_not_awaited()

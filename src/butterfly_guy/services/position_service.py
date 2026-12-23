@@ -16,6 +16,8 @@ from butterfly_guy.core.logging import get_logger
 from butterfly_guy.core.metrics import (
     clear_readiness,
     daily_pnl,
+    position_mark_last_usable,
+    position_mark_monitor_started,
     position_peak_value,
     position_pnl,
     position_value,
@@ -111,6 +113,7 @@ TELEMETRY_FAILURE_THRESHOLD = 5
 MANUAL_CLOSE_CHECK_POLLS = 5
 # Repeat the alert while an operator exit handoff is not yet saved on its trade.
 OPERATOR_EXIT_ALERT_REPEAT_SECONDS = 300.0
+EXIT_FAILURE_ALERT_REPEAT_SECONDS = 300.0
 # Alert once when an exit has gone this long without a step because broker state is unknown.
 EXIT_STALL_ALERT_SECONDS = 30.0
 # Saving a broker-filled exit: attempts of the guarded close, and the pause between them.
@@ -375,6 +378,8 @@ def market_data_access(provider: Any) -> dict[str, str]:
 class PositionService:
     """Monitors open positions and manages exits via the profit state machine."""
 
+    error_notifier: DiscordNotifier | None = None
+
     def __init__(
         self,
         config: AppConfig,
@@ -388,12 +393,15 @@ class PositionService:
         tent_queries: TentQueries,
         notifier: DiscordNotifier | None = None,
         market_data: CollectorMarketDataProvider | None = None,
+        post_exit_market_data: GatewayAuthoritativeMarketDataProvider | None = None,
+        error_notifier: DiscordNotifier | None = None,
     ) -> None:
         self.config = config
         self.schwab = schwab
         # Keep broker transactions on ``schwab`` while market-data reads use
         # the separately selected direct or gateway provider.
         self.market_data = market_data or schwab
+        self.post_exit_market_data = post_exit_market_data
         self.order_manager = order_manager
         self.risk_engine = risk_engine
         self.trade_queries = trade_queries
@@ -402,6 +410,7 @@ class PositionService:
         self.monitoring_leg_queries = monitoring_leg_queries
         self.tent_queries = tent_queries
         self.notifier = notifier
+        self.error_notifier = error_notifier
         self.position_manager = PositionManager(
             config.strategy.underlying,
             config.profit_management,
@@ -435,9 +444,13 @@ class PositionService:
             and self.config.strategy.underlying == "XSP"
             and self.config.execution.paper_trading is True else None
         )
+        underlying = self.config.strategy.underlying
+        position_mark_last_usable.labels(underlying=underlying).set(0)
+        position_mark_monitor_started.labels(underlying=underlying).set(0)
         try:
             await self._monitor_loop(trade, candidate, recovered_peak)
         finally:
+            position_mark_monitor_started.labels(underlying=underlying).set(0)
             if shadow is not None:
                 await shadow.close()
             self._held_quote_shadow = None
@@ -448,11 +461,10 @@ class PositionService:
             f"OK: position market data recovered for trade {trade_id}; "
             "valuation-dependent exits resumed."
         )
-        try:
-            await asyncio.wait_for(notify_telegram(text), timeout=3.0)
-        except Exception as notify_error:
-            log.warning("position_market_data_telegram_alert_failed", error=str(notify_error))
-        await self._notify_discord_copy(text, context="position_market_data_recovered")
+        await self._notify_incident(
+            text, context="position_market_data_recovered",
+            critical=self.config.execution.paper_trading is False,
+        )
 
     async def _monitor_loop(
         self,
@@ -523,7 +535,12 @@ class PositionService:
         # (broker state unknown, no step for EXIT_STALL_ALERT_SECONDS) was escalated.
         exit_attempt = trade.pending_exit
         exit_stall_alerted = False
+        last_exit_failure_alert: float | None = None
         polls = 0
+        valuation_watch_active = False
+        mark_watch = position_mark_monitor_started.labels(
+            underlying=self.config.strategy.underlying,
+        )
         while is_market_open() and trade.trade_date == session_date() and not exited:
             manual_close_due = live and polls % MANUAL_CLOSE_CHECK_POLLS == 0
             polls += 1
@@ -563,33 +580,57 @@ class PositionService:
                         clear_readiness("manual_close_unresolved")
                     manual_close_problem = problem
 
+                # The mark watchdog covers valuation, including a blocked fetch,
+                # and pauses while a confirmed exit is being executed or settled.
+                if not valuation_watch_active:
+                    mark_watch.set(time.time())
+                    valuation_watch_active = True
                 # Fetch latest chain for position valuation
                 expiration = get_0dte_expiration()
                 observation = None
+                chain_data: dict = {}
                 quotes: dict[float, OptionQuote] = {}
                 recovery_evidence: dict = {}
+                chain_failed = False
                 try:
                     chain_symbol = SCHWAB_CHAIN_SYMBOLS.get(
                         self.config.strategy.underlying, self.config.strategy.underlying,
                     )
-                    if isinstance(market_data, GatewayAuthoritativeMarketDataProvider):
-                        chain_data, observation = await market_data.get_option_chain_observed(
-                            chain_symbol, expiration,
+                    try:
+                        if isinstance(market_data, GatewayAuthoritativeMarketDataProvider):
+                            chain_data, observation = await market_data.get_option_chain_observed(
+                                chain_symbol, expiration,
+                            )
+                        else:
+                            chain_data = await market_data.get_option_chain(
+                                chain_symbol, expiration,
+                            )
+                        quotes = self._extract_quotes(chain_data, expiration, candidate)
+                    except Exception:
+                        chain_failed = True
+                        chain_data = {}
+                        observation = None
+                        # The same bounded exact-leg recovery can succeed when the chain
+                        # itself fails, including a chain-scoped Schwab 429.
+                        if self._held_quote_recovery is None:
+                            raise
+                        recovered, recovery_evidence = await self._held_quote_recovery.recover(
+                            trade, candidate,
                         )
-                    else:
-                        chain_data = await market_data.get_option_chain(chain_symbol, expiration)
-                    quotes = self._extract_quotes(chain_data, expiration, candidate)
-                    if self._held_quote_shadow is not None:
+                        if recovery_evidence:
+                            last_recovery_status = recovery_evidence["status"]
+                            log.info("position_held_quote_recovery", **recovery_evidence)
+                        if recovered is None:
+                            raise
+                        quotes = recovered
+                    if self._held_quote_shadow is not None and not chain_failed:
                         self._held_quote_shadow.submit(
                             held_leg_evidence(trade, candidate, quotes, observation), observation,
+                            spot=_chain_spot_price(chain_data),
                         )
                     held_strikes = (
                         candidate.lower_strike, candidate.center_strike, candidate.upper_strike,
                     )
-                    if self._held_quote_recovery is not None:
-                        quotes.update(self._held_quote_recovery.floor_fill(
-                            strike for strike in held_strikes if strike not in quotes
-                        ))
                     if self._held_quote_recovery is not None and any(
                         strike not in quotes for strike in held_strikes
                     ):
@@ -606,6 +647,9 @@ class PositionService:
                     pos_state = self.position_manager.update_position_value(
                         candidate, quotes
                     )
+                    position_mark_last_usable.labels(
+                        underlying=self.config.strategy.underlying
+                    ).set(time.time())
                 except Exception as market_data_error:
                     await self._record_held_quote_recovery(recovery_evidence)
                     market_data_failures += 1
@@ -678,16 +722,10 @@ class PositionService:
                             )
                             if not incident_alerted:
                                 incident_alerted = True
-                                if self.notifier:
-                                    try:
-                                        await self.notifier.notify_text(alert_text)
-                                    except Exception as notify_error:
-                                        log.warning(
-                                            "position_market_data_alert_failed",
-                                            error=str(notify_error),
-                                        )
-                                if not await notify_telegram(alert_text):
-                                    log.warning("position_market_data_telegram_alert_failed")
+                                await self._notify_incident(
+                                    alert_text, context="position_market_data_unavailable",
+                                    critical=self.config.execution.paper_trading is False,
+                                )
                     if (market_data_alerted
                             and failure_details["outage_seconds"] >= next_outage_alert_seconds):
                         # One reminder per poll; skip missed intervals rather than burst.
@@ -720,23 +758,10 @@ class PositionService:
                                 underlying=self.config.strategy.underlying,
                             ), timeout=3.0),
                         )
-                        if self.notifier:
-                            try:
-                                await asyncio.wait_for(
-                                    self.notifier.notify_text(alert_text), timeout=3.0,
-                                )
-                            except Exception as notify_error:
-                                log.warning(
-                                    "position_market_data_alert_failed", error=str(notify_error),
-                                )
-                        try:
-                            if not await asyncio.wait_for(notify_telegram(alert_text), timeout=3.0):
-                                log.warning("position_market_data_telegram_alert_failed")
-                        except Exception as notify_error:
-                            log.warning(
-                                "position_market_data_telegram_alert_failed",
-                                error=str(notify_error),
-                            )
+                        await self._notify_incident(
+                            alert_text, context="position_market_data_outage_prolonged",
+                            critical=self.config.execution.paper_trading is False,
+                        )
                     await asyncio.sleep(poll_interval)
                     continue
 
@@ -824,6 +849,8 @@ class PositionService:
                                 ),
                             )
                 elif signal:
+                    mark_watch.set(0)
+                    valuation_watch_active = False
                     log.info(
                         "exit_signal",
                         reason=signal.reason,
@@ -994,10 +1021,16 @@ class PositionService:
                                 "current_value": pos_state.current_value,
                             }, underlying=self.config.strategy.underlying),
                         )
-                        if self.notifier:
-                            await self.notifier.notify_text(
+                        now = time.monotonic()
+                        if (
+                            last_exit_failure_alert is None
+                            or now - last_exit_failure_alert >= EXIT_FAILURE_ALERT_REPEAT_SECONDS
+                        ):
+                            last_exit_failure_alert = now
+                            await self._notify_incident(
                                 f"WARNING: EXIT ORDER FAILED for trade {trade.trade_id} "
-                                f"({signal.reason}). Position still OPEN in Schwab. Retrying."
+                                f"({signal.reason}). Position still OPEN in Schwab. Retrying.",
+                                context="exit_order_failed", critical=live,
                             )
                         # Do NOT set exited=True — loop continues and retries on next signal
                     else:
@@ -1198,6 +1231,7 @@ class PositionService:
             if not exited:
                 await asyncio.sleep(poll_interval)
 
+        mark_watch.set(0)
         if recovery_ok_pending is not None:
             await self._send_recovery_ok(trade.trade_id)
         if exited:
@@ -1481,9 +1515,8 @@ class PositionService:
                     )
                     if pending_alerted:
                         text = f"OK: broker cash settlement posted for trade {trade.trade_id}."
-                        await notify_telegram(text)
-                        await self._notify_discord_copy(
-                            text, context="broker_cash_settlement_posted"
+                        await self._notify_incident(
+                            text, context="broker_cash_settlement_posted", critical=True,
                         )
                     return settlement
             except SettlementEvidenceError:
@@ -1508,16 +1541,9 @@ class PositionService:
                     f"({trade.trade_date}) is still not posted; trade remains OPEN "
                     "and settlement polling continues."
                 )
-                if self.notifier:
-                    try:
-                        await self.notifier.notify_text(alert_text)
-                    except Exception as notify_error:
-                        log.warning(
-                            "broker_cash_settlement_alert_failed",
-                            error=str(notify_error),
-                        )
-                if not await notify_telegram(alert_text):
-                    log.warning("broker_cash_settlement_telegram_alert_failed")
+                await self._notify_incident(
+                    alert_text, context="broker_cash_settlement_pending", critical=True,
+                )
             await asyncio.sleep(300)
 
     async def _settlement_spot_price(
@@ -1727,19 +1753,16 @@ class PositionService:
                     "but if it restarts before the handoff saves it WILL resume bot exits. "
                     "Do not restart it; check the live DB."
                 )
-                await self._best_effort("operator_exit_unpersisted_telegram", notify_telegram(text))
-                if self.notifier:
-                    await self._best_effort(
-                        "operator_exit_unpersisted_notify", self.notifier.notify_text(text)
-                    )
+                await self._notify_incident(
+                    text, context="operator_exit_unpersisted", critical=True,
+                )
             return False
         trade.operator_exit = True
         if getattr(self, "_operator_exit_alerted_at", None) is not None:
             self._operator_exit_alerted_at = None
             clear_readiness("operator_exit_unpersisted")
             text = f"OK: trade {trade.trade_id}: exit handoff saved."
-            await self._best_effort("operator_exit_saved_telegram", notify_telegram(text))
-            await self._notify_discord_copy(text, context="operator_exit_saved")
+            await self._notify_incident(text, context="operator_exit_saved", critical=True)
         return True
 
     async def _announce_operator_exit(self, trade: TradeRecord, reason: str) -> bool:
@@ -1781,9 +1804,7 @@ class PositionService:
             "exit submissions and retains exit responsibility. Verify current positions and "
             "working orders in Schwab before intervening."
         )
-        if self.notifier:
-            await self._best_effort("exit_stalled_notify", self.notifier.notify_text(text))
-        await self._best_effort("exit_stalled_telegram", notify_telegram(text))
+        await self._notify_incident(text, context="exit_stalled", critical=True)
 
     async def _alert_exit_reconciliation(
         self, trade: TradeRecord, problem: str, operator_exit: bool
@@ -1804,9 +1825,7 @@ class PositionService:
         set_readiness(reason)
         log.error(reason, trade_id=trade.trade_id, problem=problem)
         text = f"WARNING: trade {trade.trade_id} exit check: {problem}. {action}"
-        if self.notifier:
-            await self._best_effort(f"{reason}_notify", self.notifier.notify_text(text))
-        await self._best_effort(f"{reason}_telegram", notify_telegram(text))
+        await self._notify_incident(text, context=reason, critical=True)
 
     async def _record_exit_metrics(self, pnl: float, trade: TradeRecord) -> None:
         """Record trade exit metrics; the close itself already recorded the risk P&L."""
@@ -1915,15 +1934,29 @@ class PositionService:
                 ),
             )
 
-    async def _notify_discord_copy(self, text: str, *, context: str) -> None:
-        """Discord copy of a notice that used to reach only Telegram. Never raises.
+    async def _notify_incident(self, text: str, *, context: str, critical: bool = False) -> None:
+        """Page both transports independently for urgent position incidents."""
+        async def telegram_copy() -> None:
+            try:
+                if not await asyncio.wait_for(notify_telegram(text), timeout=3.0):
+                    log.warning("position_telegram_notice_failed", context=context)
+            except Exception as error:
+                log.warning(
+                    "position_telegram_notice_failed", context=context,
+                    error_type=type(error).__name__,
+                )
 
-        Recovery notices follow their alerts, which already go to both channels.
-        """
-        if not self.notifier:
+        if critical or self.error_notifier is None:
+            await asyncio.gather(self._notify_discord_copy(text, context=context), telegram_copy())
+        else:
+            await self._notify_discord_copy(text, context=context)
+
+    async def _notify_discord_copy(self, text: str, *, context: str) -> None:
+        """Send an incident or recovery to the shared Discord errors channel."""
+        if self.error_notifier is None:
             return
         try:
-            await asyncio.wait_for(self.notifier.notify_text(text), timeout=5.0)
+            await asyncio.wait_for(self.error_notifier.notify_text(text), timeout=5.0)
         except Exception as notify_error:
             log.warning(
                 "position_discord_notice_failed",
@@ -1963,16 +1996,7 @@ class PositionService:
                     f"{self._telemetry_trade_id}; exits remain active, telemetry "
                     "is being dropped."
                 )
-                if self.notifier:
-                    try:
-                        await self.notifier.notify_text(alert_text)
-                    except Exception as notify_error:
-                        log.warning(
-                            "position_telemetry_alert_failed",
-                            error=str(notify_error),
-                        )
-                if not await notify_telegram(alert_text):
-                    log.warning("position_telemetry_telegram_alert_failed")
+                await self._notify_incident(alert_text, context="position_telemetry_unavailable")
             return False, None
 
         if self._telemetry_failures.pop(name, 0) and name in self._telemetry_alerted:
@@ -1985,8 +2009,7 @@ class PositionService:
             if not self._telemetry_alerted:
                 clear_readiness("position_telemetry_unavailable")
                 text = f"OK: position DB writes recovered for trade {self._telemetry_trade_id}."
-                await notify_telegram(text)
-                await self._notify_discord_copy(text, context="position_telemetry_recovered")
+                await self._notify_incident(text, context="position_telemetry_recovered")
         return True, result
 
     async def _exit_mark_parity_report(
@@ -2097,7 +2120,10 @@ class PositionService:
         if previous is not None:
             previous.cancel()
         self._post_exit_task = asyncio.create_task(
-            self._post_exit_recording(trade, candidate, poll_interval)
+            self._post_exit_recording(
+                trade, candidate,
+                self.config.position_data.post_exit_poll_interval_seconds or poll_interval,
+            )
         )
 
     async def _post_exit_recording(
@@ -2109,11 +2135,28 @@ class PositionService:
         )
         strikes = (candidate.lower_strike, candidate.center_strike, candidate.upper_strike)
         failures = 0
-        log.info("post_exit_recording_started", trade_id=trade.trade_id)
+        recorder = getattr(self, "post_exit_market_data", None)
+        last_receipt = None
+        earliest_receipt = trade.exit_time or now_eastern()
+        log.info("post_exit_recording_started", trade_id=trade.trade_id,
+                 source="gateway" if recorder is not None else "primary")
         while is_market_open() and trade.trade_date == session_date():
             try:
                 expiration = get_0dte_expiration()
-                chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
+                recorded_at = now_eastern()
+                if recorder is not None:
+                    chain_data, observation = await recorder.get_option_chain_observed(
+                        chain_symbol, expiration,
+                    )
+                    receipt = observation.gateway_received_at
+                    if receipt is None or (
+                        last_receipt is not None and receipt <= last_receipt
+                    ) or receipt < earliest_receipt:
+                        await asyncio.sleep(poll_interval)
+                        continue
+                    recorded_at = receipt
+                else:
+                    chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
                 quotes = self._extract_quotes(chain_data, expiration, candidate)
                 fly_mark = (
                     quotes[strikes[0]].mark + quotes[strikes[2]].mark
@@ -2121,7 +2164,7 @@ class PositionService:
                     if all(strike in quotes for strike in strikes) else None
                 )
                 await self.monitoring_leg_queries.insert_post_exit_quotes(
-                    ts=now_eastern(),
+                    ts=recorded_at,
                     trade_id=trade.trade_id,
                     underlying=self.config.strategy.underlying,
                     expiration=expiration,
@@ -2133,6 +2176,8 @@ class PositionService:
                     spot_price=_chain_spot_price(chain_data),
                     fly_mark=fly_mark,
                 )
+                if recorder is not None:
+                    last_receipt = recorded_at
                 failures = 0
             except asyncio.CancelledError:
                 raise

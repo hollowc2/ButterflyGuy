@@ -41,6 +41,6 @@ if docker exec -i "$PAPER_C" python - <"$REL/tools/spx_live_pricing_report.py" >
   notify "📊 $LABEL $DATE order pricing: $(grep -E '^(entries|exits):' "$D/pricing-report.txt" | tr '\n' ' ')" || true
   echo "$(ts) pricing report written: $D/pricing-report.txt"
 else
-  notify "⚠️ $LABEL $DATE pricing report failed; see $D/pricing-report.err" || true
+  notify_error "⚠️ $LABEL $DATE pricing report failed; see $D/pricing-report.err" || true
   echo "$(ts) pricing report failed"
 fi

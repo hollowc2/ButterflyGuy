@@ -788,7 +788,7 @@ async def test_overdue_broker_settlement_alerts_once_and_keeps_waiting() -> None
     service = PositionService.__new__(PositionService)
     service.schwab = AsyncMock()
     service.schwab.get_transactions_for_day.return_value = []
-    service.notifier = MagicMock(notify_text=AsyncMock())
+    service.error_notifier = MagicMock(notify_text=AsyncMock())
     trade = TradeRecord(trade_id=9, trade_date=dt.date(2026, 7, 13), entry_price=1.0)
     settled = BrokerCashSettlement(
         settlement_value=1.0,
@@ -829,7 +829,7 @@ async def test_overdue_broker_settlement_alerts_once_and_keeps_waiting() -> None
     assert messages[0].startswith("WARNING") and "trade 9" in messages[0]
     assert messages[1].startswith("OK:")
     # The recovery notice follows the warning to Discord (no longer Telegram-only).
-    assert [c.args[0] for c in service.notifier.notify_text.call_args_list] == messages
+    assert [c.args[0] for c in service.error_notifier.notify_text.call_args_list] == messages
 
 
 @pytest.mark.asyncio

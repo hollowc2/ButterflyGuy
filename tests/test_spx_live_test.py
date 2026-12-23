@@ -412,6 +412,7 @@ def live_service(snapshots, orders, execute_exit=None):
     from tests.test_position_monitoring import _quotes, _service
 
     service = _service([_quotes()] * 40)
+    service.error_notifier = AsyncMock()
     service.config.strategy.underlying = "SPX"
     service.config.execution.paper_trading = False
     service.config.execution.exit_pricing = "bid_ladder"
@@ -563,7 +564,10 @@ async def test_unresolved_manual_close_alerts_once_and_never_trades(orders, oper
     ]
     assert len(handoffs) == int(operator_evidence)
     service.trade_queries.close_trade.assert_not_awaited()
-    assert telegram.await_count == 1
+    assert sum("exit check:" in c.args[0] for c in telegram.await_args_list) == 1
+    assert sum("EXIT ORDER FAILED" in c.args[0] for c in telegram.await_args_list) == int(
+        not operator_evidence
+    )
     reason = "manual_close_unresolved" if operator_evidence else "broker_state_unknown"
     assert readiness_snapshot() == (False, reason)
     set_readiness(None)

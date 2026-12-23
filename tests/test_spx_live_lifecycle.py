@@ -233,7 +233,14 @@ def test_arm_installs_enables_and_records(lifecycle):
     assert "Owner approved the 2027-03-09 session" in (
         lifecycle.dir / "owner-approval.log"
     ).read_text()
-    assert "ARMED" in lifecycle.notifications()
+    assert lifecycle.notifications().strip().splitlines() == [
+        "✅ **SPX Live — ARMED**",
+        "Tue, Mar 09, 2027",
+        "**Schedule**  06:35–13:45 PT",
+        "**Pricing**  Entry Mid-walk · Exit Mid-walk",
+        "**Timers**  7/7 enabled",
+        f"**Image**  `{CAND[7:19]}`",
+    ]
     armed = lifecycle.metric_file("arming")
     assert 'butterfly_spx_live_session_timers_armed{session_date="2027-03-09"} 7' in armed
     assert "butterfly_spx_live_session_window_start_seconds" in armed
@@ -295,7 +302,9 @@ def test_disarm_refuses_mid_session_unless_forced(lifecycle):
     forced = lifecycle.run("disarm.sh", FORCE="1")
     assert forced.returncode == 0, forced.stderr
     assert lifecycle.installed() == []
-    assert "DISARMED: 7 timers removed" in lifecycle.notifications()
+    assert lifecycle.notifications().strip().endswith(
+        "🗓️ **SPX Live — DISARMED**\nTue, Mar 09, 2027\n**Timers**  7 removed"
+    )
     assert "timers_armed{session_date=\"2027-03-09\"} 0" in lifecycle.metric_file("arming")
     assert 'marker="activated"} 1' in lifecycle.metric_file("markers")
 
