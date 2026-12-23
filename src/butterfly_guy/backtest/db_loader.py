@@ -35,7 +35,7 @@ async def fetch_prev_close(
 ) -> tuple[float | None, str | None]:
     """Previous trading day's official close, with live's entry-block reasons.
 
-    Mirrors TradeService._previous_close: returns ``(close, None)``, or
+    Uses the preceding trading session's stored close: returns ``(close, None)``, or
     ``(None, "prev_close_unavailable")`` when daily_bars has no earlier close, or
     ``(None, "prev_close_stale")`` when the latest one is not from the previous
     trading day. There is deliberately no spot-price fallback, since live has none.
@@ -50,8 +50,18 @@ async def fetch_prev_close(
     )
     if row is None or row["close"] is None:
         return None, "prev_close_unavailable"
-    if row["date"] != previous_trading_day(date):
-        return None, "prev_close_stale"
+    expected_date = previous_trading_day(date)
+    if row["date"] != expected_date:
+        if row["date"] < expected_date:
+            return None, "prev_close_stale"
+        # A vendor can supply a weekend/holiday duplicate. Use the actual
+        # preceding trading session's row, and keep the stale-data guard if absent.
+        row = await conn.fetchrow(
+            "SELECT date, close FROM daily_bars WHERE underlying = $1 AND date = $2",
+            underlying, expected_date,
+        )
+        if row is None or row["date"] != expected_date or row["close"] is None:
+            return None, "prev_close_stale"
     return float(row["close"]), None
 
 

@@ -275,36 +275,59 @@ def load_manifest(cohort_dir: Path) -> dict[str, Any]:
     if not path.exists():
         raise CohortError(f"no cohort manifest at {path}")
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    amendment_path = cohort_dir / AMENDMENT_FILE
-    if not amendment_path.exists():
+    first_amendment = cohort_dir / AMENDMENT_FILE
+    later_amendments = sorted(
+        cohort_dir.glob("amendment-*.json"),
+        key=lambda item: int(item.stem.split("-")[-1]),
+    )
+    if not first_amendment.exists() and not later_amendments:
         return manifest
 
-    amendment = json.loads(amendment_path.read_text(encoding="utf-8"))
-    if amendment["original_manifest_sha256"] != sha256_path(path):
-        raise CohortError("amendment does not match the original manifest")
-    if not amendment["owner_approval"].strip():
-        raise CohortError("amendment lacks owner approval")
-    effective_date = dt.date.fromisoformat(amendment["effective_session"])
-    require_session_in_cohort(manifest, effective_date)
-
-    for name in (TRADES_FILE, DAILY_RUNS_FILE, DEFERRED_RUNS_FILE):
-        preserved = amendment["preserved_ledgers"][name]
-        content = (cohort_dir / name).read_bytes()
-        prefix = content[:preserved["bytes"]]
-        if (len(prefix) != preserved["bytes"]
-                or hashlib.sha256(prefix).hexdigest() != preserved["sha256"]
-                or len(prefix.splitlines()) != preserved["records"]
-                or (prefix and not prefix.endswith(b"\n"))):
-            raise CohortError(f"{name}: original ledger prefix changed")
-
-    # Only the explicitly registered source revisions can supersede the freeze.
-    for relative, replacement in amendment["source_changes"].items():
-        if manifest["source_hashes"].get(relative) != replacement["before"]:
-            raise CohortError(f"amendment source does not match freeze: {relative}")
-        manifest["source_hashes"][relative] = replacement["after"]
     manifest["original_git_commit"] = manifest["git"]["commit"]
-    manifest["git"] = {"commit": amendment["code_commit"], "dirty": False}
-    manifest["amendment"] = amendment
+    amendments = []
+    previous_path = None
+    for number, amendment_path in enumerate([first_amendment, *later_amendments], 1):
+        expected_name = AMENDMENT_FILE if number == 1 else f"amendment-{number}.json"
+        if amendment_path.name != expected_name or not amendment_path.is_file():
+            raise CohortError("missing or misnumbered cohort amendment")
+        amendment = json.loads(amendment_path.read_text(encoding="utf-8"))
+        if amendment["original_manifest_sha256"] != sha256_path(path):
+            raise CohortError("amendment does not match the original manifest")
+        if not amendment["owner_approval"].strip():
+            raise CohortError("amendment lacks owner approval")
+        effective_date = dt.date.fromisoformat(amendment["effective_session"])
+        require_session_in_cohort(manifest, effective_date)
+        if previous_path is not None:
+            if amendment.get("previous_amendment_sha256") != sha256_path(previous_path):
+                raise CohortError("amendment does not match previous registration")
+            if amendment["effective_session"] <= amendments[-1]["effective_session"]:
+                raise CohortError("amendment effective sessions must advance")
+
+        for name in (TRADES_FILE, DAILY_RUNS_FILE, DEFERRED_RUNS_FILE):
+            preserved = amendment["preserved_ledgers"][name]
+            content = (cohort_dir / name).read_bytes()
+            prefix = content[:preserved["bytes"]]
+            if (len(prefix) != preserved["bytes"]
+                    or hashlib.sha256(prefix).hexdigest() != preserved["sha256"]
+                    or len(prefix.splitlines()) != preserved["records"]
+                    or (prefix and not prefix.endswith(b"\n"))):
+                raise CohortError(f"{name}: original ledger prefix changed")
+            if (
+                amendments
+                and preserved["bytes"] < amendments[-1]["preserved_ledgers"][name]["bytes"]
+            ):
+                raise CohortError(f"{name}: amendment ledger prefix shrank")
+
+        # Only registered source revisions can supersede the previous freeze.
+        for relative, replacement in amendment["source_changes"].items():
+            if manifest["source_hashes"].get(relative) != replacement["before"]:
+                raise CohortError(f"amendment source does not match freeze: {relative}")
+            manifest["source_hashes"][relative] = replacement["after"]
+        manifest["git"] = {"commit": amendment["code_commit"], "dirty": False}
+        amendments.append(amendment)
+        previous_path = amendment_path
+    manifest["amendments"] = amendments
+    manifest["amendment"] = amendments[-1]
     return manifest
 
 
@@ -973,10 +996,11 @@ def summarize_cohort(
         "breakdowns": breakdowns,
     }
     if "amendment" in manifest:
-        summary["amendment"] = {
-            "effective_session": manifest["amendment"]["effective_session"],
-            "code_commit": manifest["git"]["commit"],
-        }
+        summary["amendments"] = [
+            {"effective_session": amendment["effective_session"],
+             "code_commit": amendment["code_commit"]}
+            for amendment in manifest["amendments"]
+        ]
     summary["endpoint"] = evaluate_endpoint(manifest, summary)
     summary["gates"] = evaluate_gates(manifest, summary)
     return summary
@@ -1080,10 +1104,10 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
         "Avg MFE | MFE cap | Top-3 |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    if "amendment" in summary:
-        effective = summary["amendment"]["effective_session"]
-        revision = summary["amendment"]["code_commit"]
-        lines.insert(7, f"- Registered early-close amendment effective {effective} (code {revision})")
+    for amendment in reversed(summary.get("amendments", [])):
+        effective = amendment["effective_session"]
+        revision = amendment["code_commit"]
+        lines.insert(7, f"- Registered amendment effective {effective} (code {revision})")
     ordered = [PRIMARY_MODEL, "marketable", MIDPOINT_MODEL]
     for model in ordered:
         row = summary["models"][model]
@@ -1203,12 +1227,12 @@ def verify_cohort(cohort_dir: Path, repo_root: Path) -> list[str]:
                 problems.append(f"{label}: foreign cohort_id for {key}={identity}")
             if record.get("config_sha256") != manifest["config"]["sha256"]:
                 problems.append(f"{label}: config hash mismatch for {key}={identity}")
-            expected_commit = manifest["git"].get("commit")
-            amendment = manifest.get("amendment")
-            if amendment:
+            expected_commit = manifest.get("original_git_commit", manifest["git"].get("commit"))
+            for amendment in manifest.get("amendments", []):
                 if index < amendment["preserved_ledgers"][label]["records"]:
-                    expected_commit = manifest["original_git_commit"]
-                elif record["session_date"] < amendment["effective_session"]:
+                    break
+                expected_commit = amendment["code_commit"]
+                if record["session_date"] < amendment["effective_session"]:
                     problems.append(f"{label}: amended record predates effective session")
             if record.get("git_commit") != expected_commit:
                 problems.append(f"{label}: Git commit mismatch for {key}={identity}")
