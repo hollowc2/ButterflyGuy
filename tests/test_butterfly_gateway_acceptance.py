@@ -18,14 +18,15 @@ def _endpoints(*, status: int, reason: str) -> dict:
     }
 
 
-def test_preopen_allows_documented_after_hours_strategy_readiness() -> None:
+@pytest.mark.parametrize("reason", ["gateway_market_closed", "gateway_market_data_unavailable"])
+def test_preopen_allows_documented_after_hours_strategy_readiness(reason) -> None:
     violations = ["butterfly_spx_app:ready_non_200"]
 
     assert (
         preopen_endpoint_violations(
             _endpoints(
                 status=503,
-                reason="gateway_market_data_unavailable",
+                reason=reason,
             ),
             violations,
         )
@@ -74,6 +75,8 @@ def test_preopen_accepts_retried_market_data_unavailable(
     [
         (500, "gateway_market_data_unavailable"),
         (503, "gateway_market_data_warming"),
+        (503, "broker_state_unknown,gateway_market_closed"),
+        (503, "gateway_market_closed,gateway_market_data_unavailable"),
         (503, "unexpected_failure"),
     ],
 )

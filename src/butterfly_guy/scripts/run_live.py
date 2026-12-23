@@ -158,15 +158,25 @@ async def gateway_market_data_readiness_loop(
     """Warm missing gateway surfaces without entering or managing a trade."""
     spot_symbol = SCHWAB_SPOT_SYMBOLS.get(underlying, f"${underlying}")
     chain_symbol = SCHWAB_CHAIN_SYMBOLS.get(underlying, underlying)
+    was_market_open: bool | None = None
     while True:
-        try:
-            await market_data.warm_readiness(
-                spot_symbol=spot_symbol,
-                chain_symbol=chain_symbol,
-                expiration=get_0dte_expiration(),
-            )
-        except Exception as exc:
-            log.warning("gateway_market_data_readiness_probe_failed", error=str(exc))
+        now = now_eastern()
+        market_open = is_market_open(now)
+        if market_open:
+            if not was_market_open:
+                market_data.begin_readiness_tracking()
+            try:
+                await market_data.warm_readiness(
+                    spot_symbol=spot_symbol,
+                    chain_symbol=chain_symbol,
+                    expiration=get_0dte_expiration(now),
+                )
+            except Exception as exc:
+                log.warning("gateway_market_data_readiness_probe_failed", error=str(exc))
+        elif was_market_open is not False:
+            market_data.pause_readiness_tracking()
+            log.info("gateway_market_data_readiness_market_closed", underlying=underlying)
+        was_market_open = market_open
         await asyncio.sleep(GATEWAY_READINESS_PROBE_INTERVAL_SECONDS)
 
 

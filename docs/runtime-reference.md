@@ -232,4 +232,12 @@ This repo keeps two consumer-side checks:
 - `tools/butterfly_gateway_acceptance.py` checks paper-strategy readiness and environment invariants.
 - `tools/gateway_cutover_flatness_audit.py` runs the authenticated broker/database flatness gate.
 
+Gateway-backed strategies report HTTP 503 with `gateway_market_closed` on `/ready`
+outside regular trading hours (including holidays and early closes). `/health` remains
+the process-liveness check. The readiness loop pauses its probes during the closure and
+requires successful fresh spot, same-day option-chain and minute-history reads again
+at the next open. Data failures during trading remain `gateway_market_data_unavailable`.
+Other readiness failures remain visible. `--preopen` accepts the market-closed state,
+including the legacy unavailable reason during mixed-version rollout.
+
 Everything else about the gateway (building, deploying, monitoring, keys, rollback) lives in the SchwabGateway repo. For the current status, see [`docs/architecture/schwab-gateway-current-status.md`](architecture/schwab-gateway-current-status.md). For history, see [`docs/archive/schwab-gateway/`](archive/schwab-gateway/). For Level II order books, see [`docs/gateway-order-books.md`](gateway-order-books.md).

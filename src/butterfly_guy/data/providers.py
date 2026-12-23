@@ -271,8 +271,15 @@ class GatewayAuthoritativeMarketDataProvider:
 
     def begin_readiness_tracking(self) -> None:
         self._required_surfaces_ready.clear()
-        clear_readiness("gateway_market_data_unavailable")
         set_readiness("gateway_market_data_warming")
+        clear_readiness("gateway_market_data_unavailable")
+        clear_readiness("gateway_market_closed")
+
+    def pause_readiness_tracking(self) -> None:
+        """Retire the session's warmup state until regular trading resumes."""
+        set_readiness("gateway_market_closed")
+        self._required_surfaces_ready.clear()
+        clear_readiness("gateway_market_data_warming")
 
     async def warm_readiness(
         self,

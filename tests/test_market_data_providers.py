@@ -764,6 +764,36 @@ async def test_gateway_readiness_warmup_revalidates_all_surfaces_after_failure(f
     assert gateway.get_option_chain.await_count == 3
     assert gateway.get_history.await_count == 2
 
+    provider.pause_readiness_tracking()
+    assert readiness_snapshot() == (False, "gateway_market_closed")
+
+    # Even successful incidental reads during closure cannot make the bot ready.
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now):
+        await provider.warm_readiness(
+            spot_symbol="$XSP", chain_symbol="$XSP", expiration=expiration,
+        )
+    assert readiness_snapshot() == (False, "gateway_market_closed")
+
+    set_readiness("broker_state_unknown")
+    provider.begin_readiness_tracking()
+    assert readiness_snapshot() == (False, "broker_state_unknown,gateway_market_data_warming")
+    gateway.get_spot.return_value.spot.stale = True
+    with pytest.raises(GatewayMarketDataError, match="spot data is stale"):
+        await provider.warm_readiness(
+            spot_symbol="$XSP", chain_symbol="$XSP", expiration=expiration,
+        )
+    assert readiness_snapshot() == (False, "broker_state_unknown,gateway_market_data_unavailable")
+
+    gateway.get_spot.return_value.spot.stale = False
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now):
+        await provider.warm_readiness(
+            spot_symbol="$XSP", chain_symbol="$XSP", expiration=expiration,
+        )
+    assert readiness_snapshot() == (False, "broker_state_unknown")
+    assert gateway.get_spot.await_count == 5
+    assert gateway.get_option_chain.await_count == 5
+    assert gateway.get_history.await_count == 4
+
 
 @pytest.mark.asyncio
 async def test_empty_extended_session_is_allowed_but_other_flags_remain_fatal() -> None:

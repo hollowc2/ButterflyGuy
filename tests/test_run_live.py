@@ -20,6 +20,7 @@ from butterfly_guy.core.config import (
     StrategySettings,
 )
 from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
+from butterfly_guy.core.time_utils import EASTERN
 from butterfly_guy.data.providers import (
     DirectSchwabMarketDataProvider,
     GatewayAuthoritativeMarketDataProvider,
@@ -80,8 +81,8 @@ async def test_gateway_readiness_loop_only_performs_read_only_warmup() -> None:
 
     with (
         patch(
-            "butterfly_guy.scripts.run_live.get_0dte_expiration",
-            return_value=expiration,
+            "butterfly_guy.scripts.run_live.now_eastern",
+            return_value=dt.datetime(2026, 8, 24, 10, tzinfo=EASTERN),
         ),
         patch(
             "butterfly_guy.scripts.run_live.asyncio.sleep",
@@ -96,6 +97,47 @@ async def test_gateway_readiness_loop_only_performs_read_only_warmup() -> None:
         chain_symbol="$XSP",
         expiration=expiration,
     )
+    provider.begin_readiness_tracking.assert_called_once()
+    provider.pause_readiness_tracking.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("underlying", ["NDX", "XSP"])
+async def test_gateway_readiness_loop_pauses_and_rewarms_at_market_open(underlying) -> None:
+    provider = Mock(spec=GatewayAuthoritativeMarketDataProvider)
+    provider.warm_readiness = AsyncMock(side_effect=[RuntimeError("stale"), None])
+    # Christmas Eve early close, holiday, weekend, then the next regular session.
+    times = [
+        dt.datetime(2026, 12, 24, 13, tzinfo=EASTERN),
+        dt.datetime(2026, 12, 25, 10, tzinfo=EASTERN),
+        dt.datetime(2026, 12, 26, 10, tzinfo=EASTERN),
+        dt.datetime(2026, 12, 28, 9, 29, tzinfo=EASTERN),
+        dt.datetime(2026, 12, 28, 9, 30, tzinfo=EASTERN),
+        dt.datetime(2026, 12, 28, 9, 31, tzinfo=EASTERN),
+        dt.datetime(2026, 12, 28, 16, tzinfo=EASTERN),
+    ]
+    with (
+        patch("butterfly_guy.scripts.run_live.now_eastern", side_effect=times),
+        patch(
+            "butterfly_guy.scripts.run_live.asyncio.sleep",
+            side_effect=[None] * (len(times) - 1) + [asyncio.CancelledError],
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await gateway_market_data_readiness_loop(provider, underlying)
+
+    warmup = call.warm_readiness(
+        spot_symbol=f"${underlying}",
+        chain_symbol=f"${underlying}",
+        expiration=dt.date(2026, 12, 28),
+    )
+    assert provider.mock_calls == [
+        call.pause_readiness_tracking(),
+        call.begin_readiness_tracking(),
+        warmup,
+        warmup,
+        call.pause_readiness_tracking(),
+    ]
 
 
 def test_collector_market_data_defaults_to_direct_without_a_gateway_client(

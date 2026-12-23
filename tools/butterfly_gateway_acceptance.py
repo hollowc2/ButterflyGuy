@@ -98,14 +98,14 @@ def endpoint_violations(container: str, endpoints: dict[str, Any]) -> list[str]:
 def preopen_endpoint_violations(
     endpoints: dict[str, dict[str, Any]], violations: list[str]
 ) -> list[str]:
-    """Allow only the documented after-hours unavailable readiness state."""
+    """Allow the market-closed state and its legacy equivalent during rollout."""
 
     allowed = {
         f"{container}:ready_non_200"
         for container, snapshot in endpoints.items()
         if snapshot.get("/ready", {}).get("status") == 503
         and snapshot["/ready"].get("body", {}).get("reason")
-        == "gateway_market_data_unavailable"
+        in {"gateway_market_closed", "gateway_market_data_unavailable"}
     }
     return [violation for violation in violations if violation not in allowed]
 
@@ -115,7 +115,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--preopen",
         action="store_true",
-        help="allow the documented after-hours gateway-unavailable readiness state",
+        help="allow the documented after-hours gateway readiness states",
     )
     return parser.parse_args()
 
