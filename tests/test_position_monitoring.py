@@ -138,6 +138,7 @@ def _service(observations: list[dict[float, OptionQuote]]) -> PositionService:
     service.trade_queries = MagicMock(
         update_peak_value=AsyncMock(),
         merge_metadata=AsyncMock(),
+        append_metadata_item=AsyncMock(),
     )
     service.order_manager = MagicMock(
         execute_exit=AsyncMock(), bot_order_ids=AsyncMock(return_value=set()),
