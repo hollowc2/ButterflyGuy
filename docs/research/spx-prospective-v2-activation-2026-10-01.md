@@ -140,3 +140,26 @@ shared-code changes versus database revisions has not been attributed. Preserve
 both records. Do not treat that difference as strategy improvement or pool this
 historical run with the new prospective cohort. Its registered parameters and
 decision criteria were not tuned using this replay.
+
+## December 23, 2026 check-in — next review at 60 trades
+
+**Return around December 30, 2026**, or when the cohort reaches 60 eligible
+trades. This is the registered early-failure review; the final endpoint remains
+120 trades, 20 cash settlements and 15 stressed winners.
+
+The November 27 early-close and December 7 prior-trading-day issues were resolved
+by two owner-approved, recorded amendments on December 22. The frozen cohort
+ledger verifies at `c2115da`, with 55 trades, 11 settlements and 10 stressed winners.
+Stressed net P&L is +$3,004.60, expectancy +$54.63, profit factor 1.228 and maximum
+drawdown $6,535.80. Settlement dependence remains material: cash settlements
+contribute +$15,378.40, intraday exits -$12,373.80, and the top three winners account
+for 53.0% of gross profits (registered limit 50%).
+
+The December 22 deferral was for missing official settlement. The same-session
+close is now present in the database as of December 23; the enabled evening updater
+should retry it. No further repair was identified at this check-in.
+
+At the next review, verify the dedicated cohort ledger and updater status, confirm
+session completeness and the 60-trade count, and apply the registered early-failure
+criteria. Check stressed results, settlement dependence, concentration and drawdown.
+If the count is below 60, continue collecting and revisit once it reaches the checkpoint.
