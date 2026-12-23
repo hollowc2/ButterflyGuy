@@ -98,4 +98,5 @@ All four phases are complete and rolled out on Helios:
 - The Phase 3 Discord-copy and critical-notice changes are in the reviewed release image
   deployed on Helios.
 
-Remaining: confirm a check-in and an alert render in the SPX-live Discord channel.
+Confirmed 2026-12-23: the ARMED check-in and live trade notifications render in the
+SPX-live Discord channel.
