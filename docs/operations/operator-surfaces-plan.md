@@ -86,18 +86,16 @@ bot health, health-check heartbeat, token time left, and firing Butterfly Guy al
    instead of hand-edited copies.
 6. Ship the Phase 3 bot change with the next reviewed release image (not mid-session).
 
-## Status (2026-12-20)
+## Status (2026-12-23)
 
-All four phases are implemented on this branch, with tests (full suite: 2999 passed at the
-Phase 3 commit). Not yet verified:
+All four phases are complete and rolled out on Helios:
 
-- The promtool rule tests (`infra/monitoring/prometheus-alerts/butterflyguy-spx-live.test.yaml`)
-  have not been run; promtool is only available inside Helios's Prometheus container. Run
-  them there as deployment step 2.
-- The check-in ran read-only on Helios (`--dry-run`) against the hand-armed 2026-12-21
-  session and reported ARMED, 7/7 timers, token expiry Fri 12-25 19:47 PT.
-- The Today dashboard's SQL ran read-only on both databases; its PromQL parses on Helios.
-  It has not been loaded into Grafana.
-- The Phase 3 bot change reaches Discord only after a reviewed release image is deployed.
+- The check-in user timer is enabled and ran successfully on 2026-12-23 at 13:45 UTC.
+- Session lifecycle and check-in metrics are written to `/opt/butterflyguy/state/metrics`
+  and collected by `helios_node_exporter`.
+- The `butterflyguy-spx-live` alert rules are loaded in Prometheus.
+- The Today dashboard is provisioned in Grafana as `butterfly_today.json`.
+- The Phase 3 Discord-copy and critical-notice changes are in the reviewed release image
+  deployed on Helios.
 
-The 2026-12-21 session was armed by hand on 4c013ba and is unaffected by this branch.
+Remaining: confirm a check-in and an alert render in the SPX-live Discord channel.
