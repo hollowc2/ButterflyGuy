@@ -390,3 +390,50 @@ async def test_settle_tool_closes_the_row_and_books_risk_in_one_transaction():
         await db.close()
         await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
         await admin.close()
+
+
+@pytest.mark.asyncio
+async def test_paper_settlement_true_up_corrects_risk_once():
+    from butterfly_guy.scripts.reconcile_paper_settlements import reconcile
+
+    dsn = os.getenv("CI_DATABASE_URL")
+    if not dsn:
+        pytest.skip("CI_DATABASE_URL is only set by the real-DB workflow")
+
+    name = f"paper_settle_{uuid.uuid4().hex[:8]}"
+    admin = await asyncpg.connect(dsn)
+    await admin.execute(f'CREATE DATABASE "{name}"')
+    db = DatabasePool(spx_live_db.dsn_for(_settings(dsn), name), min_size=1, max_size=2)
+    try:
+        await db.initialize()
+        await run_migrations(db)
+        day = dt.date(2026, 11, 27)
+        trade_id = await db.pool.fetchval(TRADE, day, "OPEN", "SPX")
+        trade_queries = TradeQueries(db)
+        await trade_queries.close_trade(
+            trade_id, 3.0, dt.datetime.combine(day, dt.time(18), dt.timezone.utc),
+            "cash_settled", -0.75, 3.75,
+            {"settlement_source": "market_data_final_regular_session_1m_close",
+             "paper_settlement_provisional": True},
+            pnl_dollars=-75.0, max_daily_loss=500.0,
+        )
+        await db.pool.execute(
+            "INSERT INTO daily_bars (date, underlying, close) VALUES ($1, 'SPX', 7600)", day
+        )
+        async with db.pool.acquire() as conn:
+            assert len(await reconcile(conn, apply=True)) == 1
+            assert await reconcile(conn, apply=True) == []
+        row = await db.pool.fetchrow(
+            "SELECT pnl, metadata FROM butterfly_trades WHERE id = $1", trade_id
+        )
+        assert float(row["pnl"]) == -3.75
+        assert json.loads(row["metadata"])["paper_settlement_provisional"] is False
+        assert await db.pool.fetchval(
+            "SELECT realized_pnl FROM daily_risk_state "
+            "WHERE trade_date = $1 AND underlying = 'SPX'",
+            day,
+        ) == -375
+    finally:
+        await db.close()
+        await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        await admin.close()

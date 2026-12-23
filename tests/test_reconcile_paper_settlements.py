@@ -64,3 +64,18 @@ def test_option_chain_spot_fallback_is_provisional_and_reconciles():
         change["metadata"]["settlement_correction"]["original_settlement_source"]
         == "option_chain_spot_fallback"
     )
+
+
+def test_matching_explicitly_provisional_settlement_is_finalized():
+    trade = _trade(exit_price=13.97, pnl=11.96)
+    trade["metadata"]["paper_settlement_provisional"] = True
+    change = official_settlement(trade, 7706.03)
+
+    assert change is not None
+    assert change["metadata"]["paper_settlement_provisional"] is False
+    assert change["metadata"]["settlement_source"] == "official_daily_close"
+
+
+@pytest.mark.parametrize("close", [0, -1, float("nan"), float("inf")])
+def test_invalid_official_close_cannot_finalize_paper_settlement(close):
+    assert official_settlement(_trade(), close) is None
