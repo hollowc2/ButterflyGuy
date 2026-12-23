@@ -62,6 +62,10 @@ data/thetadata_sealed/
 data/research_cache/*
 !data/research_cache/README.md
 
+# Local market-data evidence used by prospective research
+data/spx-subminute/
+data/research-prospective-minute/
+
 # Real option chain cache
 data/chains/*.json
 data/chains/*/*.json
