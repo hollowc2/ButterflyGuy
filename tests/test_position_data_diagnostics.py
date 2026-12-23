@@ -282,3 +282,25 @@ async def test_position_monitor_never_values_or_exits_using_shadow_prices(shadow
     else:
         assert shadow_data[0]["targeted_fly_mark"] == 1999.98
     set_readiness(None)
+
+
+@pytest.mark.parametrize("spot,expected", [(780.0, True), (768.0, False)])
+def test_degraded_penny_wing_interval_is_shadow_only_and_requires_otm_distance(spot, expected):
+    from butterfly_guy.services.position_data_diagnostics import _floor_shadow_interval
+
+    chain = chain_quotes()
+    del chain[767]
+    obs = observation()
+    legs = held_leg_evidence(trade(), candidate(), chain, obs)
+    quotes = {q.symbol: q for q in response().quotes}
+    quotes[SYMBOLS[0]] = quotes[SYMBOLS[0]].model_copy(update={
+        "bid": 0.0, "ask": 0.01, "mark": 0.005, "stale": True,
+        "age_seconds": 301, "event_timestamp": NOW - dt.timedelta(seconds=301),
+        "data_quality_flags": ("stale",),
+    })
+    result = _floor_shadow_interval(legs, quotes, NOW, spot, obs)
+    assert (result is not None) is expected
+    if result:
+        assert result["mode"] == "diagnostic_only"
+        assert result["floor_symbols"] == [SYMBOLS[0]]
+        assert result["mark_high"] - result["mark_low"] == pytest.approx(0.01)

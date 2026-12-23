@@ -178,13 +178,15 @@ STALE_FLOOR = {
 
 
 @pytest.mark.asyncio
-async def test_stale_floor_wing_is_valued_when_response_is_fresh():
-    """Trade 344: a 0 x 0.01 wing ages to stale without moving; it must not mask the fly."""
+async def test_stale_floor_wing_is_diagnostic_only_when_response_is_fresh():
+    """A new receipt must not turn old executable-price evidence into a usable mark."""
     helper, _ = recovery(_with_wing(response(), **STALE_FLOOR))
     with patch("butterfly_guy.services.position_quote_recovery.now_eastern", return_value=NOW):
         quotes, evidence = await helper.recover(trade(), candidate())
-    assert evidence["status"] == "recovered"
-    assert quotes[775].bid == 0.0 and quotes[775].ask == 0.01
+    assert evidence["status"] == "unusable_quotes"
+    assert quotes is None
+    assert evidence["legs"][-1]["floor_candidate"]
+    assert not evidence["legs"][-1]["usable"]
 
 
 @pytest.mark.asyncio
@@ -205,10 +207,64 @@ async def test_stale_wing_exemption_is_limited_to_the_floor_quote(updates):
 
 
 @pytest.mark.asyncio
-async def test_verified_floor_wing_fills_between_rate_limited_recoveries():
-    helper, _ = recovery(_with_wing(response(), **STALE_FLOOR))
+async def test_stale_center_is_never_a_floor_candidate_and_no_stale_wing_is_cached():
+    original = response()
+    center = original.quotes[1].model_copy(update=STALE_FLOOR)
+    result = original.model_copy(update={"quotes": (
+        original.quotes[0], center, original.quotes[2],
+    )})
+    helper, _ = recovery(result)
     with patch("butterfly_guy.services.position_quote_recovery.now_eastern", return_value=NOW):
-        await helper.recover(trade(), candidate())
-    assert set(helper.floor_fill([775, 771])) == {775}
-    helper.floor_wings[775] = (helper.floor_wings[775][0], helper.floor_wings[775][1] - 121)
-    assert helper.floor_fill([775]) == {}
+        quotes, evidence = await helper.recover(trade(), candidate())
+        repeated, _ = await helper.recover(trade(), candidate())
+    assert quotes is None and repeated is None
+    assert not evidence["legs"][1]["floor_candidate"]
+    assert not evidence["legs"][1]["usable"]
+
+
+@pytest.mark.asyncio
+async def test_chain_failure_can_recover_from_complete_fresh_held_quotes():
+    service = _service([])
+    service.config = load_config(config_path="configs/research/config_xsp_protection.yaml")
+    service.config.position_data.shadow_held_quotes = False
+    helper, client = recovery(response())
+    service.market_data = helper.provider
+    service.market_data.get_option_chain_observed = AsyncMock(side_effect=[
+        RuntimeError("chain rate limited"), asyncio.CancelledError,
+    ])
+    with (
+        patch("butterfly_guy.services.position_service.is_market_open", return_value=True),
+        patch("butterfly_guy.services.position_service.session_date", return_value=NOW.date()),
+        patch(
+            "butterfly_guy.services.position_service.get_0dte_expiration", return_value=NOW.date(),
+        ),
+        patch("butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()),
+        patch("butterfly_guy.services.position_quote_recovery.now_eastern", return_value=NOW),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await service.monitor_loop(trade(), candidate())
+    client.get_available_quotes.assert_awaited_once_with(SYMBOLS)
+    assert service.state_machine.evaluate.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_recovery_rejects_wrong_strike_or_expiration_without_requesting_quotes():
+    helper, client = recovery(response())
+    wrong = trade()
+    wrong.lower_symbol = "XSP   261008P00767000"
+    quotes, evidence = await helper.recover(wrong, candidate())
+    assert quotes is None
+    assert evidence["status"] == "held_symbols_mismatch"
+    client.get_available_quotes.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recovery_rejects_incomplete_prices_without_raising():
+    result = response()
+    result = result.model_copy(update={"quotes": (
+        result.quotes[0].model_copy(update={"bid": None}), *result.quotes[1:],
+    )})
+    helper, _ = recovery(result)
+    with patch("butterfly_guy.services.position_quote_recovery.now_eastern", return_value=NOW):
+        quotes, evidence = await helper.recover(trade(), candidate())
+    assert quotes is None and evidence["status"] == "unusable_quotes"

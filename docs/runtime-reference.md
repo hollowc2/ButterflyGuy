@@ -169,6 +169,64 @@ Market data comes through the standalone, read-only [SchwabGateway](https://gith
 
 The gateway never routes orders or account operations. Real-money trading may not use gateway market data until a reviewed force-fresh option-chain policy exists.
 
+### December 22 demand and held-position recovery candidate
+
+The following opt-in deployment settings preserve the primary market-data and
+broker paths. Do not enable them on Helios until the relevant paper acceptance
+and deployment have been approved.
+
+| Compose variable | Candidate setting / purpose |
+|---|---|
+| `POST_EXIT_GATEWAY_SPX` | `true` for paper trial, then validate the corresponding live-pilot recording path independently |
+| `POST_EXIT_GATEWAY_SPX_LIVE` | `true` only after explicit live-pilot approval, for post-exit recording after a confirmed close |
+| `SCHWAB_POST_EXIT_GATEWAY_API_KEY` | Shared background read key used by both post-exit recorders |
+| `SCHWAB_GATEWAY_API_KEY_NDX`, `SCHWAB_GATEWAY_API_KEY_XSP` | Distinct protected strategy reader keys |
+| `SCHWAB_POSITION_GATEWAY_API_KEY_NDX`, `SCHWAB_POSITION_GATEWAY_API_KEY_XSP` | Separate protected position-quotes keys with `market_data:position_quotes` capability |
+| `SCHWAB_RECORDER_GATEWAY_API_KEY` | Background read key for the SPX five-second quote recorder |
+| `CHAIN_RATE_LIMIT_FAIL_FAST_SPX`, `CHAIN_RATE_LIMIT_FAIL_FAST_SPX_LIVE` | Locally suppress direct chain polls during a provider cooldown and resume at normal cadence, after paper and live acceptance respectively |
+| `COLLECTOR_ALIGN_OFFSET_SPX`, `COLLECTOR_ALIGN_OFFSET_NDX`, `COLLECTOR_ALIGN_OFFSET_XSP`, `COLLECTOR_ALIGN_OFFSET_SPX_LIVE` | Paper-test staggered offsets (0, 12, 24, 36 seconds); review minute-snapshot timing and data coverage before adoption |
+| `XSP_RECOVER_HELD_QUOTES` | Enable strictly fresh, exact-leg recovery in XSP paper only after acceptance |
+
+For post-exit recording, the gateway credential is required at runtime when
+the option is enabled. The primary direct provider continues to govern entry,
+position valuation, and orders. Post-exit recording makes one attempt per
+ordinary recording poll and stores only new gateway receipts, including their
+original gateway receipt timestamps. It never falls back to direct Schwab reads
+during a recording failure and does not modify trading readiness. Preserve
+the independent five-second recorder for subminute research; the shared
+full-chain cache yields approximately eight-second or longer unique receipt
+spacing, so compare research coverage against the earlier direct sampling.
+
+XSP paper recovery requires all three correctly identified option contracts
+from a single targeted response, with fresh events and receipts (at most 30
+seconds old), finite uncrossed prices and a valid mark. It also handles a
+chain-level failure such as a family-scoped 429. A stale penny-wing estimate is
+recorded only as shadow evidence when both sources agree, the wing is far
+out-of-the-money and the companion quotes are fresh. It cannot advance a peak,
+confirm a drawdown, submit an exit, or enter an authoritative quote cache.
+
+Replay of the 353 December 22 XSP shadow observations using recorded decision
+timestamps found 282 strictly fresh complete targeted responses, including two
+of 19 unusable chain observations. Sixteen penny-wing observations passed the
+quote-only diagnostic conditions before the independent spot check. The historical
+shadow records lack the simultaneous underlying spot needed to complete that
+check. Retain the fresh-only recovery restriction until new shadow evidence
+supports a separately reviewed degraded-valuation policy.
+
+The position mark watchdog watches the interval between usable valuations while
+an open position is being monitored. It pauses during bot-led exit execution and
+settlement. The candidate rules in `infra/account-monitor-alerts.yml` warn on
+paper mark gaps and escalate live mark gaps separately from gateway HTTP status.
+Validate both rules before a separately approved alert rollout.
+
+**Acceptance gate.** Require five representative full trading sessions with
+zero upstream option-chain 429s, no protected queue failures or upstream deadlines,
+protected queue-wait P99 below 1.5 seconds, at least 99.9% successful protected
+reads, and no sustained position-mark outage. Require original receipt timestamps,
+no unintended order behavior, and preserved research coverage. Track actual
+combined chain attempts per minute against the December 22 baseline of 51.0.
+
+
 This repo keeps two consumer-side checks:
 
 - `tools/butterfly_gateway_acceptance.py` checks paper-strategy readiness and environment invariants.

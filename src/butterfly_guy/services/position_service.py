@@ -16,6 +16,8 @@ from butterfly_guy.core.logging import get_logger
 from butterfly_guy.core.metrics import (
     clear_readiness,
     daily_pnl,
+    position_mark_last_usable,
+    position_mark_monitor_started,
     position_peak_value,
     position_pnl,
     position_value,
@@ -387,12 +389,14 @@ class PositionService:
         tent_queries: TentQueries,
         notifier: DiscordNotifier | None = None,
         market_data: CollectorMarketDataProvider | None = None,
+        post_exit_market_data: GatewayAuthoritativeMarketDataProvider | None = None,
     ) -> None:
         self.config = config
         self.schwab = schwab
         # Keep broker transactions on ``schwab`` while market-data reads use
         # the separately selected direct or gateway provider.
         self.market_data = market_data or schwab
+        self.post_exit_market_data = post_exit_market_data
         self.order_manager = order_manager
         self.risk_engine = risk_engine
         self.trade_queries = trade_queries
@@ -434,9 +438,13 @@ class PositionService:
             and self.config.strategy.underlying == "XSP"
             and self.config.execution.paper_trading is True else None
         )
+        underlying = self.config.strategy.underlying
+        position_mark_last_usable.labels(underlying=underlying).set(0)
+        position_mark_monitor_started.labels(underlying=underlying).set(0)
         try:
             await self._monitor_loop(trade, candidate, recovered_peak)
         finally:
+            position_mark_monitor_started.labels(underlying=underlying).set(0)
             if shadow is not None:
                 await shadow.close()
             self._held_quote_shadow = None
@@ -523,6 +531,10 @@ class PositionService:
         exit_attempt = trade.pending_exit
         exit_stall_alerted = False
         polls = 0
+        valuation_watch_active = False
+        mark_watch = position_mark_monitor_started.labels(
+            underlying=self.config.strategy.underlying,
+        )
         while is_market_open() and trade.trade_date == session_date() and not exited:
             manual_close_due = live and polls % MANUAL_CLOSE_CHECK_POLLS == 0
             polls += 1
@@ -562,33 +574,57 @@ class PositionService:
                         clear_readiness("manual_close_unresolved")
                     manual_close_problem = problem
 
+                # The mark watchdog covers valuation, including a blocked fetch,
+                # and pauses while a confirmed exit is being executed or settled.
+                if not valuation_watch_active:
+                    mark_watch.set(time.time())
+                    valuation_watch_active = True
                 # Fetch latest chain for position valuation
                 expiration = get_0dte_expiration()
                 observation = None
+                chain_data: dict = {}
                 quotes: dict[float, OptionQuote] = {}
                 recovery_evidence: dict = {}
+                chain_failed = False
                 try:
                     chain_symbol = SCHWAB_CHAIN_SYMBOLS.get(
                         self.config.strategy.underlying, self.config.strategy.underlying,
                     )
-                    if isinstance(market_data, GatewayAuthoritativeMarketDataProvider):
-                        chain_data, observation = await market_data.get_option_chain_observed(
-                            chain_symbol, expiration,
+                    try:
+                        if isinstance(market_data, GatewayAuthoritativeMarketDataProvider):
+                            chain_data, observation = await market_data.get_option_chain_observed(
+                                chain_symbol, expiration,
+                            )
+                        else:
+                            chain_data = await market_data.get_option_chain(
+                                chain_symbol, expiration,
+                            )
+                        quotes = self._extract_quotes(chain_data, expiration, candidate)
+                    except Exception:
+                        chain_failed = True
+                        chain_data = {}
+                        observation = None
+                        # The same bounded exact-leg recovery can succeed when the chain
+                        # itself fails, including a chain-scoped Schwab 429.
+                        if self._held_quote_recovery is None:
+                            raise
+                        recovered, recovery_evidence = await self._held_quote_recovery.recover(
+                            trade, candidate,
                         )
-                    else:
-                        chain_data = await market_data.get_option_chain(chain_symbol, expiration)
-                    quotes = self._extract_quotes(chain_data, expiration, candidate)
-                    if self._held_quote_shadow is not None:
+                        if recovery_evidence:
+                            last_recovery_status = recovery_evidence["status"]
+                            log.info("position_held_quote_recovery", **recovery_evidence)
+                        if recovered is None:
+                            raise
+                        quotes = recovered
+                    if self._held_quote_shadow is not None and not chain_failed:
                         self._held_quote_shadow.submit(
                             held_leg_evidence(trade, candidate, quotes, observation), observation,
+                            spot=_chain_spot_price(chain_data),
                         )
                     held_strikes = (
                         candidate.lower_strike, candidate.center_strike, candidate.upper_strike,
                     )
-                    if self._held_quote_recovery is not None:
-                        quotes.update(self._held_quote_recovery.floor_fill(
-                            strike for strike in held_strikes if strike not in quotes
-                        ))
                     if self._held_quote_recovery is not None and any(
                         strike not in quotes for strike in held_strikes
                     ):
@@ -605,6 +641,9 @@ class PositionService:
                     pos_state = self.position_manager.update_position_value(
                         candidate, quotes
                     )
+                    position_mark_last_usable.labels(
+                        underlying=self.config.strategy.underlying
+                    ).set(time.time())
                 except Exception as market_data_error:
                     await self._record_held_quote_recovery(recovery_evidence)
                     market_data_failures += 1
@@ -823,6 +862,8 @@ class PositionService:
                                 ),
                             )
                 elif signal:
+                    mark_watch.set(0)
+                    valuation_watch_active = False
                     log.info(
                         "exit_signal",
                         reason=signal.reason,
@@ -1197,6 +1238,7 @@ class PositionService:
             if not exited:
                 await asyncio.sleep(poll_interval)
 
+        mark_watch.set(0)
         if recovery_ok_pending is not None:
             await self._send_recovery_ok(trade.trade_id)
         if exited:
@@ -2107,7 +2149,10 @@ class PositionService:
         if previous is not None:
             previous.cancel()
         self._post_exit_task = asyncio.create_task(
-            self._post_exit_recording(trade, candidate, poll_interval)
+            self._post_exit_recording(
+                trade, candidate,
+                self.config.position_data.post_exit_poll_interval_seconds or poll_interval,
+            )
         )
 
     async def _post_exit_recording(
@@ -2119,11 +2164,28 @@ class PositionService:
         )
         strikes = (candidate.lower_strike, candidate.center_strike, candidate.upper_strike)
         failures = 0
-        log.info("post_exit_recording_started", trade_id=trade.trade_id)
+        recorder = getattr(self, "post_exit_market_data", None)
+        last_receipt = None
+        earliest_receipt = trade.exit_time or now_eastern()
+        log.info("post_exit_recording_started", trade_id=trade.trade_id,
+                 source="gateway" if recorder is not None else "primary")
         while is_market_open() and trade.trade_date == session_date():
             try:
                 expiration = get_0dte_expiration()
-                chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
+                recorded_at = now_eastern()
+                if recorder is not None:
+                    chain_data, observation = await recorder.get_option_chain_observed(
+                        chain_symbol, expiration,
+                    )
+                    receipt = observation.gateway_received_at
+                    if receipt is None or (
+                        last_receipt is not None and receipt <= last_receipt
+                    ) or receipt < earliest_receipt:
+                        await asyncio.sleep(poll_interval)
+                        continue
+                    recorded_at = receipt
+                else:
+                    chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
                 quotes = self._extract_quotes(chain_data, expiration, candidate)
                 fly_mark = (
                     quotes[strikes[0]].mark + quotes[strikes[2]].mark
@@ -2131,7 +2193,7 @@ class PositionService:
                     if all(strike in quotes for strike in strikes) else None
                 )
                 await self.monitoring_leg_queries.insert_post_exit_quotes(
-                    ts=now_eastern(),
+                    ts=recorded_at,
                     trade_id=trade.trade_id,
                     underlying=self.config.strategy.underlying,
                     expiration=expiration,
@@ -2143,6 +2205,8 @@ class PositionService:
                     spot_price=_chain_spot_price(chain_data),
                     fly_mark=fly_mark,
                 )
+                if recorder is not None:
+                    last_receipt = recorded_at
                 failures = 0
             except asyncio.CancelledError:
                 raise

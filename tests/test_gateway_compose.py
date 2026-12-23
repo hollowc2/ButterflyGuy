@@ -21,7 +21,10 @@ def test_each_strategy_has_an_independent_default_direct_gateway_toggle() -> Non
             "${SCHWAB_GATEWAY_URL:-http://schwab-gateway:8011}"
         )
         assert environment["SCHWAB_GATEWAY_API_KEY"] == (
-            "${SCHWAB_GATEWAY_API_KEY:-}"
+            f"${{SCHWAB_GATEWAY_API_KEY_{suffix}:-${{SCHWAB_GATEWAY_API_KEY:-}}}}"
+        )
+        assert environment["SCHWAB_POSITION_GATEWAY_API_KEY"] == (
+            f"${{SCHWAB_POSITION_GATEWAY_API_KEY_{suffix}:-}}"
         )
         assert environment["SCHWAB_GATEWAY_SHADOW_READS"] == (
             f"${{SCHWAB_GATEWAY_SHADOW_READS_{suffix}:-false}}"

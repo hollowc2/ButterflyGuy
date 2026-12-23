@@ -75,6 +75,17 @@ entry_loop_errors = Counter(
 
 # Position
 position_value = Gauge("butterfly_position_value", "Current position mark value", ["underlying"])
+position_mark_monitor_started = Gauge(
+    "butterfly_position_mark_monitor_started_timestamp_seconds",
+    "Start of the active held-position monitor, or zero when inactive",
+    ["underlying"],
+)
+position_mark_last_usable = Gauge(
+    "butterfly_position_mark_last_usable_timestamp_seconds",
+    "Last complete usable held-position valuation during the current monitor",
+    ["underlying"],
+)
+
 position_peak_value = Gauge("butterfly_position_peak_value", "Peak position value", ["underlying"])
 position_pnl = Gauge("butterfly_position_pnl", "Current position unrealized PnL", ["underlying"])
 
@@ -116,7 +127,11 @@ schwab_api_calls = Counter(
 schwab_api_errors = Counter(
     "butterfly_schwab_api_errors_total", "Total Schwab API errors", ["endpoint"]
 )
-# 429s are retried without raising, so they never reach schwab_api_errors.
+# Upstream 429s are counted separately from generic API errors.
+schwab_chain_cooldown_rejected = Counter(
+    "butterfly_schwab_chain_cooldown_rejected_total",
+    "Direct chain polls suppressed during an observed Schwab cooldown",
+)
 schwab_rate_limited = Counter(
     "butterfly_schwab_rate_limited_total", "Schwab HTTP 429 responses", ["endpoint"]
 )

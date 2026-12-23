@@ -334,3 +334,17 @@ def test_collector_only_defaults_false_and_is_enabled_for_ndx():
     assert load_config(config_path="configs/config.yaml").collector.collector_only is False
     assert load_config(config_path="configs/config_xsp.yaml").collector.collector_only is False
     assert load_config(config_path="configs/config_ndx.yaml").collector.collector_only is True
+
+
+def test_candidate_data_overrides_preserve_existing_yaml_policy(monkeypatch):
+    monkeypatch.setenv("BUTTERFLY_XSP_RECOVER_HELD_QUOTES", "true")
+    monkeypatch.setenv("BUTTERFLY_COLLECTOR_ALIGN_OFFSET", "20")
+    monkeypatch.setenv("SCHWAB__CHAIN_RATE_LIMIT_FAIL_FAST", "true")
+    monkeypatch.setenv("POSITION_DATA__POST_EXIT_GATEWAY", "true")
+    config = load_config(config_path="configs/config_xsp.yaml")
+    assert config.execution.paper_trading
+    assert config.position_data.recover_held_quotes
+    assert config.position_data.shadow_held_quotes
+    assert config.position_data.post_exit_gateway
+    assert config.collector.align_offset_seconds == 20
+    assert config.schwab.chain_rate_limit_fail_fast

@@ -21,7 +21,7 @@ services:
     environment:
       SCHWAB_ACCESS_MODE: gateway
       SCHWAB_GATEWAY_URL: http://schwab-gateway:8011
-      SCHWAB_GATEWAY_API_KEY: "${SCHWAB_GATEWAY_API_KEY:?set scoped gateway consumer key}"
+      SCHWAB_GATEWAY_API_KEY: "${SCHWAB_GATEWAY_API_KEY_SPX:-${SCHWAB_GATEWAY_API_KEY:?set scoped gateway consumer key}}"
       SCHWAB_GATEWAY_SHADOW_READS: "false"
       EXECUTION__PAPER_TRADING: "true"
       EXECUTION__ALLOW_LIVE_TRADING: "false"
@@ -41,7 +41,7 @@ services:
     environment:
       SCHWAB_ACCESS_MODE: gateway
       SCHWAB_GATEWAY_URL: http://schwab-gateway:8011
-      SCHWAB_GATEWAY_API_KEY: "${SCHWAB_GATEWAY_API_KEY:?set scoped gateway consumer key}"
+      SCHWAB_GATEWAY_API_KEY: "${SCHWAB_GATEWAY_API_KEY_NDX:-${SCHWAB_GATEWAY_API_KEY:?set scoped gateway consumer key}}"
       SCHWAB_GATEWAY_SHADOW_READS: "false"
       EXECUTION__PAPER_TRADING: "true"
       EXECUTION__ALLOW_LIVE_TRADING: "false"
@@ -61,7 +61,7 @@ services:
     environment:
       SCHWAB_ACCESS_MODE: gateway
       SCHWAB_GATEWAY_URL: http://schwab-gateway:8011
-      SCHWAB_GATEWAY_API_KEY: "${SCHWAB_GATEWAY_API_KEY:?set scoped gateway consumer key}"
+      SCHWAB_GATEWAY_API_KEY: "${SCHWAB_GATEWAY_API_KEY_XSP:-${SCHWAB_GATEWAY_API_KEY:?set scoped gateway consumer key}}"
       SCHWAB_GATEWAY_SHADOW_READS: "false"
       EXECUTION__PAPER_TRADING: "true"
       EXECUTION__ALLOW_LIVE_TRADING: "false"

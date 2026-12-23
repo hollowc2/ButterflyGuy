@@ -173,6 +173,8 @@ async def gateway_market_data_readiness_loop(
 def _build_collector_market_data(
     schwab: SchwabClientWrapper,
     settings: GatewayClientSettings | None = None,
+    *,
+    held_quote_client: GatewayMarketDataClient | None = None,
 ) -> tuple[
     CollectorMarketDataProvider,
     ShadowComparingMarketDataProvider | None,
@@ -189,7 +191,9 @@ def _build_collector_market_data(
             timeout_seconds=GATEWAY_HTTP_TIMEOUT_SECONDS,
         )
         log.info("gateway_market_data_authoritative")
-        return GatewayAuthoritativeMarketDataProvider(gateway), None, gateway
+        return GatewayAuthoritativeMarketDataProvider(
+            gateway, held_quote_client=held_quote_client
+        ), None, gateway
 
     if not gateway_settings.shadow_reads:
         return direct, None, None
@@ -1242,6 +1246,14 @@ async def main() -> None:
     # Validate opt-in gateway settings before opening the DB or direct Schwab client.
     gateway_settings = GatewayClientSettings()
     _assert_live_config_supported(config, gateway_settings)
+    post_exit_key = os.getenv("SCHWAB_POST_EXIT_GATEWAY_API_KEY", "")
+    position_key = os.getenv("SCHWAB_POSITION_GATEWAY_API_KEY", "")
+    if config.position_data.post_exit_gateway and not (
+        post_exit_key and gateway_settings.gateway_url
+    ):
+        raise ValueError("post-exit gateway recording requires a scoped key and gateway URL")
+    if position_key and gateway_settings.access_mode != "gateway":
+        raise ValueError("the position quote key requires authoritative gateway market data")
 
     log.info(
         "live_trading_starting",
@@ -1265,6 +1277,7 @@ async def main() -> None:
     schwab: SchwabClientWrapper | None = None
     shadow_market_data: ShadowComparingMarketDataProvider | None = None
     gateway_client: GatewayMarketDataClient | None = None
+    auxiliary_gateway_clients: list[GatewayMarketDataClient] = []
     position_service: PositionService | None = None
     trade_service: TradeService | None = None
     order_manager: OrderManager | None = None
@@ -1295,8 +1308,25 @@ async def main() -> None:
                     )
                     raise SystemExit(2) from e
                 log.info("approved_account_verified", digest=verified_digest)
+        position_client = None
+        post_exit_market_data = None
+        if position_key:
+            position_client = GatewayMarketDataClient(
+                gateway_settings.gateway_url, position_key,
+                timeout_seconds=GATEWAY_HTTP_TIMEOUT_SECONDS,
+            )
+            auxiliary_gateway_clients.append(position_client)
+        if config.position_data.post_exit_gateway:
+            post_exit_client = GatewayMarketDataClient(
+                gateway_settings.gateway_url, post_exit_key,
+                timeout_seconds=GATEWAY_HTTP_TIMEOUT_SECONDS,
+            )
+            auxiliary_gateway_clients.append(post_exit_client)
+            post_exit_market_data = GatewayAuthoritativeMarketDataProvider(
+                post_exit_client, max_attempts=1, track_readiness=False,
+            )
         market_data, shadow_market_data, gateway_client = _build_collector_market_data(
-            schwab, gateway_settings
+            schwab, gateway_settings, held_quote_client=position_client,
         )
 
         # Build query objects
@@ -1408,6 +1438,7 @@ async def main() -> None:
             tent_queries=tent_q,
             notifier=notifier,
             market_data=market_data,
+            post_exit_market_data=post_exit_market_data,
         )
 
         collector = OptionChainCollector(
@@ -1630,12 +1661,15 @@ async def main() -> None:
             if order_manager is not None:
                 await order_manager.stop_background_tasks()
         finally:
-            await _close_runtime_resources(
-                shadow_market_data,
-                gateway_client,
-                schwab,
-                db,
-            )
+            try:
+                await asyncio.gather(*(client.close() for client in auxiliary_gateway_clients))
+            finally:
+                await _close_runtime_resources(
+                    shadow_market_data,
+                    gateway_client,
+                    schwab,
+                    db,
+                )
     if task_group_failed:
         # Non-zero so a restart policy (live: on-failure:3) sees a failure, not a clean stop.
         raise SystemExit(1)

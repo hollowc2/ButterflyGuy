@@ -677,3 +677,38 @@ async def test_manual_close_preserves_exit_broker_fill_evidence() -> None:
     metadata = service._close_filled_trade.await_args.kwargs["metadata"]
     assert metadata["broker_fill_evidence"] == exit_evidence
     assert metadata["exit_broker_fill_evidence"] == exit_evidence
+
+
+@pytest.mark.asyncio
+async def test_gateway_post_exit_recording_uses_one_row_per_real_receipt() -> None:
+    from types import SimpleNamespace
+
+    service = _post_exit_service([])
+    receipt = dt.datetime.combine(EXPIRATION, dt.time(19, 0), tzinfo=dt.timezone.utc)
+    service.post_exit_market_data = SimpleNamespace(get_option_chain_observed=AsyncMock(
+        side_effect=[
+            ({"underlyingPrice": 750.5}, SimpleNamespace(gateway_received_at=receipt)),
+            ({"underlyingPrice": 750.5}, SimpleNamespace(gateway_received_at=receipt)),
+            ({"underlyingPrice": 750.0}, SimpleNamespace(
+                gateway_received_at=receipt + dt.timedelta(seconds=8),
+            )),
+        ]
+    ))
+    trade = TradeRecord(
+        trade_id=415, trade_date=EXPIRATION, entry_price=0.50, exit_time=receipt,
+    )
+    with patch(
+        "butterfly_guy.services.position_service.is_market_open",
+        side_effect=[True, True, True, False],
+    ), patch(
+        "butterfly_guy.services.position_service.session_date", return_value=EXPIRATION,
+    ), patch(
+        "butterfly_guy.services.position_service.get_0dte_expiration", return_value=EXPIRATION,
+    ), patch("butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()):
+        await service._post_exit_recording(trade, _candidate(), 2)
+    calls = service.monitoring_leg_queries.insert_post_exit_quotes.await_args_list
+    assert [call.kwargs["ts"] for call in calls] == [
+        receipt, receipt + dt.timedelta(seconds=8),
+    ]
+    service.market_data.get_option_chain.assert_not_awaited()
+    service.order_manager.execute_exit.assert_not_awaited()
