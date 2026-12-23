@@ -1,0 +1,36 @@
+{
+  "code_commit": "9a93a988c89954bae7bdf1d191c7507f166f2e5e",
+  "effective_session": "2026-12-07",
+  "original_manifest_sha256": "ce7144c24d3f0620b45501b224eaf55d5c0431be81285a5df11bcebe87d779db",
+  "owner_approval": "2026-12-22: Owner directed continuation after diagnosis and proposal of a narrow calendar-data amendment.",
+  "preserved_ledgers": {
+    "daily_runs.jsonl": {
+      "bytes": 38626,
+      "records": 45,
+      "sha256": "57e11c3e37cf5249671432816c1c026e428914056fd3da8b0b73567879d10872"
+    },
+    "deferred_runs.jsonl": {
+      "bytes": 47405,
+      "records": 57,
+      "sha256": "1fab24994e5f1e68044f16cbb65eda525b9a0f8330e214da8d5df521dfc12d7d"
+    },
+    "trades.jsonl": {
+      "bytes": 161776,
+      "records": 44,
+      "sha256": "ec4f1f5d2e8329d2b12fa5803167b3794cdee390647fc8547beaa5480799d937"
+    }
+  },
+  "previous_amendment_sha256": "f2d928cc7e68bb6dbd298f72513637232b5ab3a3fe43c5d263944ca176fec1da",
+  "registered_at": "2026-12-23T00:15:57.466146+00:00",
+  "scope": "Use the actual preceding trading day's stored official close when the latest daily row is dated on a non-trading day. If the required prior trading-day row is absent, retain stale-data deferral. No historical database rows or other parameters changed. December 6 Sunday SPX close 7297.07 duplicates December 4 Friday close. Preserve original ledger and first amendment; resume at December 7. The interim stressed-marketable P&L of +39.60 was known at registration.",
+  "source_changes": {
+    "src/butterfly_guy/backtest/db_loader.py": {
+      "after": "3f8b0c93d24fd166b3285206d353d9e6092e12a35c96dd78ab741ab623640543",
+      "before": "848026a042c0eeb6d28140556b675099870670d22d17a569be05c73568f1873b"
+    },
+    "src/butterfly_guy/backtest/prospective_execution.py": {
+      "after": "701a53a102a93cee671ff55e877b3efc90860adb8a5b68499289d9a8f89907b0",
+      "before": "f3ef9666f96838480ede212996e178e69caa1e46dee05df49dd886913fda0036"
+    }
+  }
+}
