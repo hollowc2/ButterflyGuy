@@ -68,7 +68,7 @@ class OptionChainCollector:
         notifier: DiscordNotifier | None = None,
     ) -> None:
         self.config = config
-        # Discord copy of the data alerts (the live bot's pager channel); None = Telegram only.
+        # Routine collector alerts use the shared errors webhook when configured.
         self.notifier = notifier
         self.schwab = schwab
         self.chain_queries = chain_queries
@@ -344,13 +344,15 @@ class OptionChainCollector:
             return count
 
     async def _alert(self, text: str) -> None:
-        """Telegram, plus the Discord channel when one is configured. Never raises."""
+        """Send a routine incident or recovery to Discord, or Telegram if unconfigured."""
         try:
-            await notify(text)
+            if self.notifier is not None:
+                if not await self.notifier.send_checked(text):
+                    log.warning("collector_discord_alert_failed")
+            else:
+                await notify(text)
         except Exception as error:  # noqa: BLE001 - alerting must not break collection
-            log.warning("collector_telegram_alert_failed", error_type=type(error).__name__)
-        if self.notifier is not None and not await self.notifier.send_checked(text):
-            log.warning("collector_discord_alert_failed")
+            log.warning("collector_alert_failed", error_type=type(error).__name__)
 
     async def _store_meta(self, meta: dict[str, Any]) -> None:
         underlying = self.config.strategy.underlying

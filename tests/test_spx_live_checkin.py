@@ -87,7 +87,7 @@ def run(
     if monkeypatch is not None:
         monkeypatch.setattr(checkin, "token_expiry", lambda url: token)
         monkeypatch.setattr(
-            checkin, "post", lambda env_file, message: posts.append(message) or True
+            checkin, "post", lambda env_file, message, **kwargs: posts.append(message) or True
         )
 
         def record_telegram(_env_file, message):
@@ -116,8 +116,14 @@ def test_armed_session(host):
     arm(host, prepare(host))
     state, message = verdict(host)
     assert state == checkin.ARMED
-    assert message.startswith("✅ SPX live Tue 2027-03-09 ARMED:")
-    assert "mid_walk entries, mid_walk exits" in message and "7/7 timers" in message
+    assert message.splitlines() == [
+        "✅ **SPX Live — ARMED**",
+        "Tue, Mar 09, 2027",
+        "**Schedule**  06:35–13:45 PT",
+        "**Pricing**  Entry Mid-walk · Exit Mid-walk",
+        "**Timers**  7/7 enabled",
+        "**Image**  `cccccccccccc`",
+    ]
 
 
 def test_prepared_but_never_armed_is_the_1215_failure(host):
@@ -130,7 +136,7 @@ def test_prepared_but_never_armed_is_the_1215_failure(host):
 def test_no_session_prepared(host):
     state, message = verdict(host)
     assert state == checkin.NONE
-    assert "No SPX live Tue 2027-03-09 session prepared" in message
+    assert message == "📅 **SPX Live — PAPER ONLY**\nTue, Mar 09, 2027\nNo live session prepared."
 
 
 @pytest.mark.parametrize(
@@ -166,7 +172,7 @@ def test_token_expiring_before_closeout_blocks(host):
     assert "refresh token expires Tue 03-09 12:45 PT, before close-out" in message
     state, message = verdict(host, token=closeout + 86400)
     assert state == checkin.ARMED
-    assert "Schwab token expires Wed 03-10 13:45 PT" in message
+    assert "**Schwab token**  Expires Wed, Mar 10 · 13:45 PT" in message
 
 
 def test_superseded_unarmed_prep_is_noted_not_blocking(host):
@@ -174,13 +180,16 @@ def test_superseded_unarmed_prep_is_noted_not_blocking(host):
     prepare(host, name=f"spx-live-{STAMP}-zzz9999")
     state, message = verdict(host)
     assert state == checkin.ARMED
-    assert f"also prepared, not armed: spx-live-{STAMP}-zzz9999" in message
+    assert "**Other prepared sessions**  1" in message
+    assert str(host.releases) not in message
 
 
 def test_evening_posts_every_verdict_and_writes_metrics(host, monkeypatch):
     posts: list[str] = []
     assert run(host, monkeypatch=monkeypatch, posts=posts) == 0
-    assert posts == ["📅 No SPX live Tue 2027-03-09 session prepared; paper only."]
+    assert posts == [
+        "📅 **SPX Live — PAPER ONLY**\nTue, Mar 09, 2027\nNo live session prepared.",
+    ]
     metrics = (host.metrics / "spx_live_checkin.prom").read_text()
     assert "butterfly_spx_live_checkin_last_run_timestamp_seconds 1804557600" in metrics
     assert 'butterfly_spx_live_checkin_session_state{session_date="2027-03-09"} -1' in metrics
@@ -217,7 +226,7 @@ def test_morning_posts_only_when_not_armed(host, monkeypatch):
 def test_checkin_critical_copy_is_independent_of_discord(host, monkeypatch):
     prepare(host)
     monkeypatch.setattr(checkin, "token_expiry", lambda url: None)
-    monkeypatch.setattr(checkin, "post", lambda env_file, message: False)
+    monkeypatch.setattr(checkin, "post", lambda env_file, message, **kwargs: False)
     telegram_posts = []
     monkeypatch.setattr(
         checkin, "post_telegram", lambda env_file, message: telegram_posts.append(message) or True,
@@ -228,7 +237,7 @@ def test_checkin_critical_copy_is_independent_of_discord(host, monkeypatch):
 
 def test_failed_post_fails_the_unit(host, monkeypatch):
     monkeypatch.setattr(checkin, "token_expiry", lambda url: None)
-    monkeypatch.setattr(checkin, "post", lambda env_file, message: False)
+    monkeypatch.setattr(checkin, "post", lambda env_file, message, **kwargs: False)
     assert run(host) == 1
 
 

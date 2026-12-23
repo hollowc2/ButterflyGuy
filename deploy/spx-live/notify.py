@@ -1,4 +1,4 @@
-"""Post to live SPX Discord, with a secondary Telegram copy for critical notices."""
+"""Post SPX lifecycle notices to trades and incidents to shared errors plus critical Telegram."""
 import argparse
 import json
 import sys
@@ -12,17 +12,24 @@ from butterfly_guy.notify import send as send_telegram
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("message")
+    parser.add_argument("--error", action="store_true")
     parser.add_argument("--critical", action="store_true")
     args = parser.parse_args(argv)
 
     config = dotenv_values("/opt/butterflyguy/.env")
-    url = config.get("DISCORD_WEBHOOK_URL_SPX_LIVE")
+    key = (
+        "DISCORD_ERROR_WEBHOOK_URL" if args.error or args.critical
+        else "DISCORD_WEBHOOK_URL_SPX_LIVE"
+    )
+    url = config.get(key)
     discord_accepted = False
     if url:
         try:
             request = urllib.request.Request(
                 url,
-                data=json.dumps({"content": args.message[:2000]}).encode(),
+                data=json.dumps({
+                    "content": args.message[:2000], "allowed_mentions": {"parse": []},
+                }).encode(),
                 headers={"Content-Type": "application/json", "User-Agent": "butterflyguy-spx-live"},
             )
             with urllib.request.urlopen(request, timeout=15) as response:
@@ -31,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
             # A transport error can contain the webhook URL. Log the class only.
             print(f"discord post failed: {type(exc).__name__}", file=sys.stderr)
     else:
-        print("DISCORD_WEBHOOK_URL_SPX_LIVE missing", file=sys.stderr)
+        print(f"{key} missing", file=sys.stderr)
 
     if args.critical and not send_telegram(
         args.message[:4000],

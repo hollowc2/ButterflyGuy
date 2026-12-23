@@ -11,7 +11,7 @@ Usage:
 
 Configuration via environment variables (or YAML):
     HEALTH_CHECK_URLS     - comma-separated health endpoints
-    DISCORD_WEBHOOK_URL   - Discord webhook URL for alerts
+    DISCORD_ERROR_WEBHOOK_URL   - Discord webhook URL for alerts
     CHECK_INTERVAL        - seconds between checks (default: 300)
     FAILURE_THRESHOLD     - consecutive failures before alerting (default: 2)
 """
@@ -73,7 +73,7 @@ def load_config(config_path: str | None) -> dict:
     return {
         "urls": urls,
         "discord_webhook": os.environ.get(
-            "DISCORD_WEBHOOK_URL", cfg.get("discord_webhook_url", "")
+            "DISCORD_ERROR_WEBHOOK_URL", cfg.get("discord_webhook_url", "")
         ),
         "check_interval": int(
             os.environ.get("CHECK_INTERVAL", cfg.get("check_interval", DEFAULT_CHECK_INTERVAL))

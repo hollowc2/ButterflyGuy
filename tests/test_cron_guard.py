@@ -23,7 +23,8 @@ check_runtime_configs = _load("check_runtime_configs")
 
 def _capture_posts(monkeypatch) -> list[tuple[str, str]]:
     posts: list[tuple[str, str]] = []
-    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://example.invalid/hook")
+    monkeypatch.setenv("DISCORD_ERROR_WEBHOOK_URL", "https://example.invalid/hook")
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://example.invalid/trades")
     monkeypatch.setattr(cron_guard, "post", lambda url, content: posts.append((url, content)))
     return posts
 

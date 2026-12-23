@@ -31,7 +31,7 @@ restarts=$(docker inspect -f '{{.RestartCount}}' "$LIVE_C" 2>/dev/null || echo 0
 seen=$(cat "$D/restarts.seen" 2>/dev/null || echo 0)
 if [ "${restarts:-0}" -gt "${seen:-0}" ]; then
   echo "$(ts) health live restarts=$restarts"
-  if notify "⚠️ $LABEL $DATE: the live bot stopped (a crash, or a safety halt on unknown broker state) and Docker restarted it (restart $restarts of at most 3). On startup it reconciles with the broker and re-adopts any open fly, or refuses and stops again. Check its log and ToS. Log: $D/health.log"; then
+  if notify_critical "⚠️ $LABEL $DATE: the live bot stopped (a crash, or a safety halt on unknown broker state) and Docker restarted it (restart $restarts of at most 3). On startup it reconciles with the broker and re-adopts any open fly, or refuses and stops again. Check its log and ToS. Log: $D/health.log"; then
     echo "$restarts" >"$D/restarts.seen"
   fi
 fi
@@ -130,13 +130,13 @@ if [ "$halt_unresolved" = 1 ]; then
     fi
   fi
 elif [ -e "$halt_alerted" ]; then
-  notify "✅ $LABEL $DATE: live entry halt resolved ($D/ENTRY_HALT_FAILED removed)" \
+  notify_critical "✅ $LABEL $DATE: live entry halt resolved ($D/ENTRY_HALT_FAILED removed)" \
     && rm -f "$halt_alerted"
 fi
 
 if [ -z "$fail" ]; then
   if [ -n "$last" ]; then
-    notify "✅ $LABEL $DATE health recovered (was: $last)" || exit 1
+    notify_error "✅ $LABEL $DATE health recovered (was: $last)" || exit 1
   fi
   : >"$state"
   exit "$halt_unresolved"
@@ -167,7 +167,7 @@ if [ "$unmanaged" = 1 ]; then
 elif [ "$verification_overdue" = 1 ]; then
   notify_critical "🚨 $LABEL $DATE health: $fail. Log: $D/health.log" || exit 1
 else
-  notify "⚠️ $LABEL $DATE health: $fail. Log: $D/health.log" || exit 1
+  notify_error "⚠️ $LABEL $DATE health: $fail. Log: $D/health.log" || exit 1
 fi
 # Deduplication records delivery, not a failed attempt. Leave old state for a retry.
 echo "$fail" >"$state"

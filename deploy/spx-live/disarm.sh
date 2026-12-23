@@ -25,5 +25,11 @@ fi
 [ "$left" = 0 ] || { echo "disarm: $left timer(s) still installed" >&2; exit 1; }
 arming_metrics 0
 session_metrics
-[ "$installed" = 0 ] || notify "🗓️ $LABEL $DATE DISARMED: $installed timers removed." || true
+if [ "$installed" != 0 ]; then
+  title="SPX Live"
+  [ "$REHEARSAL" != 1 ] || title="SPX Rehearsal"
+  printf -v message '🗓️ **%s — DISARMED**\n%s\n**Timers**  %s removed' \
+    "$title" "$(date -d "$DATE" '+%a, %b %d, %Y')" "$installed"
+  notify "$message" || true
+fi
 echo "disarmed $DATE ($installed timers removed)"

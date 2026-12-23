@@ -74,8 +74,9 @@ class AlertmanagerNotifier:
 class DiscordNotifier:
     """Sends trading notifications to Discord via webhook."""
 
-    def __init__(self, webhook_url: str) -> None:
+    def __init__(self, webhook_url: str, *, prefix: str = "") -> None:
         self.webhook_url = webhook_url
+        self.prefix = prefix
 
     async def _post(
         self,
@@ -85,6 +86,9 @@ class DiscordNotifier:
         image_name: str = "chart.png",
         redact_errors: bool = False,
     ) -> bool:
+        if self.prefix:
+            content = (self.prefix + content)[:2000]
+            redact_errors = True
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
                 if image_png:
@@ -112,7 +116,8 @@ class DiscordNotifier:
                 else:
                     request = session.post(
                         self.webhook_url,
-                        json={"content": content},
+                        json={"content": content, "allowed_mentions": {"parse": []}} if self.prefix
+                        else {"content": content},
                         timeout=aiohttp.ClientTimeout(total=10),
                     )
                 async with request as resp:
@@ -364,10 +369,9 @@ class DiscordNotifier:
 
 
 class TelegramNotifier:
-    """Sends risk notifications through the existing Telegram notify helper.
+    """Send non-blocking risk warnings to the shared Discord errors channel.
 
-    With `discord`, each warning is also posted there: the live bot passes its SPX-live
-    channel, the owner's pager (2026-12-20), so a Telegram outage cannot hide it.
+    Retain Telegram as a fallback for runtimes without the error webhook.
     """
 
     def __init__(
@@ -392,6 +396,10 @@ class TelegramNotifier:
             "Suggested action: review strategy health and decide whether to pause, "
             "reset, or adjust risk manually."
         )
+        if self.discord is not None:
+            if not await self.discord.send_checked(msg):
+                log.warning("discord_post_failed", context="consecutive_loss_warning")
+            return
         try:
             from butterfly_guy.notify import send as send_telegram
         except ModuleNotFoundError:
@@ -399,5 +407,3 @@ class TelegramNotifier:
         else:
             if not send_telegram(msg):
                 log.warning("telegram_post_failed", context="consecutive_loss_warning")
-        if self.discord is not None and not await self.discord.send_checked(msg):
-            log.warning("discord_post_failed", context="consecutive_loss_warning")

@@ -249,6 +249,7 @@ notify() {
   return 1
 }
 
+notify_error() { notify "$1" --error; }
 notify_critical() { notify "$1" --critical; }
 
 compose() {

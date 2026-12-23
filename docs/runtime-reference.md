@@ -114,7 +114,10 @@ remain the responsibility of the existing monitoring stack.
 
 ## Notifications and scheduled jobs
 
-Trade, alert and report messages go to Discord webhooks and Telegram. Failed Telegram
+Trade and report messages retain their configured Discord webhooks. Operational warnings,
+errors and recoveries use `DISCORD_ERROR_WEBHOOK_URL`, the shared errors channel. Critical
+position and session safety incidents also page ButterflyGuyBot on Telegram. Alertmanager
+routes critical project alerts to both destinations. Failed Telegram
 sends are logged as `telegram_send_failed` with Telegram's error description (for
 example `Bad Request: chat not found`, which means the chat never started the bot), or
 `telegram_not_configured` when the token or chat ID is missing.
