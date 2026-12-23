@@ -1,0 +1,11 @@
+[Unit]
+Description=Score the frozen SPX F2 and R17 shadow studies
+Requires=butterfly-tunnel.service
+After=butterfly-tunnel.service butterfly-cohort-v2-update.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/Repos/Trading/Butterflyguy
+Environment=PYTHONPATH=/mnt/Repos/Trading/Butterflyguy/.worktrees/spx-prospective-v2/src
+ExecStart=/mnt/Repos/Trading/Butterflyguy/.worktrees/spx-prospective-v2/.venv/bin/python tools/vix_shadow_report.py
+TimeoutStartSec=900

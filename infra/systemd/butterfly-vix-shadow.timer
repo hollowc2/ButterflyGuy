@@ -1,0 +1,11 @@
+[Unit]
+Description=Score both SPX VIX shadow studies after the v2 cohort update
+
+[Timer]
+OnCalendar=Mon-Fri 19:40
+Persistent=true
+RandomizedDelaySec=300
+Unit=butterfly-vix-shadow.service
+
+[Install]
+WantedBy=timers.target
