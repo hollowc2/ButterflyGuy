@@ -65,7 +65,9 @@ mid-walk entry in `butterfly_guy_spx_live`.
 - **Revert to `ENTRY_PRICING=ask`** on any missed trade, or if the mean saving is below $0
   after 5 walk entries.
 - **Review after 10** walk entries. The owner decides whether the walk stays the live
-  default.
+  default. **Reviewed 2026-12-23:** 10 entries, mean saving +$9.50, zero missed trades;
+  the owner chose to keep `mid_walk` as the live default. Re-check at 15 entries while
+  retaining the revert rules above.
 
 ## Exits: mid walk is the standing live rule
 
