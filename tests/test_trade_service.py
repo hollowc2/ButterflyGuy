@@ -63,7 +63,7 @@ def test_session_open_ignores_premarket_and_missing_open_values():
         _candle(dt.datetime(2026, 5, 12, 13, 31, tzinfo=dt.timezone.utc), 29056.21),
     ]
 
-    assert _session_open_from_intraday_candles(candles, session_date) == 29056.21
+    assert _session_open_from_intraday_candles(candles, session_date) is None
 
 
 def test_session_open_returns_none_when_no_regular_session_bar_exists():

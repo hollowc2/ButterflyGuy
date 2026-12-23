@@ -372,6 +372,16 @@ class TradeQueries:
             *params, pnl_dollars, max_daily_loss,
         ))
 
+    async def get_official_settlement_close(
+        self, underlying: str, trade_date: dt.date,
+    ) -> float | None:
+        """Return only the stored official close for the expired trade's date."""
+        value = await self.db.pool.fetchval(
+            "SELECT close FROM daily_bars WHERE underlying = $1 AND date = $2",
+            underlying, trade_date,
+        )
+        return float(value) if value is not None else None
+
     async def get_provisional_settlements(self, underlying: str) -> list[dict[str, Any]]:
         """CLOSED cash settlements booked at the close before Schwab posted them."""
         rows = await self.db.pool.fetch(

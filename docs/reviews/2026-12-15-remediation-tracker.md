@@ -5,7 +5,7 @@ It is saved unchanged from the reviewer's (Codex) final response in its 2026-12-
 It was never written to the repository before this tracker.
 **Reviewed revision:** `97c861a4` (application code identical to `main` `d351227`).
 **Remediation branch:** `fix/independent-review-phase-1`, from `main` `d351227`.
-Local only: not pushed, merged or deployed.
+Original Phase 1 status at the time of writing: local only. Later status is recorded below.
 
 Each finding was checked against the source independently before any change. The review is
 an input, not an authority.
@@ -16,16 +16,16 @@ an input, not an authority.
 |---|---|---|---|---|---|
 | 01 | Critical | High | Confirmed (one claim overstated) | 1–1F | **01L–01N fixed in 1F**. 01F still needs flat-account evidence before deployment. |
 | 02 | Critical | High (conditional) | Confirmed | 1–1D | **Fixed in 1D**; Codex PASS |
-| 03 | High | High (research) | Confirmed | 4 | Open (research-governance decision) |
-| 04 | High | High (research) | Confirmed | 5 | Open |
+| 03 | High | High (research) | Confirmed | 4 | **Unblocked and caught up through December 21**; December 22 awaits official settlement |
+| 04 | High | High (research) | Confirmed | 5 | Fill-aware replay implemented; prospective calibration pending |
 | 05 | High | High | Confirmed | 2 | **Fixed locally in 2B** |
 | 06 | High | High | Confirmed | 2 | **Fixed locally in 2A** |
 | 07 | High | Medium-high | Confirmed (consequences partly mitigated) | 1–1F | **Fixed in 1E, verified against PostgreSQL in 1F**. |
-| 08 | High | Medium | Confirmed. Requires owner decision | 1 | **Implemented locally (opt-in until `/opt/butterflyguy/live-approved-account.sha256` is provisioned on Helios)** |
-| 09 | High | Medium | Confirmed mechanism, magnitude unmeasured | 3 | Open |
-| 10 | High | Medium | Partially confirmed | 2 | Open |
-| 11 | Medium-high | Medium-high | Confirmed | 2 | Open |
-| 12 | Medium-high | Medium | Confirmed (paper only) | 3 | Open |
+| 08 | High | Medium | Confirmed | 1 | **Provisioned and verified on Helios December 22** |
+| 09 | High | Medium | Confirmed mechanism | 3 | Receipt-time replay implemented; incomplete timing evidence explicitly flagged |
+| 10 | High | Medium | Partially confirmed | 2 | Fixed in merged PR #121 (contract identity and quote validation) |
+| 11 | Medium-high | Medium-high | Confirmed | 2 | Fixed in merged PR #121 (detached secondary reporting) |
+| 12 | Medium-high | Medium | Confirmed | 3 | Fixed: final-minute evidence or official daily close, strict opening-minute evidence |
 | 13 | Medium-high | Medium | Confirmed. Requires owner decision on the canonical rule | 3 | **Fixed locally (strict `mark > entry`)** |
 | 14 | Medium | Medium | Confirmed | 5 | **Fixed locally (net cash on confirmed fees)** |
 | 15 | Medium | Medium | Confirmed | 1 | **Fixed** |
@@ -322,7 +322,7 @@ an input, not an authority.
 
 ---
 
-## Phases 2–6: verified, not implemented
+## Phases 2–6: original verification and subsequent updates
 
 ### 05. Entry walk can restart after its stopping condition (Phase 2)
 
@@ -1760,3 +1760,120 @@ The original Phase 1 checkout and its unrelated changes were preserved.
 **Recommendation:** ready for independent Phase 2D review, with merge recommended
 if that review confirms the three corrections. Live activation is a separate
 owner decision. No push, merge, deployment or live-system interaction was performed.
+
+
+## December 22 remediation follow-up
+
+### 08 — Independent account guard · provisioned
+
+Read-only inspection of the active SPX pilot on Helios at approximately 11:12 PT
+confirmed the deployment-controlled digest file exists, is root-owned, has
+mode 0644 and contains a valid salted digest. The active live container has
+the expected guard environment variable and read-only mount. The startup
+log contains an `approved_account_verified` event matching the host file.
+The deployment directory is owned by the deployment user (mode 0755), who can
+replace files in it; the guard is independent of the runtime environment, with
+the deployment user as a trusted administrator. No service or file changes
+were needed. No account or digest values were recorded.
+
+### 03 — Prospective cohort amendment
+
+The owner approved the narrow early-close correction on December 22 with the
+original hypothesis, accounting models, thresholds and endpoint retained.
+The original manifest and ledger prefixes are preserved, including 38 trades,
+39 completed daily runs and 56 deferred runs. The interim stressed-marketable
+P&L of −$3,556.40 was known when the amendment was approved.
+
+The amendment is registered on `cohort/spx-prospective-v2-2026-10-02`, code
+`156e177113f25ba189ff60bf7b2f2c43c18435f3`, registration commit `d265682`.
+The simulator derives its existing one-hour completeness allowance from the
+scheduled cash-market close, including early closes, and uses that close for
+minutes remaining. Official settlement evidence remains mandatory. This
+matches the previously approved research-core D5 convention. The first
+eligible amended session is November 27; the regular-session 15:00 cutoff
+remains identical. Record provenance identifies the code revision, and the
+updater checks the original manifest hash, preserved ledger prefixes, changed
+source hashes and chronological session boundary before appending.
+
+The first catch-up completed November 27 through December 4, giving 45
+completed sessions and 44 trades. On December 7, the frozen prior-close
+loader deferred because the database also contained a non-trading Sunday
+December 6 SPX daily bar. Its 7297.07 close exactly duplicated the official
+Friday December 4 close. The owner directed continuation after this finding
+and the proposed narrow calendar-data correction.
+
+A second amendment is registered on the same cohort branch, code
+`9a93a988c89954bae7bdf1d191c7507f166f2e5e`, registration commit `a54d9d9`,
+effective December 7. It selects the actual previous trading day's stored
+official close if the latest daily row is on a non-trading day, and retains
+the stale-data guard when the required row is missing. It changes the
+research loader only. The original and first-amendment ledgers remain
+byte-identical, including the December 7 deferral. There were 44 trades,
+45 completed records and 57 deferred attempts at registration; the interim
+stressed-marketable total of +$39.60 was known. Both registrations bind the
+original manifest hash, and the second also binds the first registration
+hash. Every appended record identifies its own applicable code revision.
+The chronological catch-up completed through December 21. The scheduled
+updater verified and pushed commit `c2115da` and properly deferred December 22
+because official settlement was not yet available. It will retry that session
+when the required evidence arrives.
+
+The interim cohort now contains 56 completed sessions and 55 eligible trades,
+including 11 cash settlements and 10 stressed winners. Stressed-marketable
+net P&L is +$3,004.60 (expectancy +$54.63, profit factor 1.228). All eligible
+trades have executable pricing coverage. The registered endpoint is still
+55/120 trades, 11/20 settlements and 10/15 stressed winners, and the top-three
+profit concentration gate remains failed (53.0%). The interim edge
+classification is no executable edge. These are interim research results.
+
+### 09 and 04 — Receipt-time and fill-aware research
+
+The offline replay introduced by `f4976fa` uses fetch-completion timestamps
+for receipt-time decisions, with historically stamped snapshots available for
+fixed-decision reproduction. The December 22 correction labels partial or
+inconsistent fetch metadata as timing proxies and joins the audit's SPX
+metadata with normalized timestamp keys. A decision must wait for the
+selected VIX observation's recorded fetch completion, even if its collection
+pass preceded the chain's. The original pass labels remain intact. Timing
+proxies are sensitivity evidence with unverified availability.
+
+The exploratory December 22 rerun of the 12-session pilot comparison
+(`reports/research/spx-fill-aware-replay/20261222-timing-remediation/report.md`)
+reproduced the December 18 phase-3 timing ablation: wait-for-complete
+−$2,120.24, fixed-clock causal −$1,905.36, and recorded-time −$2,125.24.
+Each resolved 12 of 12 sessions under the deterministic mid-cross model.
+This is in-sample simulation sensitivity, with timing proxy coverage flagged
+in the session artifacts. The run used the working tree at `fab678d8`
+with the changed source hashes below.
+
+- `timing.py`: `bb9e0db53478e9146d0adf50a1233e5974693720c937a3def85cb5cb25cde414`
+- `evidence.py`: `621edf67a706a8f9fcbcb88b09e4b0ee6691cfcd86628de31ed8fd5b2ced0e03`
+
+The separate fill-aware prospective v1 protocol remains pinned to
+`prereg/spx-fill-aware-v1` and requires 15 scoreable automated sessions before
+calibration. The December 22 timing correction is exploratory work and does
+not change that registration.
+
+### Other tracked findings
+
+PR #121 merged the Finding 10 PM-settlement and exact-held-contract quote
+checks (including dated SPXW series, quote freshness and replay identity) and
+Finding 11's detached post-entry secondary reporting. Finding 12 now requires
+the actual closing minute (including scheduled early closes) or the exact
+trade date's stored official close for paper settlement. An unavailable close
+leaves the trade open and sets settlement readiness failed, permitting
+recovery on startup when evidence is available. Current spot and option-chain
+fallbacks are removed. Final-minute paper settlements are explicitly
+provisional, use the scheduled close as exit time, and the official-close
+reconciler updates the trade and existing daily risk state atomically
+without clearing halt flags. The opening helper also requires the actual
+09:30 candle. Finding 17 and the remaining Phase 6 assessments remain tracked.
+
+### Verification
+
+The main checkout passed 102 focused simulator/research/cohort/previous-close
+tests after the second amendment, and 72 fill-aware tests, including the
+private audit-bundle loader. Ruff passed on
+the modified main-checkout Python files. The dedicated cohort checkout passed
+98 focused tests after the second amendment. Original cohort ledger
+integrity was verified after both amendment registrations and after catch-up.

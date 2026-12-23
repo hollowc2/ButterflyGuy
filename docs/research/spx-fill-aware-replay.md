@@ -25,8 +25,8 @@ research registry, and sealed holdout data (`data/thetadata_sealed/`) untouched.
      `daily_open`, `prev_close_bars`, `official_close` used only at settlement).
    - Zero live trade IDs, live selected symbols, live fills, or recorded exit
      signals are present in `SimulationInput`.
-   - Enforces causal availability (`wait_for_complete`, `fixed_clock_causal`, or
-     `recorded_snapshot_ts` baseline), ET session & early-close calendars,
+   - Supports causal availability (`wait_for_complete`, `fixed_clock_causal`) and the
+     recorded-time comparison (`recorded_snapshot_ts`), ET session & early-close calendars,
      previous-trading-day filtering, live debit caps on **submitted limits**
      (never blanket-filtering quoted asks during `mid_walk`), locked vs reselected
      retries, deterministic quote-based fills (`touch_only` vs
@@ -96,6 +96,21 @@ subtotals from full-session totals and label incomplete scenarios.
 At equal timestamps the ledger orders the signal, execution or settlement,
 and accounting in causal order. Open positions retain unknown cash at the
 session cutoff.
+
+## Availability-time evidence
+
+The collector's pass-start stamp remains the join key for historical data and
+frozen reproductions. For receipt-time scenarios, the replay uses the maximum
+of chain, spot and VIX fetch completion times. The audit loader also waits for
+the actual fetch completion of the selected VIX observation, including when it
+comes from an earlier collection pass. Missing or inconsistent completion
+metadata makes the observation a timing proxy; the resulting replay is a
+sensitivity estimate with unverified availability. The recorded-time scenario
+continues to use the original pass labels.
+
+The December 22 correction applies to exploratory replay from the working
+source. Registered prospective fill-aware v1 runs use the original
+`prereg/spx-fill-aware-v1` tag and its fixed inputs.
 
 ## Coverage & Uncertainty Notes
 

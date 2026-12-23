@@ -159,7 +159,7 @@ def test_resolve_snapshot_availability() -> None:
     )
     assert snap_ts == parse_utc("2026-12-01T15:00:00.015000Z")
     assert rec_ts == parse_utc("2026-12-01T15:00:01.200000Z")
-    assert basis == "fetch_completed_max"
+    assert basis == "partial_fetch_completed_proxy"
     assert "missing_vix_fetch_completed_at" in notes
 
     snap_ts2, rec_ts2, basis2, notes2 = resolve_snapshot_availability(
@@ -173,6 +173,26 @@ def test_resolve_snapshot_availability() -> None:
     assert snap_ts2 == rec_ts2
     assert basis2 == "snapshot_ts_proxy"
     assert "all_fetch_completed_at_missing_snapshot_ts_proxy" in notes2
+
+    _, rec_ts3, basis3, notes3 = resolve_snapshot_availability({
+        "snapshot_time": "2026-12-01T15:00:00Z",
+        "chain_fetch_completed_at": "2026-12-01T15:00:01Z",
+        "spot_fetch_completed_at": "2026-12-01T15:00:02Z",
+        "vix_fetch_completed_at": "2026-12-01T15:00:03Z",
+    })
+    assert rec_ts3 == parse_utc("2026-12-01T15:00:03Z")
+    assert basis3 == "fetch_completed_max"
+    assert not notes3
+
+    stamp, receipt, basis, notes = resolve_snapshot_availability({
+        "snapshot_time": "2026-12-01T15:00:00Z",
+        "chain_fetch_completed_at": "2026-12-01T14:59:59Z",
+        "spot_fetch_completed_at": "2026-12-01T14:59:58Z",
+        "vix_fetch_completed_at": "2026-12-01T14:59:57Z",
+    })
+    assert receipt == stamp
+    assert basis == "partial_fetch_completed_proxy"
+    assert "fetch_completed_before_snapshot" in notes
 
 
 def test_build_fly_quote_snapshot_rejections_and_negative_composite_bid() -> None:
@@ -616,7 +636,9 @@ def test_load_standalone_session_json(tmp_path: Path) -> None:
     snap = sim_in.chain_snapshots[0]
     assert snap.receipt_ts == parse_utc("2026-12-04T15:00:02Z")
     assert snap.vix_price == pytest.approx(21.5)
-    assert not snap.is_proxy
+    assert snap.is_proxy
+    assert snap.timing_basis == "partial_fetch_completed_proxy"
+    assert "missing_vix_fetch_completed_at" in snap.proxy_notes
 
 
 def test_load_research_dataset_session_mini_spx() -> None:

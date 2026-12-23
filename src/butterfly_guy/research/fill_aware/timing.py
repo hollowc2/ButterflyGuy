@@ -109,8 +109,11 @@ def resolve_snapshot_availability(
             completed.append(parse_utc(val))
 
     if completed:
-        receipt_ts = max(completed)
-        return snapshot_ts, receipt_ts, "fetch_completed_max", tuple(notes)
+        receipt_ts = max(snapshot_ts, *completed)
+        if any(ts < snapshot_ts for ts in completed):
+            notes.append("fetch_completed_before_snapshot")
+        basis = "partial_fetch_completed_proxy" if notes else "fetch_completed_max"
+        return snapshot_ts, receipt_ts, basis, tuple(notes)
 
     notes.append("all_fetch_completed_at_missing_snapshot_ts_proxy")
     return snapshot_ts, snapshot_ts, "snapshot_ts_proxy", tuple(notes)

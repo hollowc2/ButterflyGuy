@@ -144,11 +144,11 @@ def test_an_early_close_settles_a_held_trade():
 
 
 def test_a_regular_session_still_needs_simulation_engines_15_00():
-    from butterfly_guy.backtest.simulation_engine import MIN_END_OF_DAY_DATA_TIME
+    from butterfly_guy.backtest.simulation_engine import _minimum_end_of_day_data_time
     from butterfly_guy.research.exits import END_OF_DAY_DATA_LEAD, REGULAR_CLOSE
 
     need = (dt.datetime.combine(DAY, REGULAR_CLOSE) - END_OF_DAY_DATA_LEAD).time()
-    assert need == MIN_END_OF_DAY_DATA_TIME
+    assert need == _minimum_end_of_day_data_time(dt.date(2026, 11, 25))
     assert _monitor_close(_path_session([1.0, 1.1], last=(15, 0)), REGULAR_CLOSE).reason == HELD
     assert _monitor_close(_path_session([1.0, 1.1], last=(14, 59)),
                           REGULAR_CLOSE).reason == INCOMPLETE

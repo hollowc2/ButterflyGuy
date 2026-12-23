@@ -574,7 +574,7 @@ def load_standalone_session_json(path: Path, config: AppConfig) -> SimulationInp
             _, receipt_ts, timing_basis, meta_notes = resolve_snapshot_availability(
                 {**snap_raw, "snapshot_time": snapshot_ts}
             )
-            is_proxy = timing_basis == "snapshot_ts_proxy"
+            is_proxy = timing_basis != "fetch_completed_max"
             proxy_notes.extend(meta_notes)
         else:
             receipt_ts = snapshot_ts
@@ -1019,9 +1019,10 @@ def load_pilot_audit_bundle(
         post_by_tid[int(row["trade_id"])][row["ts"]].append(row)
 
     # Index pure market-data tables from paper_db (zero live trades/orders/signals).
-    meta_by_date_snap: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    meta_by_date_snap: dict[str, dict[dt.datetime, dict[str, Any]]] = defaultdict(dict)
     for row in paper_db["chain_snapshot_meta"]:
-        meta_by_date_snap[str(row["expiration"])[:10]][str(row["snapshot_time"])] = row
+        if row.get("underlying", "SPX") == "SPX":
+            meta_by_date_snap[str(row["expiration"])[:10]][parse_utc(row["snapshot_time"])] = row
 
     spx_daily_bars: list[tuple[dt.date, float, float | None]] = []
     vix_daily_bars: list[tuple[dt.date, float]] = []
@@ -1102,7 +1103,7 @@ def load_pilot_audit_bundle(
         proxy_count = 0
         for snap_str in sorted(rows_by_snap.keys(), key=parse_utc):
             snap_rows = rows_by_snap[snap_str]
-            meta_row = date_meta.get(snap_str)
+            meta_row = date_meta.get(parse_utc(snap_str))
             if meta_row is not None:
                 snapshot_ts, receipt_ts, timing_basis, meta_notes = resolve_snapshot_availability(
                     meta_row
@@ -1113,7 +1114,7 @@ def load_pilot_audit_bundle(
                     else None
                 )
                 chain_source = str(meta_row.get("chain_source") or "db_option_chain_snapshots")
-                is_proxy = timing_basis == "snapshot_ts_proxy"
+                is_proxy = timing_basis != "fetch_completed_max"
             else:
                 snapshot_ts = parse_utc(snap_str)
                 receipt_ts = snapshot_ts
@@ -1123,11 +1124,25 @@ def load_pilot_audit_bundle(
                 chain_source = "db_option_chain_snapshots"
                 is_proxy = True
 
-            if is_proxy:
-                proxy_count += 1
-
             spot_val = float(snap_rows[0]["spot_price"])
             vix_val, vix_ts_val = _lookup_vix_le(vix_ts_list, list(vix_series), snapshot_ts)
+            # VIX can come from an earlier pass whose fetch finished after this
+            # pass began. Keep its recorded label for the historical comparator,
+            # but delay the causal decision until that observation was received.
+            if vix_ts_val is not None:
+                vix_meta = date_meta.get(vix_ts_val, {})
+                vix_completed = vix_meta.get("vix_fetch_completed_at")
+                if vix_completed is None:
+                    is_proxy = True
+                    meta_notes += ("selected_vix_receipt_unknown",)
+                else:
+                    vix_receipt = parse_utc(vix_completed)
+                    if vix_receipt < vix_ts_val:
+                        is_proxy = True
+                        meta_notes += ("selected_vix_receipt_before_snapshot",)
+                    receipt_ts = max(receipt_ts, vix_receipt)
+            if is_proxy:
+                proxy_count += 1
 
             has_gw_ages = chain_event_ts is not None
             legs: list[LegQuote] = []

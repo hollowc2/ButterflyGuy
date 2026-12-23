@@ -333,24 +333,25 @@ def final_regular_session_close_from_candles(
     candles: list[dict],
     session_date: dt.date,
 ) -> tuple[dt.datetime, float] | None:
-    """Return the latest Schwab 1-minute close in the regular session."""
+    """Return a valid observation from the final minute of the scheduled session."""
+    close_at = dt.datetime.combine(session_date, market_close_time(session_date), tzinfo=EASTERN)
     closes: list[tuple[dt.datetime, float]] = []
     for candle in candles:
-        ts_ms = candle.get("datetime")
-        close = candle.get("close")
-        if ts_ms is None or close is None:
+        try:
+            ts = dt.datetime.fromtimestamp(candle["datetime"] / 1000, tz=dt.timezone.utc)
+            ts = ts.astimezone(EASTERN)
+            close = float(candle["close"])
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
             continue
-        ts = dt.datetime.fromtimestamp(ts_ms / 1000, tz=dt.timezone.utc).astimezone(EASTERN)
-        if ts.date() != session_date:
-            continue
-        if MARKET_OPEN <= ts.time() <= market_close_time(session_date):
-            closes.append((ts, float(close)))
+        if close_at - dt.timedelta(minutes=1) <= ts <= close_at:
+            if math.isfinite(close) and close > 0:
+                closes.append((ts, close))
 
     if not closes:
         return None
-
-    closes.sort(key=lambda item: item[0])
-    return closes[-1]
+    latest = max(ts for ts, _ in closes)
+    values = {close for ts, close in closes if ts == latest}
+    return (latest, values.pop()) if len(values) == 1 else None
 
 
 # Research eligibility evidence (monitor-cadence plan, Amendment 2): which read path
@@ -1258,42 +1259,34 @@ class PositionService:
                 )
                 settlement_value = fly_settlement_value(candidate, settlement_spot)
             except Exception as e:
-                log.error("eod_settlement_valuation_failed", error=str(e))
-                settlement_source = "option_chain_mark_fallback"
-                settlement_ts = None
+                log.warning("eod_final_bar_unavailable", error=str(e))
                 try:
-                    expiration = get_0dte_expiration()
-                    if trade.trade_date != expiration:
-                        # Today's chain cannot value a fly that expired on an
-                        # earlier session.
-                        raise SettlementEvidenceError(
-                            f"chain fallback cannot value trade from {trade.trade_date}"
-                        )
-                    chain_data = await self.market_data.get_option_chain(
-                        SCHWAB_CHAIN_SYMBOLS.get(
-                            self.config.strategy.underlying,
-                            self.config.strategy.underlying,
-                        ),
-                        expiration,
+                    settlement_spot = await self.trade_queries.get_official_settlement_close(
+                        self.config.strategy.underlying, trade.trade_date,
                     )
-                    settlement_spot = _chain_spot_price(chain_data)
-                    if settlement_spot is not None:
-                        settlement_source = "option_chain_spot_fallback"
-                        settlement_value = fly_settlement_value(candidate, settlement_spot)
-                        peak = max(peak, settlement_value)
-                    else:
-                        quotes = self._extract_quotes(chain_data, expiration, candidate)
-                        pos_state = self.position_manager.update_position_value(candidate, quotes)
-                        settlement_value = min(
-                            max(pos_state.current_value, 0.0), float(candidate.wing_width)
-                        )
-                        peak = max(peak, settlement_value)
-                except Exception as fallback_error:
-                    log.error("eod_valuation_failed", error=str(fallback_error))
+                    if (
+                        settlement_spot is None or not math.isfinite(settlement_spot)
+                        or settlement_spot <= 0
+                    ):
+                        raise SettlementEvidenceError("official daily close unavailable")
+                    settlement_source = "official_daily_close"
+                    settlement_ts = dt.datetime.combine(
+                        trade.trade_date, market_close_time(trade.trade_date), tzinfo=EASTERN,
+                    )
+                    settlement_value = fly_settlement_value(candidate, settlement_spot)
+                except Exception as evidence_error:
+                    log.error("eod_valuation_failed", error=str(evidence_error))
                     set_readiness("settlement_evidence_unavailable")
                     raise SettlementEvidenceError(
                         f"No settlement evidence for open trade {trade.trade_id}"
-                    ) from fallback_error
+                    ) from evidence_error
+            exit_time = dt.datetime.combine(
+                trade.trade_date, market_close_time(trade.trade_date), tzinfo=EASTERN,
+            )
+            settlement_metadata["paper_settlement_provisional"] = (
+                settlement_source != "official_daily_close"
+            )
+            peak = max(peak, settlement_value)
             pnl = settlement_value - trade.entry_price
 
         closed = await self.trade_queries.close_trade(
@@ -1339,9 +1332,6 @@ class PositionService:
         marked provisional; the next live startup replaces it with Schwab's posting.
         """
         try:
-            spot, spot_source, spot_ts = await self._settlement_spot_price(
-                self.config.strategy.underlying, trade.trade_date,
-            )
             transactions = await self.schwab.get_transactions_for_day(trade.trade_date)
         except Exception as e:
             log.warning("provisional_settlement_unavailable", trade_id=trade.trade_id, error=str(e))
@@ -1353,8 +1343,14 @@ class PositionService:
         if entry_net is None:
             log.warning("provisional_settlement_no_opening_evidence", trade_id=trade.trade_id)
             return None
-        # Only the session's final 1-minute bar is the close; a quote fallback or an
-        # earlier bar is not, so wait for Schwab's posting instead.
+        try:
+            spot, spot_source, spot_ts = await self._settlement_spot_price(
+                self.config.strategy.underlying, trade.trade_date,
+            )
+        except Exception as e:
+            log.warning("provisional_settlement_unavailable", trade_id=trade.trade_id, error=str(e))
+            return None
+        # Require the final minute before booking a provisional settlement.
         close_at = dt.datetime.combine(
             trade.trade_date, market_close_time(trade.trade_date), tzinfo=EASTERN,
         )
@@ -1547,15 +1543,9 @@ class PositionService:
             )
             return close_price, "market_data_final_regular_session_1m_close", close_ts
 
-        spot_price = await self.market_data.get_spot_price(spot_symbol)
-        if spot_price is None:
-            raise ValueError(f"missing_spot_price_for_{underlying}")
-        log.warning(
-            "cash_settlement_spot_quote_fallback",
-            underlying=underlying,
-            spot=spot_price,
+        raise SettlementEvidenceError(
+            f"final session bar unavailable for {underlying} {session_date}"
         )
-        return spot_price, "market_data_spot_quote_fallback", None
 
     async def _manual_close_fill(
         self, trade: TradeRecord

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from butterfly_guy.backtest.chain_cache import load_chain_day, nearest_snapshot
 from butterfly_guy.backtest.data_loader import DayData, MinuteBar
 from butterfly_guy.core.config import ProfitProtectorSettings, StrategySettings, TimeRegime
-from butterfly_guy.core.time_utils import get_time_regime
+from butterfly_guy.core.time_utils import get_time_regime, market_close_time
 from butterfly_guy.data.schemas import ButterflyCandidate, fly_mark_value
 from butterfly_guy.position.position_manager import fly_settlement_value
 from butterfly_guy.position.profit_policy import (
@@ -37,7 +37,12 @@ PACIFIC = ZoneInfo("America/Los_Angeles")
 ENTRY_START = dt.time(10, 0)   # PST 7:00 = EST 10:00
 ENTRY_END = dt.time(10, 30)    # PST 7:30 = EST 10:30
 MONITOR_INTERVAL_MINUTES = 10
-MIN_END_OF_DAY_DATA_TIME = dt.time(15, 0)
+
+
+def _minimum_end_of_day_data_time(session_date: dt.date) -> dt.time:
+    """Require monitoring into the final scheduled hour of the session."""
+    close = dt.datetime.combine(session_date, market_close_time(session_date), tzinfo=EASTERN)
+    return (close - dt.timedelta(hours=1)).time()
 
 
 @dataclass
@@ -382,7 +387,7 @@ class SimulationEngine:
 
             # Optional pre-close exit; disabled by default for cash-settled indexes.
             minutes_to_close = (
-                dt.datetime(day.date.year, day.date.month, day.date.day, 16, 0, tzinfo=EASTERN)
+                dt.datetime.combine(day.date, market_close_time(day.date), tzinfo=EASTERN)
                 - bar_et
             ).total_seconds() / 60.0
 
@@ -455,11 +460,11 @@ class SimulationEngine:
                 pending_drawdown_count = 0
 
         # Held through the last bar: settle at it if the data reaches
-        # MIN_END_OF_DAY_DATA_TIME; shorter sessions are excluded below.
+        # the final scheduled hour; shorter sessions are excluded below.
         if day.bars:
             last_bar = day.bars[-1]
             last_bar_et = last_bar.ts.astimezone(EASTERN)
-            if last_bar_et.time() >= MIN_END_OF_DAY_DATA_TIME:
+            if last_bar_et.time() >= _minimum_end_of_day_data_time(day.date):
                 real_quotes = nearest_snapshot(real_chains, last_bar.ts) if real_chains else None
                 quotes = real_quotes if real_quotes else self.synth.generate_chain(
                     spot=last_bar.close,
@@ -568,7 +573,7 @@ class SimulationEngine:
             peak_value = max(peak_value, current_value)
 
             minutes_to_close = (
-                dt.datetime(day.date.year, day.date.month, day.date.day, 16, 0, tzinfo=EASTERN)
+                dt.datetime.combine(day.date, market_close_time(day.date), tzinfo=EASTERN)
                 - bar_et
             ).total_seconds() / 60.0
 
@@ -641,7 +646,7 @@ class SimulationEngine:
         if day.bars:
             last_bar = day.bars[-1]
             last_bar_et = last_bar.ts.astimezone(EASTERN)
-            if last_bar_et.time() >= MIN_END_OF_DAY_DATA_TIME:
+            if last_bar_et.time() >= _minimum_end_of_day_data_time(day.date):
                 real_quotes = nearest_snapshot(real_chains, last_bar.ts) if real_chains else None
                 quotes = real_quotes if real_quotes else self.synth.generate_chain(
                     spot=last_bar.close,
