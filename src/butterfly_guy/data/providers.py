@@ -24,7 +24,11 @@ from butterfly_guy.core.metrics import (
     gateway_cooldown_retries_suppressed,
     set_readiness,
 )
-from butterfly_guy.core.time_utils import MARKET_OPEN, market_close_time
+from butterfly_guy.core.time_utils import (
+    MARKET_OPEN,
+    get_us_market_early_closes,
+    market_close_time,
+)
 from butterfly_guy.data.schwab_client import SCHWAB_CHAIN_SYMBOLS, SchwabClientWrapper
 
 EASTERN = ZoneInfo("America/New_York")
@@ -673,6 +677,11 @@ class GatewayAuthoritativeMarketDataProvider:
             )
         )
         historical = day < today
+        session_allowed_flags = (
+            frozenset({"early_close"})
+            if day in get_us_market_early_closes(day.year)
+            else frozenset()
+        )
         all_bars: list[dict] = []
         for response in responses:
             history = response.session_history
@@ -704,6 +713,7 @@ class GatewayAuthoritativeMarketDataProvider:
                     bar_field="candles",
                     allow_stale=allow_stale,
                     max_age_seconds=max_age_seconds,
+                    allowed_quality_flags=session_allowed_flags,
                 )
             )
         by_timestamp: dict[int, dict] = {}
@@ -779,6 +789,7 @@ class GatewayAuthoritativeMarketDataProvider:
         bar_field: str = "bars",
         allow_stale: bool = False,
         max_age_seconds: float | None = None,
+        allowed_quality_flags: frozenset[str] = frozenset(),
     ) -> list[dict]:
         if not _same_symbol(history.symbol, symbol):
             raise GatewayMarketDataError(
@@ -787,7 +798,7 @@ class GatewayAuthoritativeMarketDataProvider:
         raw_bars = tuple(getattr(history, bar_field))
         if not raw_bars and allow_empty:
             flags = set(history.data_quality_flags)
-            allowed_flags = {"no_bars_returned"}
+            allowed_flags = {"no_bars_returned", *allowed_quality_flags}
             if allow_stale:
                 allowed_flags.add("stale")
             if "no_bars_returned" not in flags or flags - allowed_flags:
@@ -802,6 +813,7 @@ class GatewayAuthoritativeMarketDataProvider:
             operation=operation,
             allow_stale=allow_stale,
             max_age_seconds=max_age_seconds,
+            allowed_quality_flags=allowed_quality_flags,
         )
         candles: list[dict] = []
         last_timestamp: int | None = None

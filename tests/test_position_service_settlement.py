@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import json
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from butterfly_guy.core.config import ProfitManagementSettings, TimeRegime
 from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
 from butterfly_guy.core.time_utils import EASTERN
+from butterfly_guy.data.providers import GatewayAuthoritativeMarketDataProvider
 from butterfly_guy.data.schemas import TradeRecord
 from butterfly_guy.execution import order_manager as order_manager_module
 from butterfly_guy.position.position_manager import PositionState
@@ -1332,6 +1334,173 @@ async def test_paper_chain_mark_cannot_establish_settlement(raw_mark: float) -> 
 def test_final_regular_close_refuses_inadequate_timestamp(date, hour, minute):
     candle = _candle(dt.datetime.combine(date, dt.time(hour, minute), EASTERN), 7500.0)
     assert final_regular_session_close_from_candles([candle], date) is None
+
+
+def _xsp_gateway_bar(ts: dt.datetime, close: float):
+    return SimpleNamespace(
+        timestamp=ts,
+        open=close - 1,
+        high=close + 1,
+        low=close - 2,
+        close=close,
+        volume=100,
+    )
+
+
+def _xsp_473_monitor_service(gateway, *, official_close=None):
+    service = PositionService.__new__(PositionService)
+    service.config = MagicMock()
+    service.config.execution.paper_trading = True
+    service.config.strategy.underlying = "XSP"
+    service.config.risk.max_daily_loss = 500.0
+    service.market_data = GatewayAuthoritativeMarketDataProvider(
+        gateway, track_readiness=False
+    )
+    service.trade_queries = MagicMock(
+        close_trade=AsyncMock(return_value=True),
+        append_metadata_item=AsyncMock(),
+        get_official_settlement_close=AsyncMock(return_value=official_close),
+    )
+    service.decision_queries = MagicMock(log_event=AsyncMock())
+    service.position_manager = MagicMock()
+    service.state_machine = MagicMock()
+    service._record_exit_metrics = AsyncMock()
+    service._last_persisted_peak = 0.81
+    return service
+
+
+def _xsp_473_trade_and_candidate():
+    from butterfly_guy.data.schemas import ButterflyCandidate
+
+    candidate = ButterflyCandidate(
+        direction="CALL",
+        wing_width=4,
+        center_strike=747.0,
+        lower_strike=743.0,
+        upper_strike=751.0,
+        cost=0.38,
+        max_profit=3.62,
+        reward_risk=3.62 / 0.38,
+        lower_be=743.38,
+        upper_be=750.62,
+        distance_from_spot=4.05,
+        spot_price=742.95,
+    )
+    trade = TradeRecord(
+        trade_id=473,
+        trade_date=dt.date(2026, 12, 24),
+        direction="CALL",
+        wing_width=4,
+        lower_strike=743.0,
+        center_strike=747.0,
+        upper_strike=751.0,
+        entry_price=0.38,
+        peak_value=0.81,
+        quantity=1,
+    )
+    return trade, candidate
+
+
+@pytest.mark.asyncio
+async def test_paper_early_close_settles_with_gateway_final_bar() -> None:
+    set_readiness(None)
+    day = dt.date(2026, 12, 24)
+    now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=EASTERN)
+    bar_time = dt.datetime(2026, 12, 24, 12, 59, tzinfo=EASTERN)
+    history = SimpleNamespace(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=(_xsp_gateway_bar(bar_time, 742.5),),
+        stale=False,
+        age_seconds=0.2,
+        data_quality_flags=("early_close",),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.return_value = SimpleNamespace(session_history=history)
+    service = _xsp_473_monitor_service(gateway)
+    trade, candidate = _xsp_473_trade_and_candidate()
+
+    with patch(
+        "butterfly_guy.data.providers._now_eastern", return_value=now
+    ), patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=False
+    ):
+        await service.monitor_loop(trade, candidate)
+
+    gateway.get_session_history.assert_awaited_once_with(
+        "$XSP", day, session="regular"
+    )
+    service.trade_queries.get_official_settlement_close.assert_not_awaited()
+    args, kwargs = service.trade_queries.close_trade.await_args
+    assert args[0] == 473
+    assert args[1] == pytest.approx(0.0)
+    assert args[2] == dt.datetime(2026, 12, 24, 13, 0, tzinfo=EASTERN)
+    assert args[3] == "cash_settled"
+    assert args[4] == pytest.approx(-0.38)
+    assert args[5] == pytest.approx(0.81)
+    metadata = kwargs["metadata"]
+    assert metadata["settlement_source"] == "market_data_final_regular_session_1m_close"
+    assert metadata["settlement_spot"] == pytest.approx(742.5)
+    assert metadata["settlement_spot_time"] == "2026-12-24T12:59:00-05:00"
+    assert metadata["paper_settlement_provisional"] is True
+    assert metadata["exit_mark_at_signal"] == pytest.approx(0.0)
+    assert readiness_snapshot() == (True, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("minute", "empty"),
+    [(58, False), (None, True)],
+    ids=["bar-outside-final-minute", "empty-regular-history"],
+)
+async def test_paper_early_close_without_final_bar_or_daily_close_fails_safely(
+    minute: int | None,
+    empty: bool,
+) -> None:
+    set_readiness(None)
+    day = dt.date(2026, 12, 24)
+    now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=EASTERN)
+    candles = (
+        ()
+        if empty
+        else (
+            _xsp_gateway_bar(
+                dt.datetime(2026, 12, 24, 12, minute, tzinfo=EASTERN), 742.5
+            ),
+        )
+    )
+    history = SimpleNamespace(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=candles,
+        stale=empty,
+        age_seconds=None if empty else 0.2,
+        data_quality_flags=(
+            ("early_close", "no_bars_returned", "stale")
+            if empty
+            else ("early_close",)
+        ),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.return_value = SimpleNamespace(session_history=history)
+    service = _xsp_473_monitor_service(gateway, official_close=None)
+    trade, candidate = _xsp_473_trade_and_candidate()
+
+    with patch(
+        "butterfly_guy.data.providers._now_eastern", return_value=now
+    ), patch(
+        "butterfly_guy.services.position_service.is_market_open", return_value=False
+    ), pytest.raises(SettlementEvidenceError, match="open trade 473"):
+        await service.monitor_loop(trade, candidate)
+
+    service.trade_queries.close_trade.assert_not_awaited()
+    service.trade_queries.get_official_settlement_close.assert_awaited_once_with(
+        "XSP", day
+    )
+    assert readiness_snapshot() == (False, "settlement_evidence_unavailable")
+    set_readiness(None)
 
 
 @pytest.mark.asyncio

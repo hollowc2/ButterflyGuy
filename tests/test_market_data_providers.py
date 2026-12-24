@@ -18,6 +18,7 @@ from schwab_gateway_sdk.client import (
 from schwab_gateway_sdk.models import OptionChainResponseV1
 
 from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
+from butterfly_guy.core.time_utils import EASTERN
 from butterfly_guy.data.providers import (
     DirectSchwabMarketDataProvider,
     GatewayAuthoritativeMarketDataProvider,
@@ -889,6 +890,219 @@ async def test_same_day_stale_empty_extended_session_is_allowed_only_for_extende
         GatewayMarketDataError, match="data is stale"
     ):
         await provider.get_intraday_bars_for_day("SPX", day)
+
+
+@pytest.mark.asyncio
+async def test_session_history_allows_early_close_flag_for_early_close_date() -> None:
+    day = dt.date(2026, 12, 24)
+    now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=EASTERN)
+    bar_time = dt.datetime(2026, 12, 24, 12, 59, tzinfo=EASTERN)
+    history = _observation(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=(_bar(bar_time, 742.5),),
+        data_quality_flags=("early_close",),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.return_value = SimpleNamespace(session_history=history)
+    provider = GatewayAuthoritativeMarketDataProvider(gateway)
+
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now):
+        bars = await provider.get_intraday_bars_for_day(
+            "$XSP", day, include_extended_hours=False
+        )
+
+    assert bars == [{
+        "datetime": int(bar_time.timestamp() * 1000),
+        "open": 741.5,
+        "high": 743.5,
+        "low": 740.5,
+        "close": 742.5,
+        "volume": 100.0,
+    }]
+    gateway.get_session_history.assert_awaited_once_with(
+        "$XSP", day, session="regular"
+    )
+
+
+@pytest.mark.asyncio
+async def test_session_history_rejects_early_close_flag_on_normal_session() -> None:
+    day = dt.date(2026, 8, 24)
+    now = dt.datetime(2026, 8, 25, 10, 0, tzinfo=EASTERN)
+    history = _observation(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=(_bar(dt.datetime(2026, 8, 24, 15, 59, tzinfo=EASTERN), 742.5),),
+        data_quality_flags=("early_close",),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.return_value = SimpleNamespace(session_history=history)
+    provider = GatewayAuthoritativeMarketDataProvider(gateway)
+
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now), pytest.raises(
+        GatewayMarketDataError, match="failed quality checks: early_close"
+    ):
+        await provider.get_intraday_bars_for_day(
+            "$XSP", day, include_extended_hours=False
+        )
+
+
+@pytest.mark.asyncio
+async def test_session_history_early_close_does_not_allow_stale_when_freshness_required() -> None:
+    day = dt.date(2026, 12, 24)
+    now = dt.datetime(2026, 12, 24, 12, 0, tzinfo=EASTERN)
+    history = _observation(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=(_bar(dt.datetime(2026, 12, 24, 11, 59, tzinfo=EASTERN), 742.5),),
+        stale=True,
+        age_seconds=600.0,
+        data_quality_flags=("early_close", "stale"),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.return_value = SimpleNamespace(session_history=history)
+    provider = GatewayAuthoritativeMarketDataProvider(gateway)
+
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now), pytest.raises(
+        GatewayMarketDataError, match="data is stale"
+    ):
+        await provider.get_intraday_bars_for_day(
+            "$XSP", day, include_extended_hours=False
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "flag", ["malformed_bars_dropped", "no_bars_returned", "unexpected_flag"]
+)
+async def test_session_history_early_close_does_not_mask_fatal_flags(flag: str) -> None:
+    day = dt.date(2026, 12, 24)
+    now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=EASTERN)
+    history = _observation(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=(_bar(dt.datetime(2026, 12, 24, 12, 59, tzinfo=EASTERN), 742.5),),
+        data_quality_flags=("early_close", flag),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.return_value = SimpleNamespace(session_history=history)
+    provider = GatewayAuthoritativeMarketDataProvider(gateway)
+
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now), pytest.raises(
+        GatewayMarketDataError, match=flag
+    ):
+        await provider.get_intraday_bars_for_day(
+            "$XSP", day, include_extended_hours=False
+        )
+
+
+@pytest.mark.asyncio
+async def test_early_close_empty_regular_session_is_still_invalid() -> None:
+    day = dt.date(2026, 12, 24)
+    now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=EASTERN)
+    history = _observation(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=(),
+        stale=True,
+        age_seconds=None,
+        data_quality_flags=("early_close", "no_bars_returned", "stale"),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.return_value = SimpleNamespace(session_history=history)
+    provider = GatewayAuthoritativeMarketDataProvider(gateway)
+
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now), pytest.raises(
+        GatewayMarketDataError, match="failed quality checks: no_bars_returned"
+    ):
+        await provider.get_intraday_bars_for_day(
+            "$XSP", day, include_extended_hours=False
+        )
+
+
+@pytest.mark.asyncio
+async def test_early_close_empty_extended_session_is_allowed() -> None:
+    day = dt.date(2026, 12, 24)
+    now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=EASTERN)
+    regular = _observation(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=(_bar(dt.datetime(2026, 12, 24, 12, 59, tzinfo=EASTERN), 742.5),),
+        data_quality_flags=("early_close",),
+    )
+    extended = _observation(
+        symbol="$XSP",
+        date=day,
+        session="extended",
+        candles=(),
+        stale=True,
+        age_seconds=None,
+        data_quality_flags=("early_close", "no_bars_returned", "stale"),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.side_effect = (
+        SimpleNamespace(session_history=regular),
+        SimpleNamespace(session_history=extended),
+    )
+    provider = GatewayAuthoritativeMarketDataProvider(gateway)
+
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now):
+        bars = await provider.get_intraday_bars_for_day("$XSP", day)
+
+    assert [bar["close"] for bar in bars] == [742.5]
+
+    extended.data_quality_flags = (
+        "early_close",
+        "no_bars_returned",
+        "malformed_bars_dropped",
+        "stale",
+    )
+    gateway.get_session_history.side_effect = (
+        SimpleNamespace(session_history=regular),
+        SimpleNamespace(session_history=extended),
+    )
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now), pytest.raises(
+        GatewayMarketDataError, match="invalid empty-session flags"
+    ):
+        await provider.get_intraday_bars_for_day("$XSP", day)
+
+
+@pytest.mark.asyncio
+async def test_early_close_session_history_still_rejects_conflicting_candles() -> None:
+    day = dt.date(2026, 12, 24)
+    now = dt.datetime(2026, 12, 25, 10, 0, tzinfo=EASTERN)
+    timestamp = dt.datetime(2026, 12, 24, 12, 59, tzinfo=EASTERN)
+    regular = _observation(
+        symbol="$XSP",
+        date=day,
+        session="regular",
+        candles=(_bar(timestamp, 742.5),),
+        data_quality_flags=("early_close",),
+    )
+    extended = _observation(
+        symbol="$XSP",
+        date=day,
+        session="extended",
+        candles=(_bar(timestamp, 742.6),),
+        data_quality_flags=("early_close",),
+    )
+    gateway = AsyncMock()
+    gateway.get_session_history.side_effect = (
+        SimpleNamespace(session_history=regular),
+        SimpleNamespace(session_history=extended),
+    )
+    provider = GatewayAuthoritativeMarketDataProvider(gateway)
+
+    with patch("butterfly_guy.data.providers._now_eastern", return_value=now), pytest.raises(
+        GatewayMarketDataError, match="conflicting candles"
+    ):
+        await provider.get_intraday_bars_for_day("$XSP", day)
 
 
 @pytest.mark.asyncio
