@@ -97,6 +97,8 @@ directory that contains `tokens.json`. See the [runtime reference](docs/runtime-
 | XSP (experimental) | `butterfly_xsp_app` | `127.0.0.1:8003` |
 | SPX live pilot (session-only) | `butterfly_spx_live_app` | `127.0.0.1:8002` |
 
+For production paper rollouts on Helios, use the [paper deployment group](deploy/paper/README.md).
+
 ## Backtesting and research
 
 ```bash
