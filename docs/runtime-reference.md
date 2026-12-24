@@ -172,6 +172,11 @@ Market data comes through the standalone, read-only [SchwabGateway](https://gith
 
 The gateway never routes orders or account operations. Real-money trading may not use gateway market data until a reviewed force-fresh option-chain policy exists.
 
+Gateway-backed reads remember a 503 `Retry-After` per Schwab family: `chains`
+for option chains, `quotes` for spot, and `price_history` for history. A read in
+an active cooldown fails locally without reaching the gateway, and a chain
+cooldown does not suppress spot or history reads in the same process.
+
 ### December 22 demand and held-position recovery candidate
 
 The following opt-in deployment settings preserve the primary market-data and

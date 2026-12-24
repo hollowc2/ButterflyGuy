@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import math
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -36,6 +37,11 @@ MINUTE_HISTORY_LIVE_MAX_AGE_SECONDS = 180.0
 MINUTE_HISTORY_POST_CLOSE_MAX_AGE_SECONDS = 8 * 60 * 60.0
 SESSION_CLOSE_BAR_TOLERANCE = dt.timedelta(minutes=5)
 GATEWAY_REQUIRED_SURFACES = frozenset({"spot", "option_chain", "minute_history"})
+GATEWAY_COOLDOWN_SCOPE_BY_SURFACE = {
+    "spot": "quotes",
+    "option_chain": "chains",
+    "minute_history": "price_history",
+}
 TRANSIENT_GATEWAY_ERRORS = (
     GatewayCapacityError,
     GatewayTimeoutError,
@@ -256,6 +262,7 @@ class GatewayAuthoritativeMarketDataProvider:
         retry_backoff_seconds: float = 0.25,
         held_quote_client: GatewayMarketDataClient | None = None,
         track_readiness: bool = True,
+        monotonic_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if max_current_age_seconds <= 0:
             raise ValueError("max_current_age_seconds must be positive")
@@ -269,6 +276,8 @@ class GatewayAuthoritativeMarketDataProvider:
         self._max_current_age_seconds = max_current_age_seconds
         self._max_attempts = max_attempts
         self._retry_backoff_seconds = retry_backoff_seconds
+        self._monotonic_clock = monotonic_clock
+        self._cooldown_until: dict[str, float] = {}
         self._required_surfaces_ready: set[str] = set()
         if track_readiness:
             self.begin_readiness_tracking()
@@ -320,13 +329,20 @@ class GatewayAuthoritativeMarketDataProvider:
     async def _transient_read(
         self,
         operation: Callable[[], Awaitable[Any]],
+        *,
+        cooldown_scope: str | None = None,
     ) -> Any:
         for attempt in range(1, self._max_attempts + 1):
+            remaining = self._active_cooldown_seconds(cooldown_scope)
+            if remaining is not None:
+                gateway_cooldown_retries_suppressed.inc()
+                raise GatewayRateLimitError(math.ceil(remaining))
             try:
                 return await operation()
-            except GatewayRateLimitError:
+            except GatewayRateLimitError as exc:
                 # The gateway owns the cooldown. Return control to the regular poll
                 # schedule so this read cannot block or rejoin the same burst.
+                self._remember_cooldown(cooldown_scope, exc.retry_after_seconds)
                 if attempt < self._max_attempts:
                     gateway_cooldown_retries_suppressed.inc()
                 raise
@@ -338,13 +354,34 @@ class GatewayAuthoritativeMarketDataProvider:
                 )
         raise AssertionError("gateway retry loop exhausted")
 
+    def _active_cooldown_seconds(self, scope: str | None) -> float | None:
+        if scope is None:
+            return None
+        remaining = self._cooldown_until.get(scope, 0.0) - self._monotonic_clock()
+        if remaining <= 0:
+            self._cooldown_until.pop(scope, None)
+            return None
+        return remaining
+
+    def _remember_cooldown(self, scope: str | None, seconds: int | None) -> None:
+        if scope is None or seconds is None or seconds <= 0:
+            return
+        deadline = self._monotonic_clock() + seconds
+        self._cooldown_until[scope] = max(
+            self._cooldown_until.get(scope, 0.0),
+            deadline,
+        )
+
     async def _required_read(
         self,
         surface: str,
         operation: Callable[[], Awaitable[Any]],
     ) -> Any:
         try:
-            result = await self._transient_read(operation)
+            result = await self._transient_read(
+                operation,
+                cooldown_scope=GATEWAY_COOLDOWN_SCOPE_BY_SURFACE[surface],
+            )
         except Exception:
             self._required_surface_failed()
             raise
@@ -671,7 +708,8 @@ class GatewayAuthoritativeMarketDataProvider:
                         symbol,
                         day,
                         session=session,
-                    )
+                    ),
+                    cooldown_scope="price_history",
                 )
                 for session in sessions
             )
@@ -770,7 +808,8 @@ class GatewayAuthoritativeMarketDataProvider:
                 symbol,
                 frequency="daily",
                 days_back=days_back,
-            )
+            ),
+            cooldown_scope="price_history",
         )
         return self._history_bars(
             response.history,

@@ -223,8 +223,9 @@ async def test_gateway_provider_does_not_retry_deterministic_response_error() ->
 
 
 @pytest.mark.asyncio
-async def test_gateway_provider_leaves_rate_limited_chain_for_next_poll() -> None:
+async def test_gateway_provider_honors_retry_after_for_next_chain_poll() -> None:
     expiration = dt.date(2026, 8, 24)
+    now = [100.0]
     payload = OptionChainResponseV1.model_validate({
         "option_chain": {
             "symbol": "$XSP",
@@ -261,7 +262,10 @@ async def test_gateway_provider_leaves_rate_limited_chain_for_next_poll() -> Non
         base_url="http://synthetic", transport=httpx.MockTransport(respond),
     ) as http:
         sdk = GatewayMarketDataClient("http://synthetic", "synthetic", client=http)
-        provider = GatewayAuthoritativeMarketDataProvider(sdk)
+        provider = GatewayAuthoritativeMarketDataProvider(
+            sdk,
+            monotonic_clock=lambda: now[0],
+        )
 
         with patch("butterfly_guy.data.providers.asyncio.sleep", new=AsyncMock()) as sleep:
             with pytest.raises(GatewayRateLimitError) as failure:
@@ -272,13 +276,41 @@ async def test_gateway_provider_leaves_rate_limited_chain_for_next_poll() -> Non
             assert REGISTRY.get_sample_value(metric) == suppressed_before + 1
             assert readiness_snapshot() == (False, "gateway_market_data_unavailable")
 
-        chain, observation = await provider.get_option_chain_observed("XSP", expiration)
+            with pytest.raises(GatewayRateLimitError) as suppressed:
+                await provider.get_option_chain_observed("XSP", expiration)
+            assert suppressed.value.retry_after_seconds == 1
+            assert requests == ["/v1/option-chain"]
+            assert REGISTRY.get_sample_value(metric) == suppressed_before + 2
+            sleep.assert_not_awaited()
+
+            now[0] += 1.0
+            chain, observation = await provider.get_option_chain_observed("XSP", expiration)
 
     assert requests == ["/v1/option-chain"] * 2
     assert chain["underlyingPrice"] == 632.5
     assert observation.age_seconds == 0.2 and observation.stale is False
     # The chain alone cannot clear a failed required-surface readiness check.
     assert readiness_snapshot() == (False, "gateway_market_data_unavailable")
+
+
+@pytest.mark.asyncio
+async def test_gateway_option_chain_cooldown_does_not_suppress_spot_read() -> None:
+    expiration = dt.date(2026, 8, 24)
+    gateway = AsyncMock()
+    gateway.get_option_chain.side_effect = GatewayRateLimitError(1)
+    gateway.get_spot.return_value = SimpleNamespace(
+        spot=_observation(symbol="$SPX", price=6300.0)
+    )
+    provider = GatewayAuthoritativeMarketDataProvider(
+        gateway,
+        monotonic_clock=lambda: 100.0,
+    )
+
+    with pytest.raises(GatewayRateLimitError):
+        await provider.get_option_chain("SPX", expiration)
+
+    assert await provider.get_spot_price("$SPX") == 6300.0
+    gateway.get_spot.assert_awaited_once_with("$SPX")
 
 
 @pytest.mark.asyncio
@@ -703,6 +735,7 @@ async def test_gateway_readiness_requires_all_live_surfaces_since_last_failure()
 async def test_gateway_readiness_warmup_revalidates_all_surfaces_after_failure(failure) -> None:
     expiration = dt.date(2026, 8, 24)
     now = dt.datetime(2026, 8, 24, 14, 0, tzinfo=dt.timezone(dt.timedelta(hours=-4)))
+    monotonic = [100.0]
     gateway = AsyncMock()
     gateway.get_spot.return_value = SimpleNamespace(
         spot=_observation(symbol="XSP", price=632.5)
@@ -727,7 +760,10 @@ async def test_gateway_readiness_warmup_revalidates_all_surfaces_after_failure(f
             bars=(_bar(now - dt.timedelta(minutes=1), 632.5),),
         )
     )
-    provider = GatewayAuthoritativeMarketDataProvider(gateway)
+    provider = GatewayAuthoritativeMarketDataProvider(
+        gateway,
+        monotonic_clock=lambda: monotonic[0],
+    )
 
     with patch("butterfly_guy.data.providers._now_eastern", return_value=now):
         await provider.warm_readiness(
@@ -753,6 +789,7 @@ async def test_gateway_readiness_warmup_revalidates_all_surfaces_after_failure(f
         await provider.get_option_chain("$XSP", expiration)
     assert readiness_snapshot() == (False, "gateway_market_data_unavailable")
 
+    monotonic[0] += 1.0
     gateway.get_option_chain.side_effect = None
     with patch("butterfly_guy.data.providers._now_eastern", return_value=now):
         await provider.warm_readiness(
