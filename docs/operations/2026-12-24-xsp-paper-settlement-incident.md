@@ -52,13 +52,19 @@ and `cash_settle_complete`. The XSP Alertmanager alert list was then empty.
 ## Follow-ups
 
 1. **Official-close reconciliation (pending official close).** `daily_bars` still
-   had XSP through `2026-12-23` at 19:31 UTC on December 24; the official
+   had XSP through `2026-12-23` at 19:31 UTC on December 24, and Cboe's published
+   2026 weekly settlement values also ended at `2026-12-23`; the official
    `2026-12-24` close is expected to be stored by the next-session collector
-   (Monday, December 28, 2026, 09:30 ET). Once present, run the existing script
-   in dry-run mode inside the XSP container:
+   (Monday, December 28, 2026, 09:30 ET). A read-only dry run at 19:36 UTC
+   returned `Would correct (dry run; pass --apply): 0 trade(s), total P&L change
+   +0.00 $/ct` because trade 473 has no matching `daily_bars` row yet. Once
+   present, run the existing script in dry-run mode inside the XSP container:
    ```bash
-   docker exec -i butterfly_xsp_app python -m butterfly_guy.scripts.reconcile_paper_settlements
+   docker exec -e BUTTERFLY_XSP_RECOVER_HELD_QUOTES= -i butterfly_xsp_app \
+     python -m butterfly_guy.scripts.reconcile_paper_settlements
    ```
+   The empty `BUTTERFLY_XSP_RECOVER_HELD_QUOTES` override avoids the container's
+   XSP-only recovery setting conflicting with the script's default SPX config.
    Report the calculated difference for trade 473 (and any other provisional
    paper settlements listed) before deciding whether to run `--apply`. Do not
    apply a write without reviewing the dry-run output.
