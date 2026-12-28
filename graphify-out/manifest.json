@@ -578,9 +578,9 @@
     "semantic_hash": ""
   },
   "src/butterfly_guy/strategy/entry_selection_parity.py": {
-    "mtime": 1784824040.825044,
-    "seen": 1798140178.7203484,
-    "ast_hash": "12cde294b7a511195f07949e354231b8",
+    "mtime": 1798429641.0042248,
+    "seen": 1798439844.793104,
+    "ast_hash": "118e00ff337a5ce404db5b737a5686dc",
     "semantic_hash": ""
   },
   "src/butterfly_guy/strategy/exit_mark_parity.py": {
@@ -734,9 +734,9 @@
     "semantic_hash": ""
   },
   "tests/test_entry_selection_parity.py": {
-    "mtime": 1784824041.2050366,
-    "seen": 1798140178.7204573,
-    "ast_hash": "e33e33ab06e27565558a3a43ec55b06b",
+    "mtime": 1798429627.856431,
+    "seen": 1798439844.7956715,
+    "ast_hash": "415fc8705f6cb20a67d039871fa95879",
     "semantic_hash": ""
   },
   "tests/test_equity_market_data.py": {
@@ -824,8 +824,8 @@
     "semantic_hash": ""
   },
   "tests/test_position_service_settlement.py": {
-    "mtime": 1798139564.3550975,
-    "seen": 1798140178.720547,
+    "mtime": 1798142624.3939207,
+    "seen": 1798439844.7975593,
     "ast_hash": "8e96d72660715dd380e0ebf703bac97e",
     "semantic_hash": ""
   },
@@ -992,9 +992,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797654323.6917293,
-    "seen": 1798140178.7208288,
-    "ast_hash": "6a77903826d96184926c275ecf1ede48",
+    "mtime": 1798142622.601008,
+    "seen": 1798439844.8039267,
+    "ast_hash": "9d132aee245298437c414ed60c1f53ef",
     "semantic_hash": ""
   },
   "configs/config.yaml": {
@@ -1106,9 +1106,9 @@
     "semantic_hash": ""
   },
   "src/butterfly_guy/data/providers.py": {
-    "mtime": 1798139569.9740095,
-    "seen": 1798140178.72012,
-    "ast_hash": "3f3afe358bafb632aa4091da3909d0fa",
+    "mtime": 1798145113.2556782,
+    "seen": 1798439844.786808,
+    "ast_hash": "7fbdcad385b9ef263432dc60c8a000c6",
     "semantic_hash": ""
   },
   "src/butterfly_guy/gateway_client/__init__.py": {
@@ -1130,9 +1130,9 @@
     "semantic_hash": ""
   },
   "tests/test_market_data_providers.py": {
-    "mtime": 1798139547.2853644,
-    "seen": 1798140178.7205033,
-    "ast_hash": "6a21bb2b188141d7a4c45f8ea9f306f4",
+    "mtime": 1798145221.5065396,
+    "seen": 1798439844.7966368,
+    "ast_hash": "7f2cfbfdd10bfabaaaf4ef9b260d69f5",
     "semantic_hash": ""
   },
   "docs/architecture/schwab-capability-matrix.md": {
@@ -5852,9 +5852,9 @@
     "semantic_hash": ""
   },
   "docs/runtime-reference.md": {
-    "mtime": 1798062848.6124785,
-    "seen": 1798140178.7211406,
-    "ast_hash": "a5fd52a279375fb6739824775155d299",
+    "mtime": 1798145135.43746,
+    "seen": 1798439844.8125625,
+    "ast_hash": "01612d34b0656d8a8d7125134562d76c",
     "semantic_hash": ""
   },
   "infra/monitoring/README.md": {
@@ -5870,9 +5870,9 @@
     "semantic_hash": ""
   },
   "deploy/spx-prospective/ingest_daily.py": {
-    "mtime": 1798062856.3093379,
-    "seen": 1798140178.719698,
-    "ast_hash": "6f454364af19fe20e22aea389259b089",
+    "mtime": 1798481067.5221848,
+    "seen": 1798481208.3986948,
+    "ast_hash": "ef619fc816a18c8c035987b31498f9d9",
     "semantic_hash": ""
   },
   "tests/test_r17_shadow_report.py": {
@@ -5894,9 +5894,9 @@
     "semantic_hash": ""
   },
   "deploy/spx-prospective/README.md": {
-    "mtime": 1798062856.241339,
-    "seen": 1798140178.7208564,
-    "ast_hash": "932202ea0c700cb06763e853e9a90cd3",
+    "mtime": 1798481153.7716954,
+    "seen": 1798481208.4285822,
+    "ast_hash": "235d9c704208b73d7058886fb96b8ff2",
     "semantic_hash": ""
   },
   "docs/research/prereg/spx-regime-adaptation-prospective-v1.md": {
@@ -5975,6 +5975,72 @@
     "mtime": 1798062855.2943563,
     "seen": 1798140178.7211375,
     "ast_hash": "65b69fa33e82d6180b8588138ebd2513",
+    "semantic_hash": ""
+  },
+  "deploy/paper/manage.sh": {
+    "mtime": 1798142622.6900036,
+    "seen": 1798439844.7740393,
+    "ast_hash": "ed3317e6ad020e73022f017522772ed1",
+    "semantic_hash": ""
+  },
+  "deploy/spx-prospective/frozen_runner.py": {
+    "mtime": 1798429932.3162904,
+    "seen": 1798439844.7745678,
+    "ast_hash": "ada3f61d8a7cb4d4875077bc10a1d41c",
+    "semantic_hash": ""
+  },
+  "deploy/spx-prospective/research_health.py": {
+    "mtime": 1798481067.566184,
+    "seen": 1798481208.3986971,
+    "ast_hash": "b497a52cc8e8041aebbc0bea9b3393ba",
+    "semantic_hash": ""
+  },
+  "deploy/spx-prospective/run_fill_aware.py": {
+    "mtime": 1798481067.6091833,
+    "seen": 1798481208.3986993,
+    "ast_hash": "3f1ed431568598d65eb53a4cb5b56787",
+    "semantic_hash": ""
+  },
+  "tests/test_spx_prospective_integrity.py": {
+    "mtime": 1798481017.3790448,
+    "seen": 1798481208.4234774,
+    "ast_hash": "f31c1f84cceb1f2d32188dda77533bd1",
+    "semantic_hash": ""
+  },
+  "tests/test_spx_prospective_remediation.py": {
+    "mtime": 1798481017.4300437,
+    "seen": 1798481208.4234798,
+    "ast_hash": "71cc54ba7e719e10a40a1b4eea7a58de",
+    "semantic_hash": ""
+  },
+  "deploy/paper/README.md": {
+    "mtime": 1798142622.6560051,
+    "seen": 1798439844.8047004,
+    "ast_hash": "497de949f734af2b045b29283fc336ce",
+    "semantic_hash": ""
+  },
+  "docs/operations/2026-12-24-xsp-paper-settlement-incident.md": {
+    "mtime": 1798142628.921701,
+    "seen": 1798439844.8064759,
+    "ast_hash": "cdb270f796f96f0c838b304d9480b463",
+    "semantic_hash": ""
+  },
+  "docs/research/spx-fill-aware-status-2026-12-27.md": {
+    "mtime": 1798430383.753774,
+    "seen": 1798439844.8109262,
+    "ast_hash": "df82115fbb0843ca33ac4715e4e2ec44",
+    "semantic_hash": ""
+  },
+  "docs/research/spx-prospective-integrity-repair-2026-12-27.md": {
+    "mtime": 1798481153.8166945,
+    "seen": 1798481208.4349246,
+    "ast_hash": "06c0944331e34b1aff1097202ae6ba81",
+    "semantic_hash": ""
+  },
+  "docs/research/spx-regime-adaptation-prospective-status-2026-12-27-v3.md": {
+    "mtime": 1798430383.688775,
+    "seen": 1798439844.8114333,
+    "ast_hash": "6860d22c931120ac2f96ab4ac7649250",
     "semantic_hash": ""
   }
 }
