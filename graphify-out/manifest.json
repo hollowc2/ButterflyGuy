@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "src/butterfly_guy/core/config.py": {
-    "mtime": 1798062849.5504613,
-    "seen": 1798140178.720101,
-    "ast_hash": "ae66fe96ce90b6096126903b99c33f4b",
+    "mtime": 1798483483.6053839,
+    "seen": 1798495927.996753,
+    "ast_hash": "21fefda23775069891d142bfda616738",
     "semantic_hash": ""
   },
   "src/butterfly_guy/core/logging.py": {
@@ -530,9 +530,9 @@
     "semantic_hash": ""
   },
   "src/butterfly_guy/services/trade_service.py": {
-    "mtime": 1798001702.520213,
-    "seen": 1798140178.7203367,
-    "ast_hash": "66c36a785bd95b308a7a62b6cf38f98c",
+    "mtime": 1798484523.1087809,
+    "seen": 1798495928.0035627,
+    "ast_hash": "b2aaf769c3723be68325c69ccdeebf90",
     "semantic_hash": ""
   },
   "src/butterfly_guy/services/weekend_review.py": {
@@ -6041,6 +6041,18 @@
     "mtime": 1798430383.688775,
     "seen": 1798439844.8114333,
     "ast_hash": "6860d22c931120ac2f96ab4ac7649250",
+    "semantic_hash": ""
+  },
+  "src/butterfly_guy/services/paper_entry_capture.py": {
+    "mtime": 1798484463.8498893,
+    "seen": 1798495928.0033782,
+    "ast_hash": "82efa6fabe14395709cd3611cbee060f",
+    "semantic_hash": ""
+  },
+  "tests/test_paper_entry_capture.py": {
+    "mtime": 1798484510.0880244,
+    "seen": 1798495928.0082483,
+    "ast_hash": "7fe1ef9476003c66b0c020efa298f384",
     "semantic_hash": ""
   }
 }
