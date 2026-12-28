@@ -7,7 +7,7 @@ import dataclasses
 import datetime as dt
 import math
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -74,6 +74,11 @@ from butterfly_guy.execution.order_manager import (
 )
 from butterfly_guy.risk.risk_engine import RiskEngine
 from butterfly_guy.services.notifier import DiscordNotifier
+from butterfly_guy.services.paper_entry_capture import (
+    PaperEntryCycle,
+    PaperEntryWriter,
+    fly_snapshot,
+)
 from butterfly_guy.services.trade_chart import (
     ButterflyChartSpec,
     build_entry_chart_png,
@@ -240,6 +245,7 @@ class TradeService:
         self.regime = regime
         self.gap_regime_filter = gap_regime_filter
         self._post_entry_tasks: set[asyncio.Task[None]] = set()
+        self._paper_entry_writer: PaperEntryWriter | None = None
 
     async def wait_for_background_tasks(self) -> None:
         """Wait for detached post-entry reporting tasks to finish."""
@@ -249,11 +255,50 @@ class TradeService:
 
     async def stop_background_tasks(self) -> None:
         """Cancel and join detached post-entry reporting before closing DB/broker clients."""
+        writer = getattr(self, "_paper_entry_writer", None)
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                log.warning("paper_entry_capture_close_failed")
+            try:
+                writer_task = getattr(writer, "task", None)
+                if writer_task is not None and not writer_task.done():
+                    writer_task.cancel()
+                    await asyncio.gather(writer_task, return_exceptions=True)
+            except Exception:
+                log.warning("paper_entry_capture_shutdown_failed")
         tasks = list(getattr(self, "_post_entry_tasks", ()))
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _paper_capture_safe(
+        self,
+        capture: PaperEntryCycle | None,
+        operation: str,
+        action: Callable[[], Any],
+        *,
+        force: bool = False,
+    ) -> Any:
+        if capture is None or (not force and getattr(capture, "disabled", False) is True):
+            return None
+        try:
+            return action()
+        except Exception:
+            failures: int | None = None
+            try:
+                capture.incomplete = True
+                capture.disabled = True
+                writer = getattr(capture, "writer", None)
+                if writer is not None:
+                    writer.failures += 1
+                    failures = writer.failures
+            except Exception:
+                pass
+            log.warning("paper_entry_capture_failed", operation=operation, failures=failures)
+            return None
 
     def _schedule_entry_chain_capture(
         self,
@@ -495,6 +540,35 @@ class TradeService:
 
     async def attempt_entry(self) -> tuple[TradeRecord, ButterflyCandidate] | None:
         """Full entry flow from eligibility checks through entry fill."""
+        execution = self.config.execution
+        if not (
+            execution.record_paper_entry_inputs and execution.paper_trading
+            and self.config.strategy.underlying == "SPX"
+        ):
+            return await self._attempt_entry(None)
+        try:
+            if self._paper_entry_writer is None:
+                self._paper_entry_writer = PaperEntryWriter()
+            capture = PaperEntryCycle(self._paper_entry_writer)
+        except Exception:
+            log.warning("paper_entry_capture_setup_failed")
+            return await self._attempt_entry(None)
+        interrupted = True
+        try:
+            result = await self._attempt_entry(capture)
+            interrupted = False
+            return result
+        finally:
+            self._paper_capture_safe(
+                capture,
+                "finish",
+                lambda: capture.finish(interrupted=interrupted),
+                force=True,
+            )
+
+    async def _attempt_entry(
+        self, capture: PaperEntryCycle | None
+    ) -> tuple[TradeRecord, ButterflyCandidate] | None:
         if (
             not self.config.execution.paper_trading
             and self.config.execution.live_test_date is not None
@@ -625,6 +699,7 @@ class TradeService:
         # Fetch VIX for metrics or VIX selection method
         vix_price: float | None = None
         vix_ts: dt.datetime | None = None
+        vix_available_at = None
         try:
             row = await self.chain_queries.db.pool.fetchrow(
                 """
@@ -638,15 +713,43 @@ class TradeService:
             if row:
                 vix_ts = row["ts"]
                 vix_price = float(row["price"])
+                if capture is not None:
+                    vix_available_at = self._paper_capture_safe(
+                        capture, "vix_available_at", now_utc
+                    )
                 log.debug("vix_fetched", vix=round(vix_price, 2))
         except Exception as e:
             log.warning("vix_fetch_failed", error=str(e))
 
-        if (
+        vix_gate = (
             self.config.entry.strike_selection_method == "VIX"
-            and self.config.strategy.vix_width_buckets
-        ):
+            and bool(self.config.strategy.vix_width_buckets)
+        )
+        gate_checked_at = None
+        if capture is not None and vix_gate:
+            gate_checked_at = self._paper_capture_safe(
+                capture, "vix_gate_checked_at", now_eastern
+            )
+        if capture is not None:
+            self._paper_capture_safe(
+                capture,
+                "begin",
+                lambda: capture.begin(
+                    expiration, self.config, direction=direction, direction_spot=spot_price,
+                    previous_close=previous_close, session_open=session_open, vix=vix_price,
+                    vix_timestamp=vix_ts, vix_available_at=vix_available_at,
+                    vix_gate_mode="pre_loop_once" if vix_gate else "not_required",
+                    vix_gate_checked_at=gate_checked_at,
+                ),
+            )
+        if vix_gate:
             if vix_price is None or vix_ts is None:
+                if capture is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "vix_unavailable",
+                        lambda: setattr(capture, "outcome", "vix_unavailable"),
+                    )
                 await self.decision_queries.log_event(
                     "entry_blocked",
                     {"reason": "vix_unavailable"},
@@ -655,8 +758,14 @@ class TradeService:
                 log.info("entry_blocked", reason="vix_unavailable")
                 return None
 
-            vix_age_seconds = _age_seconds(vix_ts, now_eastern())
+            vix_age_seconds = _age_seconds(vix_ts, gate_checked_at or now_eastern())
             if vix_age_seconds > self.config.entry.max_vix_age_seconds:
+                if capture is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "vix_stale",
+                        lambda: setattr(capture, "outcome", "vix_stale"),
+                    )
                 await self.decision_queries.log_event(
                     "entry_blocked",
                     {
@@ -699,15 +808,66 @@ class TradeService:
                 monotonic() - walk_started >= execution.entry_walk_timeout_seconds
                 or (walk_deadline is not None and now_eastern() >= walk_deadline)
             ):
+                if capture is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "entry_walk_timeout",
+                        lambda: setattr(capture, "outcome", "entry_walk_timeout"),
+                    )
                 log.info("entry_walk_timeout", step=step)
                 break
+            evidence = None
+            if capture is not None:
+                evidence = self._paper_capture_safe(
+                    capture, "next_attempt", lambda: capture.next_attempt(step)
+                )
+            if evidence is not None:
+                self._paper_capture_safe(
+                    capture,
+                    "chain_fetch_started_at",
+                    lambda: evidence.__setitem__("chain_fetch_started_at", now_utc()),
+                )
             # Re-fetch chain + spot each attempt — market may have moved
             try:
                 chain_data = await self.market_data.get_option_chain(chain_symbol, expiration)
                 chain_fetched_at = now_eastern()
+                if evidence is not None:
+                    # Providers return fresh snapshots. The parser and selector read them only.
+                    self._paper_capture_safe(
+                        capture,
+                        "chain_snapshot",
+                        lambda: evidence.update(
+                            raw_chain=chain_data,
+                            chain_fetched_at=chain_fetched_at,
+                            spot_fetch_started_at=now_utc(),
+                        ),
+                    )
                 spot_price = await self.market_data.get_spot_price(spot_symbol)
                 spot_fetched_at = now_eastern()
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "spot_snapshot",
+                        lambda: evidence.update(
+                            spot=spot_price,
+                            spot_fetched_at=spot_fetched_at,
+                            inputs_available_at=spot_fetched_at,
+                        ),
+                    )
             except Exception as e:
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "fetch_failed",
+                        lambda: evidence.update(
+                            reason=(
+                                "chain_fetch_failed"
+                                if evidence["chain_fetched_at"] is None
+                                else "spot_fetch_failed"
+                            ),
+                            fetch_failed_at=now_utc(),
+                        ),
+                    )
                 log.error("chain_fetch_failed", step=step, error=str(e))
                 break
 
@@ -729,6 +889,12 @@ class TradeService:
                 self._parse_chain_to_quotes(chain_data, expiration)
             )
             if not quotes:
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "empty_chain",
+                        lambda: evidence.__setitem__("reason", "empty_chain"),
+                    )
                 log.warning("empty_chain", step=step)
                 break
 
@@ -738,11 +904,31 @@ class TradeService:
                 and self.config.strategy.vix_width_buckets
                 and vix_price is None
             ):
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "attempt_vix_unavailable",
+                        lambda: evidence.__setitem__("reason", "vix_unavailable"),
+                    )
+                    self._paper_capture_safe(
+                        capture,
+                        "outcome_vix_unavailable",
+                        lambda: setattr(capture, "outcome", "vix_unavailable"),
+                    )
                 log.warning(
                     "vix_width_buckets configured but VIX unavailable — skipping entry"
                 )
                 return None
 
+            if evidence is not None:
+                self._paper_capture_safe(
+                    capture,
+                    "selector_inputs",
+                    lambda: evidence.update(
+                        selector_quotes=quotes,
+                        selector_cutoff=now_utc(),
+                    ),
+                )
             selection = select_entry_candidate(
                 quotes=quotes,
                 spot=spot_price,
@@ -751,6 +937,17 @@ class TradeService:
                 config=self.config,
                 asset=underlying,
             )
+            if evidence is not None:
+                self._paper_capture_safe(
+                    capture,
+                    "selected",
+                    lambda: evidence.update(
+                        selected=fly_snapshot(selection.candidate),
+                        candidate_count=len(selection.candidates),
+                        active_widths=selection.active_widths,
+                        active_sigmas=selection.active_sigmas,
+                    ),
+                )
             candidates = list(selection.candidates)
             per_width_bests = list(selection.per_width_bests)
             best = selection.candidate
@@ -825,6 +1022,12 @@ class TradeService:
                     locked, quotes, spot_price, match_symbols=live_walk,
                 )
                 if best is None:
+                    if evidence is not None:
+                        self._paper_capture_safe(
+                            capture,
+                            "locked_fly_unpriceable",
+                            lambda: evidence.__setitem__("reason", "locked_fly_unpriceable"),
+                        )
                     await self.decision_queries.log_event(
                         "entry_walk_fly_unpriceable",
                         {"step": step, "center": locked.center_strike,
@@ -837,6 +1040,12 @@ class TradeService:
                 locked = best
 
             if not best:
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "no_candidates",
+                        lambda: evidence.__setitem__("reason", "no_candidates"),
+                    )
                 await self.decision_queries.log_event(
                     "no_candidates",
                     {"direction": direction, "spot": spot_price, "step": step},
@@ -954,6 +1163,19 @@ class TradeService:
                     return None
 
             try:
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "submitted",
+                        lambda: evidence.update(
+                            submitted=fly_snapshot(best),
+                            limit=limit_price,
+                            unconstrained_limit=unconstrained_limit,
+                            max_entry_price=max_entry_price,
+                            repricing_locked=locked is not None and step > 0,
+                            submitted_at=now_utc(),
+                        ),
+                    )
                 if entry_lock is not None and walk_deadline is None:
                     conn = entry_lock[0]
                     # The earlier read was advisory. Check again while holding the
@@ -1022,6 +1244,22 @@ class TradeService:
                     )
                 else:
                     fill = await self.order_manager.execute_single_attempt(best, limit_price)
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "fill_result",
+                        lambda: evidence.update(
+                            reason="filled" if fill else "unfilled",
+                            execution_returned_at=now_utc(),
+                            fill={
+                                key: fill[key]
+                                for key in ("fill_price", "fill_price_before_fees", "fill_time")
+                                if key in fill
+                            }
+                            if fill
+                            else None,
+                        ),
+                    )
                 if fill:
                     # Paper fill prices include modeled fees; the cap is on the debit.
                     fill_price = float(
@@ -1042,6 +1280,17 @@ class TradeService:
                             f"{best.wing_width}-wide maximum {max_entry_price:.4f}"
                         )
             except EntryWalkStoppedError as stop:
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "entry_walk_stopped",
+                        lambda: evidence.__setitem__("reason", "entry_walk_stopped"),
+                    )
+                    self._paper_capture_safe(
+                        capture,
+                        "entry_walk_stopped_outcome",
+                        lambda: setattr(capture, "outcome", "entry_walk_stopped"),
+                    )
                 if entry_lock is not None:
                     await self._release_entry_lock(*entry_lock)
                 log.info("entry_walk_stopped", reason=str(stop), step=step)
@@ -1190,6 +1439,17 @@ class TradeService:
                     center=best.center_strike,
                     step=step,
                 )
+                if evidence is not None:
+                    self._paper_capture_safe(
+                        capture,
+                        "trade_id",
+                        lambda: evidence.__setitem__("trade_id", trade_id),
+                    )
+                    self._paper_capture_safe(
+                        capture,
+                        "outcome_filled",
+                        lambda: setattr(capture, "outcome", "filled"),
+                    )
                 return record, best
 
             if entry_lock is not None:
@@ -1224,6 +1484,14 @@ class TradeService:
             underlying=underlying,
         )
         log.warning("entry_exhausted", direction=direction)
+        if capture is not None:
+            self._paper_capture_safe(
+                capture,
+                "outcome_exhausted",
+                lambda: setattr(capture, "outcome", "exhausted")
+                if capture.outcome == "interrupted"
+                else None,
+            )
         return None
 
     async def _live_chain_snapshot_fresh(
