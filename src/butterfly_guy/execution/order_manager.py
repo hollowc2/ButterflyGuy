@@ -2078,6 +2078,7 @@ class OrderManager:
         exit_reason: str | None = None,
         trade_id: int | None = None,
         entry_time: dt.datetime | None = None,
+        on_progress: Callable[[], None] | None = None,
     ) -> dict | None:
         """
         Execute exit at the signal mark in paper mode, or use the live price ladder.
@@ -2109,7 +2110,8 @@ class OrderManager:
             )
         try:
             result = await self._exit_ladder(
-                candidate, current_value, quantity, exit_reason, trade_id, entry_time, episode
+                candidate, current_value, quantity, exit_reason, trade_id, entry_time, episode,
+                on_progress=on_progress,
             )
         except BrokerStateUnknownError:
             raise  # the same exit resumes from here on the next signal
@@ -2133,6 +2135,7 @@ class OrderManager:
         trade_id: int | None,
         entry_time: dt.datetime | None,
         episode: dict[str, Any],
+        on_progress: Callable[[], None] | None = None,
     ) -> dict | None:
         step = self.settings.price_ladder_step
         max_steps = self.settings.price_ladder_steps
@@ -2203,6 +2206,8 @@ class OrderManager:
                 if conflict is not None:
                     log.warning("exit_handed_to_operator", step=i, reason=conflict)
                     raise OperatorExitTakeoverError(conflict)
+                if on_progress is not None:
+                    on_progress()
                 # The reads can be slow: no new order once the exit's deadline has passed.
                 if now_utc() >= deadline:
                     log.warning("exit_timeout", step=i)
@@ -2294,6 +2299,8 @@ class OrderManager:
                     self._sent_order_ids.add(str(order_id).strip())
                     if intent_id is not None and self.intent_queries is not None:
                         await self._record_order_id(intent_id, order_id)
+                    if on_progress is not None:
+                        on_progress()
                     await self._record_execution_quote(candidate, intent_id, "broker_acknowledged")
                     fill = await self._wait_for_fill(
                         order_id,
@@ -2336,6 +2343,8 @@ class OrderManager:
                         await self._record_broker_status(
                             intent_id, "CANCEL_REQUESTED"
                         )
+                    if on_progress is not None:
+                        on_progress()
                     await self._cancel_then_settle(order_id, candidate, intent_id)
                     post_fill = await self._check_post_cancel_fill(
                         order_id, quantity, order_type="exit", intent_id=intent_id
@@ -2355,6 +2364,8 @@ class OrderManager:
                             ],
                         }
                     episode["progress_at"] = monotonic()  # this step is settled
+                    if on_progress is not None:
+                        on_progress()
                     i += 1
 
                 except (

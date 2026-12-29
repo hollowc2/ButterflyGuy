@@ -9,6 +9,7 @@ import json
 import math
 import os
 import signal
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
@@ -945,15 +946,160 @@ class ActiveMonitor:
 
     The monitor owns its trade's DB row while it runs, so the runtime reconciler reads
     this to leave an in-flight exit to it instead of closing the row underneath it.
+    When progress bounds are configured, ownership alone is insufficient: the monitor
+    must also prove an initial usable mark evaluation and continued valuation or
+    exit/settlement progress.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        initial_mark_grace_seconds: float | None = None,
+        max_mark_age_seconds: float | None = None,
+        exit_progress_timeout_seconds: float | None = None,
+        settlement_progress_timeout_seconds: float = 360.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._trade_id: int | None = None
         self._task: asyncio.Task | None = None
+        self._initial_mark_grace_seconds = initial_mark_grace_seconds
+        self._max_mark_age_seconds = max_mark_age_seconds
+        self._exit_progress_timeout_seconds = exit_progress_timeout_seconds
+        self._settlement_progress_timeout_seconds = settlement_progress_timeout_seconds
+        self._clock = clock
+        self._tracked_at: float | None = None
+        self._last_usable_mark_at: float | None = None
+        self._valuation_paused_at: float | None = None
+        self._valuation_resumed_at: float | None = None
+        self._last_exit_progress_at: float | None = None
+        self._market_closed_at: float | None = None
+
+    @property
+    def tracks_progress(self) -> bool:
+        return (
+            self._initial_mark_grace_seconds is not None
+            or self._max_mark_age_seconds is not None
+            or self._exit_progress_timeout_seconds is not None
+        )
 
     def track(self, trade_id: int, task: asyncio.Task) -> None:
+        now = self._clock()
         self._trade_id = trade_id
         self._task = task
+        self._tracked_at = now
+        self._last_usable_mark_at = None
+        self._valuation_paused_at = None
+        self._valuation_resumed_at = None
+        self._last_exit_progress_at = None
+        self._market_closed_at = None
+
+    def record_usable_mark(self, trade_id: int) -> None:
+        if trade_id != self._trade_id:
+            return
+        self._last_usable_mark_at = self._clock()
+        self._valuation_paused_at = None
+        self._valuation_resumed_at = None
+
+    def record_exit_progress(self, trade_id: int) -> None:
+        if trade_id != self._trade_id:
+            return
+        now = self._clock()
+        if self._valuation_paused_at is None:
+            self._valuation_paused_at = now
+        self._last_exit_progress_at = now
+
+    def resume_valuation(self, trade_id: int) -> None:
+        if trade_id != self._trade_id:
+            return
+        if self._valuation_paused_at is not None:
+            self._valuation_paused_at = None
+            self._last_exit_progress_at = None
+            self._valuation_resumed_at = self._clock()
+
+    def progress_error(
+        self,
+        trade_id: int,
+        *,
+        market_open: bool = True,
+        require_proven: bool = False,
+    ) -> str | None:
+        if not self.tracks_progress:
+            return None
+        if trade_id != self._trade_id or self.ownership is None:
+            return "Monitor does not own the OPEN trade"
+        now = self._clock()
+        if market_open:
+            self._market_closed_at = None
+            if self._valuation_paused_at is not None:
+                timeout = self._exit_progress_timeout_seconds
+                if timeout is None:
+                    return None
+                anchor = (
+                    self._last_exit_progress_at
+                    if self._last_exit_progress_at is not None
+                    else self._valuation_paused_at
+                )
+                age = now - anchor
+                if age > timeout:
+                    return (
+                        f"Monitor exit has made no progress for {age:.1f}s "
+                        f"(limit {timeout:.1f}s)"
+                    )
+                return None
+            if self._last_usable_mark_at is None:
+                if require_proven:
+                    return "Monitor has not yet recorded an initial usable mark"
+                grace = self._initial_mark_grace_seconds
+                if grace is not None and self._tracked_at is not None:
+                    age = now - self._tracked_at
+                    if age > grace:
+                        return (
+                            f"Monitor has not recorded an initial usable mark "
+                            f"within {grace:.1f}s (elapsed {age:.1f}s)"
+                        )
+                return None
+            if self._max_mark_age_seconds is not None:
+                anchor = (
+                    max(self._last_usable_mark_at, self._valuation_resumed_at)
+                    if self._valuation_resumed_at is not None
+                    else self._last_usable_mark_at
+                )
+                age = now - anchor
+                if age > self._max_mark_age_seconds:
+                    return (
+                        f"Monitor has no usable mark for {age:.1f}s "
+                        f"(limit {self._max_mark_age_seconds:.1f}s)"
+                    )
+            return None
+
+        if self._market_closed_at is None:
+            self._market_closed_at = now
+        if self._last_exit_progress_at is not None:
+            timeout = max(
+                self._exit_progress_timeout_seconds or 0.0,
+                self._settlement_progress_timeout_seconds,
+            )
+            age = now - self._last_exit_progress_at
+            if age > timeout:
+                return (
+                    f"Monitor settlement has made no progress for {age:.1f}s "
+                    f"(limit {timeout:.1f}s)"
+                )
+            return None
+        if require_proven and self._last_usable_mark_at is None:
+            return "Monitor has not yet recorded an initial usable mark or settlement progress"
+        grace = (
+            self._exit_progress_timeout_seconds
+            or self._initial_mark_grace_seconds
+            or self._settlement_progress_timeout_seconds
+        )
+        age = now - self._market_closed_at
+        if age > grace:
+            return (
+                f"Monitor settlement has made no progress for {age:.1f}s "
+                f"(limit {grace:.1f}s)"
+            )
+        return None
 
     @property
     def ownership(self) -> tuple[int, asyncio.Task] | None:
@@ -974,11 +1120,31 @@ class RuntimeAcceptance(NamedTuple):
     monitor: tuple[int, asyncio.Task] | None = None
     pending_entry: bool = False
 
-    def validate(self, active_monitor: ActiveMonitor | None) -> None:
-        if self.monitor is not None and (
-            active_monitor is None or active_monitor.ownership != self.monitor
-        ):
-            raise RuntimeError("The accepting monitor no longer owns the OPEN trade")
+    def unproven_reason(self, active_monitor: ActiveMonitor | None) -> str | None:
+        if self.monitor is None or active_monitor is None:
+            return None
+        return active_monitor.progress_error(
+            self.monitor[0],
+            market_open=is_market_open(),
+            require_proven=True,
+        )
+
+    def validate(
+        self,
+        active_monitor: ActiveMonitor | None,
+        *,
+        require_proven: bool = False,
+    ) -> None:
+        if self.monitor is not None:
+            if active_monitor is None or active_monitor.ownership != self.monitor:
+                raise RuntimeError("The accepting monitor no longer owns the OPEN trade")
+            progress_err = active_monitor.progress_error(
+                self.monitor[0],
+                market_open=is_market_open(),
+                require_proven=require_proven,
+            )
+            if progress_err is not None:
+                raise RuntimeError(progress_err)
 
 
 def _entry_positions(intent: dict) -> dict[str, float]:
@@ -2582,8 +2748,9 @@ async def broker_reconciler_loop(
         gate_revision = gate.revision
         try:
             acceptance = await recheck_broker_state()
+            proven = acceptance.unproven_reason(active_monitor) is None
             if not acceptance.pending_entry and gate.revision == gate_revision:
-                if critical_notifier:
+                if critical_notifier and proven:
                     try:
                         await critical_notifier.retry_pending_resolutions()
                     except Exception as exc:
@@ -2591,9 +2758,11 @@ async def broker_reconciler_loop(
                     acceptance.validate(active_monitor)
                     if gate.revision == gate_revision:
                         acceptance = await recheck_broker_state()
+                        proven = acceptance.unproven_reason(active_monitor) is None
                 if (
                     gate.unsafe
                     and not acceptance.pending_entry
+                    and proven
                     and gate.revision == gate_revision
                 ):
                     if critical_notifier:
@@ -2601,7 +2770,7 @@ async def broker_reconciler_loop(
                         if gate.startup_pending:
                             conditions.extend(("broker_ambiguity", "settlement_failure"))
                         for condition in conditions:
-                            acceptance.validate(active_monitor)
+                            acceptance.validate(active_monitor, require_proven=True)
                             if acceptance.pending_entry or gate.revision != gate_revision:
                                 break
                             try:
@@ -2612,16 +2781,22 @@ async def broker_reconciler_loop(
                             if gate.revision != gate_revision:
                                 break
                             acceptance = await recheck_broker_state()
-                            if acceptance.pending_entry:
+                            proven = acceptance.unproven_reason(active_monitor) is None
+                            if acceptance.pending_entry or not proven:
                                 break
-                    acceptance.validate(active_monitor)
-                    if not acceptance.pending_entry and gate.revision == gate_revision:
+                    if (
+                        proven
+                        and not acceptance.pending_entry
+                        and gate.revision == gate_revision
+                    ):
+                        acceptance.validate(active_monitor, require_proven=True)
                         gate.clear()
                         clear_readiness("broker_reconciliation_unsafe")
                         log.info("broker_state_gate_cleared")
                 if (
                     not gate.unsafe
                     and not acceptance.pending_entry
+                    and proven
                     and gate.revision == gate_revision
                 ):
                     unverified_executions.clear()
@@ -2720,11 +2895,14 @@ async def entry_loop(
     try:
         if recovered_trade is not None and recovered_candidate is not None:
             log.info("resuming_monitor_for_recovered_trade", trade_id=recovered_trade.trade_id)
+            monitor_kwargs: dict[str, Any] = {"recovered_peak": recovered_peak}
+            if active_monitor is not None and active_monitor.tracks_progress:
+                monitor_kwargs["monitor_progress"] = active_monitor
             monitor_task = asyncio.create_task(
                 position_service.monitor_loop(
                     recovered_trade,
                     recovered_candidate,
-                    recovered_peak=recovered_peak,
+                    **monitor_kwargs,
                 ),
                 name=f"monitor_{recovered_trade.trade_id}",
             )
@@ -2812,8 +2990,15 @@ async def entry_loop(
                         if result:
                             active_trade, candidate = result
                             log.info("entry_loop_got_trade", trade_id=active_trade.trade_id)
+                            monitor_kwargs = (
+                                {"monitor_progress": active_monitor}
+                                if active_monitor is not None and active_monitor.tracks_progress
+                                else {}
+                            )
                             monitor_task = asyncio.create_task(
-                                position_service.monitor_loop(active_trade, candidate),
+                                position_service.monitor_loop(
+                                    active_trade, candidate, **monitor_kwargs
+                                ),
                                 name=f"monitor_{active_trade.trade_id}",
                             )
                             if active_monitor is not None:
@@ -3332,7 +3517,16 @@ async def main() -> None:
 
         daily_pnl.labels(underlying=underlying).set(realized_pnl)
         token_reload_gate = BrokerStateGate()
-        active_monitor = ActiveMonitor()
+        poll_interval = float(config.position_data.poll_interval_seconds)
+        active_monitor = ActiveMonitor(
+            initial_mark_grace_seconds=max(30.0, 3.0 * poll_interval),
+            max_mark_age_seconds=max(30.0, 3.0 * poll_interval),
+            exit_progress_timeout_seconds=max(
+                90.0,
+                float(config.execution.retry_interval_seconds) + 60.0,
+                4.0 * poll_interval,
+            ),
+        )
 
         # Seed candidates_found from the most recent scan today
         last_scan_count = await db.pool.fetchval(
