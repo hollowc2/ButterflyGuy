@@ -22,7 +22,7 @@ from butterfly_guy.execution.order_manager import AmbiguousOrderError, IntentPer
 from butterfly_guy.scripts import spx_live_db
 from tests.integration.test_spx_live_db import _settings
 from tests.test_live_incident_replay import DAY, FLY, Broker, _live_candidate, _manager
-from tests.test_order_manager import filled_order
+from tests.test_order_manager import filled_entry_order
 
 TRADE = """
 INSERT INTO butterfly_trades (
@@ -131,7 +131,7 @@ async def test_asyncpg_command_timeout_on_the_insert_halts_before_any_order():
 async def test_server_statement_timeout_is_definitive_and_the_retry_trades_normally():
     async with scratch_db(statement_timeout="300ms") as (_, _admin, db, locker):
         broker = Broker({})
-        broker.script("ORD1", working=[filled_order()])
+        broker.script("ORD1", working=[filled_entry_order(_live_candidate())])
         om = _manager(broker, OrderIntentQueries(db))
         async with inserts_blocked(locker):
             with pytest.raises(QueryCanceledError):

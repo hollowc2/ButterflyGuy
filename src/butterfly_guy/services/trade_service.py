@@ -67,10 +67,15 @@ from butterfly_guy.db.queries import (
     entry_lock_key,
 )
 from butterfly_guy.execution.order_manager import (
+    ActiveEntry,
     AmbiguousOrderError,
     BrokerFillError,
+    EntryOrderReplacedError,
     EntryWalkStoppedError,
+    IntentPersistenceError,
     OrderManager,
+    PartialFillError,
+    TerminalOrderError,
 )
 from butterfly_guy.risk.risk_engine import RiskEngine
 from butterfly_guy.services.notifier import DiscordNotifier
@@ -1275,6 +1280,11 @@ class TradeService:
                             max_entry_price=max_entry_price,
                             width=best.wing_width,
                         )
+                        if isinstance(self.order_manager.active_entry, ActiveEntry):
+                            self.order_manager.active_entry.mark_unsafe(
+                                f"Entry fill {fill_price:.4f} exceeds configured "
+                                f"{best.wing_width}-wide maximum {max_entry_price:.4f}"
+                            )
                         raise BrokerFillError(
                             f"Entry fill {fill_price:.4f} exceeds configured "
                             f"{best.wing_width}-wide maximum {max_entry_price:.4f}"
@@ -1297,7 +1307,22 @@ class TradeService:
                 if walk_deadline is None:
                     return None
                 break
-            except BaseException:  # cancellation too: a leaked lease keeps the lock
+            except BaseException as exc:  # cancellation too: a leaked lease keeps the lock
+                if (
+                    isinstance(self.order_manager.active_entry, ActiveEntry)
+                    and isinstance(
+                        exc,
+                        (
+                            AmbiguousOrderError,
+                            BrokerFillError,
+                            EntryOrderReplacedError,
+                            IntentPersistenceError,
+                            PartialFillError,
+                            TerminalOrderError,
+                        ),
+                    )
+                ):
+                    self.order_manager.active_entry.mark_unsafe(str(exc))
                 if entry_lock is not None:
                     await self._release_entry_lock_quietly(entry_lock)
                     entry_lock = None
@@ -1365,6 +1390,10 @@ class TradeService:
                         )
                     await self.risk_engine.record_trade()
                 except Exception as exc:
+                    if isinstance(self.order_manager.active_entry, ActiveEntry):
+                        self.order_manager.active_entry.mark_unsafe(
+                            "broker fill was not fully persisted"
+                        )
                     if entry_lock is not None:
                         await self._release_entry_lock_quietly(entry_lock)
                         entry_lock = None

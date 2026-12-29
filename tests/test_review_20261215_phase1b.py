@@ -15,7 +15,11 @@ import pytest
 from butterfly_guy.core.metrics import readiness_snapshot, set_readiness
 from butterfly_guy.data.schemas import TradeRecord
 from butterfly_guy.data.schwab_client import BrokerStateUnknownError
-from butterfly_guy.execution.order_manager import LiveSpread, broker_option_positions
+from butterfly_guy.execution.order_manager import (
+    AmbiguousOrderError,
+    LiveSpread,
+    broker_option_positions,
+)
 from butterfly_guy.services.position_service import ExitPersistenceError
 from tests.test_order_manager import make_order_manager, make_settings
 from tests.test_position_monitoring import EXPIRATION, _candidate
@@ -102,8 +106,12 @@ def _closing(order_id="TOS1", time="2026-10-30T15:00:00Z", status="FILLED"):
 
 def _with_status(status, *, child=False):
     order = manual_close_order("WORKING", "TOS1")
+    order.update(filledQuantity=0, remainingQuantity=1, orderActivityCollection=[])
     if child:
-        order["childOrderStrategies"] = [{**manual_close_order(status, "TOS2")}]
+        child_order = {**manual_close_order(status, "TOS2")}
+        if status != "FILLED":
+            child_order.update(filledQuantity=0, remainingQuantity=1, orderActivityCollection=[])
+        order["childOrderStrategies"] = [child_order]
         order["status"] = "REPLACED"
         if status is None:
             del order["childOrderStrategies"][0]["status"]
@@ -111,6 +119,14 @@ def _with_status(status, *, child=False):
         del order["status"]
     else:
         order["status"] = status
+        if status == "FILLED":
+            order.update(
+                filledQuantity=1,
+                remainingQuantity=0,
+                orderActivityCollection=manual_close_order("FILLED", "TOS1")[
+                    "orderActivityCollection"
+                ],
+            )
     return order
 
 
@@ -301,11 +317,27 @@ async def test_active_order_anywhere_blocks_a_live_entry(status):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["FILLED", "CANCELED", "REJECTED", "EXPIRED", "REPLACED"])
+@pytest.mark.parametrize("status", ["CANCELED", "REJECTED", "EXPIRED", "REPLACED"])
 async def test_final_orders_do_not_block_a_live_entry(status):
     om, schwab = make_order_manager(make_settings())
     schwab.get_todays_orders.return_value = [_with_status(status)]
 
+    assert await om._entry_blocked_by_working_orders() is False
+
+
+@pytest.mark.asyncio
+async def test_filled_order_blocks_unless_paired_with_linked_prior_entry():
+    om, schwab = make_order_manager(make_settings())
+    schwab.get_todays_orders.return_value = [_with_status("FILLED")]
+
+    with pytest.raises(AmbiguousOrderError, match="Unaccounted broker execution"):
+        await om._entry_blocked_by_working_orders()
+
+    om.intent_queries = AsyncMock()
+    om.intent_queries.active_broker_order_ids.return_value = set()
+    om.intent_queries.intents_for_day.return_value = [
+        {"broker_order_id": "ENT1", "side": "ENTRY", "status": "FILLED", "trade_id": 7}
+    ]
     assert await om._entry_blocked_by_working_orders() is False
 
 

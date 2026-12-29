@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from butterfly_guy.db.connection import DatabasePool
@@ -517,8 +518,73 @@ class TradeQueries:
         )
 
 
+@dataclass(frozen=True)
+class IntentStatusUpdate:
+    """Outcome of a guarded durable-intent status write.
+
+    ``applied`` is false when the row was missing or a stale/conflicting write was
+    refused; ``status`` is then the status still persisted in the row, if any.
+    """
+
+    applied: bool
+    status: str | None
+
+    def __bool__(self) -> bool:
+        return self.applied
+
+
+_SQL_PAYLOAD_HAS_EXECUTION = (
+    "("
+    "jsonb_path_exists("
+    "raw_broker_payload, '$.**.status ? (@ == \"FILLED\")', '{}'::jsonb, true"
+    ") OR jsonb_path_exists("
+    "raw_broker_payload,"
+    " 'strict $.**.filledQuantity ? (@.type() != \"number\" || @ != 0)',"
+    " '{}'::jsonb, true"
+    ") OR jsonb_path_exists("
+    "raw_broker_payload,"
+    " 'strict $.**.orderActivityCollection ? (@.type() != \"array\" && @.type() != \"null\")',"
+    " '{}'::jsonb, true"
+    ") OR jsonb_path_exists("
+    "raw_broker_payload,"
+    " 'strict $.**.orderActivityCollection[*] ? (@.type() != \"object\")',"
+    " '{}'::jsonb, true"
+    ") OR jsonb_path_exists("
+    "raw_broker_payload,"
+    " 'strict $.**.orderActivityCollection[*] ? ("
+    "@.type() == \"object\" "
+    "&& !("
+    "("
+    "exists(@.activityType ? (@.type() == \"string\" && @ == \"CANCEL\")) "
+    "&& !exists(@.executionType ? (@.type() != \"string\" || "
+    "(@ != \"\" && @ != \"CANCEL\" && @ != \"CANCELED\")))"
+    ") || ("
+    "exists(@.executionType ? (@.type() == \"string\" && "
+    "(@ == \"CANCELED\" || @ == \"CANCEL\"))) "
+    "&& !exists(@.activityType ? (@.type() != \"string\" || "
+    "(@ != \"\" && @ != \"EXECUTION\" && @ != \"CANCEL\")))"
+    ")"
+    ") && ("
+    "exists(@.executionLegs[*]) "
+    "|| exists(@.executionLegs ? (@.type() != \"array\" && @.type() != \"null\")) "
+    "|| exists(@.activityType ? (@.type() != \"string\" || @ == \"EXECUTION\")) "
+    "|| exists(@.executionType ? (@.type() != \"string\" || @ != \"\")) "
+    "|| exists(@.quantity ? (@.type() != \"number\" || @ != 0))"
+    "))',"
+    " '{}'::jsonb, true"
+    ")"
+    ")"
+)
+
+
 class OrderIntentQueries:
-    """Queries for durable broker order intents."""
+    """Queries for durable broker order intents.
+
+    Terminal intent statuses (and REPLACED) are sealed against stale nonterminal
+    downgrades and conflicting non-fill terminal writes; only FILLED can correct a
+    previously terminal intent. A write whose payload would erase confirmed execution
+    evidence (positive filledQuantity or a filled child order) is also refused.
+    """
 
     TERMINAL_STATUSES = {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}
 
@@ -599,60 +665,159 @@ class OrderIntentQueries:
         if result != "UPDATE 1":
             raise RuntimeError(f"cannot confirm cancellation of unsent {side.lower()} intent")
 
-    async def mark_broker_order_id(self, intent_id: int, broker_order_id: str) -> None:
-        await self.db.pool.execute(
+    async def _status_write_result(
+        self, intent_id: int, updated_status: str | None
+    ) -> IntentStatusUpdate:
+        if updated_status is not None:
+            return IntentStatusUpdate(applied=True, status=str(updated_status))
+        current = await self.db.pool.fetchval(
+            "SELECT status FROM broker_order_intents WHERE id = $1", intent_id
+        )
+        return IntentStatusUpdate(applied=False, status=current)
+
+    async def mark_broker_order_id(
+        self, intent_id: int, broker_order_id: str
+    ) -> IntentStatusUpdate:
+        """Record the broker id without downgrading or reopening an existing status."""
+        status = await self.db.pool.fetchval(
             """
             UPDATE broker_order_intents
-            SET broker_order_id = $2, status = 'SUBMITTED', updated_at = NOW()
-            WHERE id = $1
+            SET broker_order_id = btrim($2),
+                status = CASE
+                    WHEN status = 'SUBMITTING' THEN 'SUBMITTED'
+                    ELSE status
+                END,
+                updated_at = NOW()
+            WHERE id = $1 AND btrim($2) <> ''
+              AND (broker_order_id IS NULL OR btrim(broker_order_id) = btrim($2))
+            RETURNING status
             """,
             intent_id,
             broker_order_id,
         )
+        return await self._status_write_result(intent_id, status)
 
     async def update_broker_status(
         self,
         intent_id: int,
         broker_status: str,
         payload: dict[str, Any] | None = None,
-    ) -> None:
-        await self.db.pool.execute(
-            """
+    ) -> IntentStatusUpdate:
+        """Atomically apply a broker status unless it reopens or erases a final intent.
+
+        Refused writes return ``applied=False`` with the durable status unchanged;
+        they do not raise, preserving existing non-database error semantics.
+        """
+        status = await self.db.pool.fetchval(
+            f"""
             UPDATE broker_order_intents
             SET status = $2,
                 last_broker_status = $2,
                 raw_broker_payload = COALESCE($3::jsonb, raw_broker_payload),
                 updated_at = NOW()
             WHERE id = $1
+              AND (
+                  status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED','REPLACED')
+                  OR $2 = status
+                  OR $2 = 'FILLED'
+              )
+              AND (
+                  status NOT IN ('PARTIAL','PARTIAL_FILL','PARTIALLY_FILLED')
+                  OR $2 IN (status, 'FILLED')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM jsonb_each_text($3::jsonb)
+                  WHERE key IN ('orderId', 'order_id')
+                    AND NULLIF(btrim(value), '') IS NOT NULL
+                    AND btrim(value) IS DISTINCT FROM btrim(broker_order_id)
+              )
+              AND (
+                  $3::jsonb IS NULL OR raw_broker_payload IS NULL
+                  OR NOT (
+                      status IN ('FILLED','PARTIAL','PARTIAL_FILL','PARTIALLY_FILLED')
+                      OR {_SQL_PAYLOAD_HAS_EXECUTION}
+                  )
+                  OR (
+                      -- Permit additional evidence without replacing confirmed legs,
+                      -- quantities, prices, timestamps or child executions.
+                      $2 IN (status, 'FILLED')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM jsonb_each(raw_broker_payload)
+                          WHERE key IN (
+                              'orderType','quantity','orderLegCollection',
+                              'orderActivityCollection','childOrderStrategies'
+                          ) AND NOT COALESCE(($3::jsonb -> key) @> value, false)
+                      )
+                      AND (
+                          NOT raw_broker_payload ? 'filledQuantity'
+                          OR (
+                              jsonb_typeof(raw_broker_payload -> 'filledQuantity') = 'number'
+                              AND jsonb_typeof($3::jsonb -> 'filledQuantity') = 'number'
+                              AND (raw_broker_payload ->> 'filledQuantity')::numeric >= 0
+                              AND ($3::jsonb ->> 'filledQuantity')::numeric
+                                 >= (raw_broker_payload ->> 'filledQuantity')::numeric
+                          )
+                      )
+                      AND (
+                          NOT (raw_broker_payload ?| ARRAY['orderId','order_id'])
+                          OR $3::jsonb ?| ARRAY['orderId','order_id']
+                      )
+                  )
+              )
+            RETURNING status
             """,
             intent_id,
             broker_status,
             json.dumps(payload) if payload is not None else None,
         )
+        return await self._status_write_result(intent_id, status)
 
-    async def mark_unknown(self, intent_id: int, error: str) -> None:
-        await self.db.pool.execute(
-            """
+    async def mark_unknown(self, intent_id: int, error: str) -> IntentStatusUpdate:
+        """Mark an unresolved intent without overwriting terminal or executed state."""
+        status = await self.db.pool.fetchval(
+            f"""
             UPDATE broker_order_intents
             SET status = 'UNKNOWN_ABORTED',
                 raw_broker_payload = $2::jsonb,
                 updated_at = NOW()
             WHERE id = $1
+              AND status NOT IN ('FILLED','CANCELED','REJECTED','EXPIRED','REPLACED')
+              AND status NOT IN ('PARTIAL','PARTIAL_FILL','PARTIALLY_FILLED')
+              AND NOT COALESCE({_SQL_PAYLOAD_HAS_EXECUTION}, false)
+            RETURNING status
             """,
             intent_id,
             json.dumps({"error": error}),
         )
+        return await self._status_write_result(intent_id, status)
 
     async def link_trade(self, intent_id: int, trade_id: int) -> None:
-        await self.db.pool.execute(
-            """
-            UPDATE broker_order_intents
-            SET trade_id = $2, updated_at = NOW()
-            WHERE id = $1
-            """,
-            intent_id,
-            trade_id,
-        )
+        """Serialize competing entry links and never redirect an existing link."""
+        async with self.db.pool.acquire() as conn, conn.transaction():
+            # Lock first so the subsequent statement sees the previous writer's commit.
+            await conn.fetchval(
+                "SELECT id FROM butterfly_trades WHERE id=$1 FOR UPDATE", trade_id,
+            )
+            linked = await conn.fetchval(
+                """
+                UPDATE broker_order_intents i
+                SET trade_id = t.id, updated_at = NOW()
+                FROM butterfly_trades t
+                WHERE i.id = $1 AND t.id = $2 AND i.side = 'ENTRY' AND i.status = 'FILLED'
+                  AND NULLIF(btrim(i.broker_order_id), '') IS NOT NULL
+                  AND (i.trade_id IS NULL OR i.trade_id = t.id)
+                  AND t.status = 'OPEN' AND t.underlying = i.underlying
+                  AND t.trade_date = i.trade_date AND t.quantity = i.quantity
+                  AND NOT EXISTS (
+                      SELECT 1 FROM broker_order_intents other
+                      WHERE other.trade_id = t.id AND other.side = 'ENTRY' AND other.id <> i.id
+                  )
+                RETURNING i.id
+                """,
+                intent_id, trade_id,
+            )
+            if linked is None:
+                raise RuntimeError("Cannot safely link FILLED entry intent to OPEN trade")
 
     async def active_intents(
         self, underlying: str, trade_date: dt.date

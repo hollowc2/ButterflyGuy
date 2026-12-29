@@ -150,6 +150,9 @@ class _IntentStore:
     async def active_broker_order_ids(self, underlying, trade_date, *, exclude_intent_id=None):
         return {row["broker_order_id"] for row in self.active() if row.get("broker_order_id")}
 
+    async def intents_for_day(self, underlying, trade_date):
+        return list(self.rows.values())
+
     async def append_execution_observation(self, intent_id, observation):
         if observation["phase"] in self.fail_phases:
             raise ConnectionError("db unavailable")
@@ -814,56 +817,65 @@ async def test_operator_cancel_or_edit_of_bot_exit_is_a_takeover(status):
 def _open_row():
     return {
         "id": 500, "quantity": 1, "lower_symbol": LOWER,
-        "center_symbol": CENTER, "upper_symbol": UPPER,
+        "center_symbol": CENTER, "upper_symbol": UPPER, "entry_time": ENTRY_TIME,
     }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("monitored", [500, None])
 async def test_reconciler_leaves_operator_close_to_the_monitor(monitored):
-    from butterfly_guy.scripts.run_live import _assert_broker_state_matches_db
+    from butterfly_guy.scripts.run_live import ActiveMonitor, _assert_broker_state_matches_db
 
     intents = AsyncMock()
     intents.intents_for_day.return_value = []
     working = AsyncMock()
     working.get_account_snapshot.return_value = HELD
-    working.get_todays_orders.return_value = [manual_close_order("WORKING")]
+    working.get_todays_orders.return_value = [
+        {**manual_close_order("WORKING"), "filledQuantity": 0, "orderActivityCollection": []}
+    ]
     filled = AsyncMock()
     filled.get_account_snapshot.return_value = FLAT
     filled.get_todays_orders.return_value = [manual_close_order()]
     replaced = AsyncMock()
     replaced.get_account_snapshot.return_value = HELD
-    replaced.get_todays_orders.return_value = [manual_close_order("REPLACED")]
+    replaced.get_todays_orders.return_value = [
+        {**manual_close_order("REPLACED"), "filledQuantity": 0, "orderActivityCollection": []}
+    ]
 
-    for schwab, error in (
-        (working, "unknown active"), (filled, "broker is flat"), (replaced, None),
-    ):
+    monitor = ActiveMonitor()
+    if monitored is not None:
+        monitor.track(monitored, asyncio.current_task())
+    for schwab in (working, filled, replaced):
         call = _assert_broker_state_matches_db(
             schwab, "SPX", [_open_row()], intents, allow_repair=False,
-            monitored_trade_id=monitored,
+            active_monitor=monitor,
         )
-        if monitored or error is None:
+        if monitored:
             await call
         else:
-            with pytest.raises(RuntimeError, match=error):
+            with pytest.raises(RuntimeError, match="no monitor owns it"):
                 await call
 
 
 @pytest.mark.asyncio
 async def test_reconciler_still_flags_orders_on_other_legs():
-    from butterfly_guy.scripts.run_live import _assert_broker_state_matches_db
+    from butterfly_guy.scripts.run_live import ActiveMonitor, _assert_broker_state_matches_db
 
     intents = AsyncMock()
     intents.intents_for_day.return_value = []
-    other = manual_close_order("WORKING")
+    other = {
+        **manual_close_order("WORKING"), "filledQuantity": 0, "orderActivityCollection": [],
+    }
     other["orderLegCollection"][0]["instrument"]["symbol"] = "SPXW  261030P05800000"
     schwab = AsyncMock()
     schwab.get_account_snapshot.return_value = HELD
     schwab.get_todays_orders.return_value = [other]
-    with pytest.raises(RuntimeError, match="unknown active"):
+    monitor = ActiveMonitor()
+    monitor.track(500, asyncio.current_task())
+    with pytest.raises(RuntimeError, match="Unknown or unowned active"):
         await _assert_broker_state_matches_db(
             schwab, "SPX", [_open_row()], intents, allow_repair=False,
-            monitored_trade_id=500,
+            active_monitor=monitor,
         )
 
 
