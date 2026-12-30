@@ -390,16 +390,18 @@ def render_report_html(
     })
 
     pilot = underlying.upper() == "SPX"
-    pilot_style = '<link rel="stylesheet" href="/butterflyguy/pilot/track-record.css?v=5">' if pilot else ""
+    title_suffix = "Track Record" if pilot else "Paper Performance"
+    paper_anchor = ' id="spx-paper-benchmark"' if pilot else ""
+    pilot_style = '<link rel="stylesheet" href="/butterflyguy/pilot/track-record.css?v=6">' if pilot else ""
     pilot_mount = '<section id="spx-pilot" aria-label="SPX pilot track record"></section>' if pilot else ""
-    pilot_script = '<script src="/butterflyguy/pilot/track-record.js?v=5"></script>' if pilot else ""
+    pilot_script = '<script src="/butterflyguy/pilot/track-record.js?v=6"></script>' if pilot else ""
 
     return f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Butterfly Guy — {html.escape(underlying)} Paper Performance</title>
+  <title>Butterfly Guy — {html.escape(underlying)} {title_suffix}</title>
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/assets/fonts/inter-var-latin.woff2">
   <link rel="stylesheet" href="/assets/fonts.css">
   <script src="/assets/vendor/chart.umd.min.js"></script>
@@ -415,7 +417,7 @@ def render_report_html(
   </nav>
 
   {pilot_mount}
-  <header id="spx-paper-benchmark">
+  <header{paper_anchor}>
     <div class="eyebrow">Butterfly Guy · paper trading</div>
     <h1>{html.escape(underlying)} 0DTE butterfly, one trade a day</h1>
     <p class="lede">Each session the bot buys one same-day {html.escape(underlying)} butterfly a little away from the market, in the morning. Most days it loses part of the small debit it paid. Now and then {html.escape(underlying)} finishes near the center strike and the fly pays many times its cost. Those few days are the whole strategy.</p>
