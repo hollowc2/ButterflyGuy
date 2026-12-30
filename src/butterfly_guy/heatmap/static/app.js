@@ -8,7 +8,7 @@ import {
   computeBatmanSummary,
   flyPnlAtPrice,
   getCell,
-} from "/static/canvas_renderer.js";
+} from "./canvas_renderer.js";
 
 const DEFAULT_WIDTHS = "10,15,20,25,30,35,40,45,50";
 const VALUE_MODE_KEYS = ["debit", "pct_width", "rr", "score", "mispricing", "spread"];
@@ -631,7 +631,7 @@ function updateHoverCard(hit, clientX, clientY) {
 
 async function loadSources() {
   try {
-    const data = await fetchJson("/api/sources");
+    const data = await fetchJson("./api/sources");
     state.sources = Array.isArray(data.sources) ? data.sources : [];
     el.sourceSelect.innerHTML = "";
     for (const s of state.sources) {
@@ -666,7 +666,7 @@ async function loadSessions(sourceName) {
 
   try {
     const data = await fetchJson(
-      `/api/sessions?source=${encodeURIComponent(sourceName)}&underlying=SPX`,
+      `./api/sessions?source=${encodeURIComponent(sourceName)}&underlying=SPX`,
     );
     state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
     el.dateSelect.innerHTML = "";
@@ -722,7 +722,7 @@ async function loadTimeline(sessionDate, expiration = "") {
 
   try {
     const tl = await fetchJson(
-      `/api/session/${encodeURIComponent(sessionDate)}/timeline?${params.toString()}`,
+      `./api/session/${encodeURIComponent(sessionDate)}/timeline?${params.toString()}`,
       signal,
     );
     state.timeline = tl;
@@ -774,7 +774,7 @@ async function loadSurface(idx, { quiet = false } = {}) {
   if (state.expiration) params.set("expiration", state.expiration);
 
   try {
-    const payload = await fetchJson(`/api/surface?${params.toString()}`, signal);
+    const payload = await fetchJson(`./api/surface?${params.toString()}`, signal);
     state.surface = payload;
     state.frameIdx = idx;
     refreshPinnedLegQuotes();
@@ -809,7 +809,7 @@ async function loadLiveSurface({ quiet = false } = {}) {
   if (state.expiration) params.set("expiration", state.expiration);
 
   try {
-    const payload = await fetchJson(`/api/live/surface?${params.toString()}`, signal);
+    const payload = await fetchJson(`./api/live/surface?${params.toString()}`, signal);
     state.surface = payload;
     refreshPinnedLegQuotes();
     showOverlay(null);

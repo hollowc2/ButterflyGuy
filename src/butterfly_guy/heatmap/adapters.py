@@ -989,6 +989,8 @@ class TimescaleDBAdapter(HeatmapAdapter):
         connect_timeout: float = 5.0,
         command_timeout: float = 15.0,
         sessions_cache_ttl: float = 60.0,
+        live_cache_ttl: float = 4.0,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.dsn = dsn
         self._pool = pool
@@ -996,7 +998,11 @@ class TimescaleDBAdapter(HeatmapAdapter):
         self.connect_timeout = connect_timeout
         self.command_timeout = command_timeout
         self.sessions_cache_ttl = sessions_cache_ttl
+        self.live_cache_ttl = live_cache_ttl
+        self._clock = clock or time.monotonic
         self._sessions_cache: dict[str, tuple[float, list[SessionSummary]]] = {}
+        self._live_cache: dict[tuple[str, dt.date | None], tuple[float, ChainSnapshot]] = {}
+        self._live_locks: dict[tuple[str, dt.date | None], asyncio.Lock] = {}
 
     @classmethod
     async def create(
@@ -1414,68 +1420,82 @@ class TimescaleDBAdapter(HeatmapAdapter):
         underlying: str = "SPX",
         expiration: dt.date | None = None,
     ) -> ChainSnapshot:
-        pool = await self._require_pool()
         und = underlying.upper()
-        if expiration is not None:
-            snap_ts_raw = await pool.fetchval(
-                """
-                SELECT MAX(snapshot_time)
-                FROM option_chain_snapshots
-                WHERE underlying = $1 AND expiration = $2
-                """,
-                und,
-                expiration,
-            )
-            chosen_exp = expiration
-        else:
-            today_et = dt.datetime.now(EASTERN).date()
-            recent_cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
-            row = await pool.fetchrow(
-                """
-                SELECT snapshot_time, expiration
-                FROM option_chain_snapshots
-                WHERE underlying = $1 AND expiration >= $2 AND snapshot_time >= $3
-                ORDER BY snapshot_time DESC, expiration ASC
-                LIMIT 1
-                """,
-                und,
-                today_et,
-                recent_cutoff,
-            )
-            if row is None:
+        cache_key = (und, expiration)
+        lock = self._live_locks.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            now = self._clock()
+            cached = self._live_cache.get(cache_key)
+            if (
+                self.live_cache_ttl > 0
+                and cached is not None
+                and (now - cached[0]) < self.live_cache_ttl
+            ):
+                return cached[1]
+
+            pool = await self._require_pool()
+            if expiration is not None:
+                snap_ts_raw = await pool.fetchval(
+                    """
+                    SELECT MAX(snapshot_time)
+                    FROM option_chain_snapshots
+                    WHERE underlying = $1 AND expiration = $2
+                    """,
+                    und,
+                    expiration,
+                )
+                chosen_exp = expiration
+            else:
+                today_et = dt.datetime.now(EASTERN).date()
+                recent_cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
                 row = await pool.fetchrow(
                     """
                     SELECT snapshot_time, expiration
                     FROM option_chain_snapshots
-                    WHERE underlying = $1 AND expiration >= $2
+                    WHERE underlying = $1 AND expiration >= $2 AND snapshot_time >= $3
                     ORDER BY snapshot_time DESC, expiration ASC
                     LIMIT 1
                     """,
                     und,
                     today_et,
+                    recent_cutoff,
                 )
-            if row is None:
-                row = await pool.fetchrow(
-                    """
-                    SELECT snapshot_time, expiration
-                    FROM option_chain_snapshots
-                    WHERE underlying = $1
-                    ORDER BY snapshot_time DESC, expiration ASC
-                    LIMIT 1
-                    """,
-                    und,
-                )
-            if row is None:
+                if row is None:
+                    row = await pool.fetchrow(
+                        """
+                        SELECT snapshot_time, expiration
+                        FROM option_chain_snapshots
+                        WHERE underlying = $1 AND expiration >= $2
+                        ORDER BY snapshot_time DESC, expiration ASC
+                        LIMIT 1
+                        """,
+                        und,
+                        today_et,
+                    )
+                if row is None:
+                    row = await pool.fetchrow(
+                        """
+                        SELECT snapshot_time, expiration
+                        FROM option_chain_snapshots
+                        WHERE underlying = $1
+                        ORDER BY snapshot_time DESC, expiration ASC
+                        LIMIT 1
+                        """,
+                        und,
+                    )
+                if row is None:
+                    raise AdapterUnavailableError(f"No TimescaleDB snapshots available for {und}")
+                snap_ts_raw = row["snapshot_time"]
+                chosen_exp = _coerce_date(row["expiration"])
+
+            if snap_ts_raw is None or chosen_exp is None:
                 raise AdapterUnavailableError(f"No TimescaleDB snapshots available for {und}")
-            snap_ts_raw = row["snapshot_time"]
-            chosen_exp = _coerce_date(row["expiration"])
 
-        if snap_ts_raw is None or chosen_exp is None:
-            raise AdapterUnavailableError(f"No TimescaleDB snapshots available for {und}")
-
-        snap_ts = _ensure_utc(snap_ts_raw)
-        session_date = snap_ts.astimezone(EASTERN).date()
-        return await self._build_snapshot_at(pool, und, session_date, chosen_exp, snap_ts)
+            snap_ts = _ensure_utc(snap_ts_raw)
+            session_date = snap_ts.astimezone(EASTERN).date()
+            snapshot = await self._build_snapshot_at(pool, und, session_date, chosen_exp, snap_ts)
+            self._live_cache[cache_key] = (self._clock(), snapshot)
+            return snapshot
 
 
 # ---------------------------------------------------------------------------

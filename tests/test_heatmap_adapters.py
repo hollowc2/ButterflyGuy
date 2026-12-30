@@ -556,6 +556,34 @@ def test_timescaledb_adapter_multidte_vix_pm_filter_and_live() -> None:
     assert pool.closed is False
 
 
+def test_timescaledb_live_snapshot_ttl_cache_and_concurrency() -> None:
+    now = 100.0
+    pool = _FakePool()
+    adapter = TimescaleDBAdapter(pool=pool, live_cache_ttl=4.0, clock=lambda: now)
+
+    async def _run_concurrent() -> tuple[Any, Any]:
+        return await asyncio.gather(
+            adapter.get_live_snapshot("SPX"),
+            adapter.get_live_snapshot("SPX"),
+        )
+
+    s1, s2 = asyncio.run(_run_concurrent())
+    assert s1.timestamp == pool.t1 and s2.timestamp == pool.t1
+    assert len(pool.live_row_queries) == 1
+
+    # Within TTL -> served from cache without hitting DB.
+    now = 103.5
+    s3 = asyncio.run(adapter.get_live_snapshot("SPX"))
+    assert s3.timestamp == pool.t1
+    assert len(pool.live_row_queries) == 1
+
+    # Past TTL -> refreshes DB.
+    now = 104.0
+    s4 = asyncio.run(adapter.get_live_snapshot("SPX"))
+    assert s4.timestamp == pool.t1
+    assert len(pool.live_row_queries) == 2
+
+
 # ---------------------------------------------------------------------------
 # LiveGatewayAdapter tests (TTL cache & PM filter)
 # ---------------------------------------------------------------------------

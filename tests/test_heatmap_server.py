@@ -543,3 +543,13 @@ async def test_real_adapter_registry_live_sources_compat() -> None:
         live = await client.get("/api/live/surface")
         assert live.status == 200
         assert (await live.json())["source"] == "gateway"
+
+
+def test_frontend_uses_subpath_safe_relative_urls() -> None:
+    static_dir = Path(server.__file__).with_name("static")
+    for name in ("index.html", "app.js"):
+        text = (static_dir / name).read_text(encoding="utf-8")
+        assert '"/static/' not in text, f"{name} contains root-absolute /static/ URL"
+        assert '`/static/' not in text, f"{name} contains root-absolute /static/ URL"
+        assert '"/api/' not in text, f"{name} contains root-absolute /api/ URL"
+        assert '`/api/' not in text, f"{name} contains root-absolute /api/ URL"
