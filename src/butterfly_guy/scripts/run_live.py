@@ -3246,6 +3246,14 @@ async def main() -> None:
         raise ValueError("post-exit gateway recording requires a scoped key and gateway URL")
     if position_key and gateway_settings.access_mode != "gateway":
         raise ValueError("the position quote key requires authoritative gateway market data")
+    if config.position_data.primary_held_quotes and (
+        gateway_settings.access_mode != "gateway"
+        or not (position_key and gateway_settings.gateway_url)
+    ):
+        raise ValueError(
+            "primary held quote monitoring requires authoritative gateway mode "
+            "and SCHWAB_POSITION_GATEWAY_API_KEY"
+        )
 
     log.info(
         "live_trading_starting",
@@ -3261,6 +3269,9 @@ async def main() -> None:
         rr_max=config.strategy.rr_max,
         rr_target=config.strategy.rr_target,
         center_tolerance=config.entry.center_tolerance,
+        position_quote_source=(
+            "quotes_v1" if config.position_data.primary_held_quotes else "option_chain_v1"
+        ),
     )
     start_metrics_server(config.monitoring.metrics_port, underlying=config.strategy.underlying)
 

@@ -99,6 +99,12 @@ collector:
   align_offset_seconds: 4.0
   record_timing: true
 position_data:
+  primary_held_quotes: true
+  held_quotes_poll_interval_seconds: 6.0  # ~600 req/hr; avoids lockstep with 5s recorder
+  # Suppressed automatically while primary_held_quotes is true; stays true so setting
+  # BUTTERFLY_XSP_PRIMARY_HELD_QUOTES=false restores the prior shadow behavior.
+  # Note: rolling back the IMAGE to 74569b5 requires restoring the prior config_xsp.yaml
+  # (and any staged overlay config) because 74569b5 uses extra="forbid".
   shadow_held_quotes: true
 monitoring:
   metrics_port: 8000

@@ -2079,6 +2079,7 @@ class OrderManager:
         trade_id: int | None = None,
         entry_time: dt.datetime | None = None,
         on_progress: Callable[[], None] | None = None,
+        paper_spread: LiveSpread | None = None,
     ) -> dict | None:
         """
         Execute exit at the signal mark in paper mode, or use the live price ladder.
@@ -2111,7 +2112,7 @@ class OrderManager:
         try:
             result = await self._exit_ladder(
                 candidate, current_value, quantity, exit_reason, trade_id, entry_time, episode,
-                on_progress=on_progress,
+                on_progress=on_progress, paper_spread=paper_spread,
             )
         except BrokerStateUnknownError:
             raise  # the same exit resumes from here on the next signal
@@ -2136,13 +2137,18 @@ class OrderManager:
         entry_time: dt.datetime | None,
         episode: dict[str, Any],
         on_progress: Callable[[], None] | None = None,
+        paper_spread: LiveSpread | None = None,
     ) -> dict | None:
         step = self.settings.price_ladder_step
         max_steps = self.settings.price_ladder_steps
         retry_interval = self.settings.retry_interval_seconds
 
         if self.settings.paper_trading:
-            spread = await self._fetch_live_spread(candidate)
+            spread = (
+                paper_spread
+                if paper_spread is not None
+                else await self._fetch_live_spread(candidate)
+            )
             result = self._mark_paper_fill("exit", current_value, spread)
             log.info(
                 "paper_exit_filled_at_mark",
