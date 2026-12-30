@@ -542,6 +542,67 @@ async def test_first_poll_long_retry_after_emits_unavailable_and_prolonged_befor
 
 
 @pytest.mark.asyncio
+async def test_renewed_chain_outage_restores_unready_without_duplicate_alert():
+    # 3 failures -> unready + 1 event; 1 usable mark -> clears unready;
+    # 3 more failures before recovery hold -> restores unready, no duplicate event.
+    set_readiness(None)
+    good_quotes = {
+        s: SimpleNamespace(
+            symbol=sym, underlying="SPX", expiration=NOW.date(),
+            strike=s, option_type="PUT", bid=0.1, ask=0.2, mark=0.15,
+        )
+        for s, sym in zip(STRIKES, SYMBOLS, strict=True)
+    }
+    calls = 0
+
+    async def fake_chain(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 8:
+            # Right after the 3rd failure of the renewed outage, before another usable mark.
+            assert readiness_snapshot() == (False, "market_data_unavailable")
+            raise asyncio.CancelledError
+        if calls == 4:
+            return {"underlyingPrice": 780.0}, None
+        raise RuntimeError("chain down")
+
+    client = SimpleNamespace(get_available_quotes=AsyncMock())
+    provider = GatewayAuthoritativeMarketDataProvider(client, track_readiness=False)
+    provider.get_option_chain_observed = AsyncMock(side_effect=fake_chain)
+    service = _service([good_quotes])
+    service._manual_close_fill = AsyncMock(return_value=(None, None, False))
+    service.config = AppConfig(
+        strategy={"underlying": "SPX"},
+        execution={"paper_trading": False},
+        position_data={"primary_held_quotes": False, "shadow_held_quotes": False},
+    )
+    service.market_data = provider
+    service.state_machine.evaluate.side_effect = None
+    service.state_machine.evaluate.return_value = None
+
+    with (
+        patch("butterfly_guy.services.position_service.is_market_open", return_value=True),
+        patch("butterfly_guy.services.position_service.session_date", return_value=NOW.date()),
+        patch(
+            "butterfly_guy.services.position_service.get_0dte_expiration",
+            return_value=NOW.date(),
+        ),
+        patch("butterfly_guy.services.position_service.now_eastern", return_value=NOW),
+        patch("butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()),
+        patch(
+            "butterfly_guy.services.position_service.notify_telegram",
+            new=AsyncMock(return_value=True),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await service.monitor_loop(trade(), candidate())
+
+    events = [c.args[0] for c in service.decision_queries.log_event.await_args_list]
+    assert events.count("position_market_data_unavailable") == 1
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
 async def test_primary_paper_exit_preserves_negative_raw_spread_bid_for_execution_drag():
     # lower=(0.05, 0.10, 0.15), center=(0.10, 0.15, 0.20), upper=(0.25, 0.30, 0.35)
     # Raw spread bid = 0.05 + 0.25 - 2*0.20 = -0.10; raw mark = 0.10 + 0.30 - 2*0.15 = 0.10

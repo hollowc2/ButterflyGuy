@@ -1090,38 +1090,36 @@ class PositionService:
                     last_held_legs = held_legs
                     if market_data_failures == 1:
                         log.warning("position_market_data_degraded", **failure_details)
-                    if (
-                        market_data_failures == MARKET_DATA_FAILURE_THRESHOLD
-                        and not market_data_alerted
-                    ):
+                    if market_data_failures == MARKET_DATA_FAILURE_THRESHOLD:
                         set_readiness("market_data_unavailable")
                         log.error("position_market_data_unavailable", **failure_details)
-                        market_data_alerted = True
-                        await self._best_effort(
-                            "position_market_data_unavailable_event",
-                            self.decision_queries.log_event(
-                                "position_market_data_unavailable",
-                                failure_details,
-                                underlying=self.config.strategy.underlying,
-                            ),
-                        )
-                        alert_text = (
-                            f"WARNING: {self.config.strategy.underlying} position market data "
-                            f"is unavailable for trade {trade.trade_id}; "
-                            "valuation-dependent exits suspended; position remains OPEN. "
-                            + "; ".join(
-                                f"{leg['strike']:g} {candidate.direction}: {leg['reason']}"
-                                + (f" (quote age {leg['age_seconds']:.0f}s)"
-                                   if leg['age_seconds'] is not None else "")
-                                for leg in held_legs if leg["reason"] != "usable"
+                        if not market_data_alerted:
+                            market_data_alerted = True
+                            await self._best_effort(
+                                "position_market_data_unavailable_event",
+                                self.decision_queries.log_event(
+                                    "position_market_data_unavailable",
+                                    failure_details,
+                                    underlying=self.config.strategy.underlying,
+                                ),
                             )
-                        )
-                        if not incident_alerted:
-                            incident_alerted = True
-                            await self._notify_incident(
-                                alert_text, context="position_market_data_unavailable",
-                                critical=self.config.execution.paper_trading is False,
+                            alert_text = (
+                                f"WARNING: {self.config.strategy.underlying} position market data "
+                                f"is unavailable for trade {trade.trade_id}; "
+                                "valuation-dependent exits suspended; position remains OPEN. "
+                                + "; ".join(
+                                    f"{leg['strike']:g} {candidate.direction}: {leg['reason']}"
+                                    + (f" (quote age {leg['age_seconds']:.0f}s)"
+                                       if leg['age_seconds'] is not None else "")
+                                    for leg in held_legs if leg["reason"] != "usable"
+                                )
                             )
+                            if not incident_alerted:
+                                incident_alerted = True
+                                await self._notify_incident(
+                                    alert_text, context="position_market_data_unavailable",
+                                    critical=self.config.execution.paper_trading is False,
+                                )
                     if (market_data_alerted
                             and failure_details["outage_seconds"] >= next_outage_alert_seconds):
                         # One reminder per poll; skip missed intervals rather than burst.
