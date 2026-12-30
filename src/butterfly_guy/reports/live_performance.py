@@ -389,6 +389,11 @@ def render_report_html(
         "builtAt": _built_at(generated_at),
     })
 
+    pilot = underlying.upper() == "SPX"
+    pilot_style = '<link rel="stylesheet" href="/butterflyguy/pilot/track-record.css?v=5">' if pilot else ""
+    pilot_mount = '<section id="spx-pilot" aria-label="SPX pilot track record"></section>' if pilot else ""
+    pilot_script = '<script src="/butterflyguy/pilot/track-record.js?v=5"></script>' if pilot else ""
+
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -399,6 +404,7 @@ def render_report_html(
   <link rel="stylesheet" href="/assets/fonts.css">
   <script src="/assets/vendor/chart.umd.min.js"></script>
   <style>{_REPORT_CSS}</style>
+  {pilot_style}
 </head>
 <body>
 <main>
@@ -408,7 +414,8 @@ def render_report_html(
     <a class="site-link site-link-feature" href="strategy/">how the strategy works<span aria-hidden="true">→</span></a>
   </nav>
 
-  <header>
+  {pilot_mount}
+  <header id="spx-paper-benchmark">
     <div class="eyebrow">Butterfly Guy · paper trading</div>
     <h1>{html.escape(underlying)} 0DTE butterfly, one trade a day</h1>
     <p class="lede">Each session the bot buys one same-day {html.escape(underlying)} butterfly a little away from the market, in the morning. Most days it loses part of the small debit it paid. Now and then {html.escape(underlying)} finishes near the center strike and the fly pays many times its cost. Those few days are the whole strategy.</p>
@@ -525,6 +532,7 @@ def render_report_html(
 {page_json}
 </script>
 <script src="{PERFORMANCE_SCRIPT_NAME}?v={_script_version()}"></script>
+{pilot_script}
 </body>
 </html>"""
 
