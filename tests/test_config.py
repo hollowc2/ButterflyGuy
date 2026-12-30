@@ -65,6 +65,8 @@ def test_load_config_defaults():
     assert config.risk.max_trades_per_day == 1
     assert 10 in config.strategy.wing_widths
     assert config.position_data.shadow_held_quotes is False
+    assert config.position_data.primary_held_quotes is False
+    assert config.position_data.held_quotes_poll_interval_seconds == 6.0
     assert config.position_data.poll_interval_seconds == 2.0
 
 
@@ -72,6 +74,8 @@ def test_load_config_defaults():
     {"shadow_interval_seconds": 0}, {"shadow_interval_seconds": 2},
     {"shadow_timeout_seconds": 0}, {"shadow_timeout_seconds": 11},
     {"poll_interval_seconds": 0.5}, {"poll_interval_seconds": 11},
+    {"held_quotes_poll_interval_seconds": 1.5},
+    {"held_quotes_poll_interval_seconds": 11},
 ])
 def test_position_shadow_settings_bound_request_rate_and_timeout(settings):
     with pytest.raises(ValidationError):
@@ -344,7 +348,9 @@ def test_candidate_data_overrides_preserve_existing_yaml_policy(monkeypatch):
     config = load_config(config_path="configs/config_xsp.yaml")
     assert config.execution.paper_trading
     assert config.position_data.recover_held_quotes
-    assert config.position_data.shadow_held_quotes
+    assert config.position_data.primary_held_quotes
+    assert config.position_data.held_quotes_poll_interval_seconds == 6.0
+    assert config.position_data.shadow_held_quotes is False
     assert config.position_data.post_exit_gateway
     assert config.collector.align_offset_seconds == 20
     assert config.schwab.chain_rate_limit_fail_fast

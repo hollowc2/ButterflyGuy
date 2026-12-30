@@ -231,6 +231,11 @@ class PositionDataSettings(ConfigModel):
     shadow_timeout_seconds: float = Field(default=3.0, gt=0, le=10.0)
     # Candidate only: recover missing chain legs from a complete fresh quote response.
     recover_held_quotes: bool = False
+    # XSP paper only: monitor held positions from exact-leg quotes_v1 instead of full chains.
+    primary_held_quotes: bool = False
+    # Poll interval for primary held-quote monitoring (keeps poll_interval_seconds and
+    # post-exit recording unchanged). 6s gives ~600 req/hr and avoids 5s recorder lockstep.
+    held_quotes_poll_interval_seconds: float = Field(default=6.0, ge=2.0, le=10.0)
     # Optional shared-cache path solely for recording after a confirmed exit.
     post_exit_gateway: bool = False
     post_exit_poll_interval_seconds: float | None = Field(default=None, ge=2.0, le=60.0)
@@ -284,6 +289,10 @@ class AppConfig(BaseSettings):
             self.strategy.underlying != "XSP" or not self.execution.paper_trading
         ):
             raise ValueError("held quote recovery is restricted to XSP paper trading")
+        if self.position_data.primary_held_quotes and (
+            self.strategy.underlying != "XSP" or not self.execution.paper_trading
+        ):
+            raise ValueError("primary held quote monitoring is restricted to XSP paper trading")
         widths = self.strategy.wing_widths
         if not widths or any(width <= 0 for width in widths) or len(widths) != len(set(widths)):
             raise ValueError("strategy.wing_widths must be unique positive values")
@@ -379,7 +388,8 @@ def load_config(config_path: str | Path = "config.yaml", env_file: str = ".env")
         ("schwab", ("chain_rate_limit_fail_fast",)),
         ("collector", ("align_offset_seconds",)),
         ("position_data", ("post_exit_gateway", "post_exit_poll_interval_seconds",
-                           "recover_held_quotes")),
+                           "recover_held_quotes", "primary_held_quotes",
+                           "held_quotes_poll_interval_seconds")),
     ):
         for field in fields:
             env_name = f"{section}__{field}".upper()
@@ -390,5 +400,7 @@ def load_config(config_path: str | Path = "config.yaml", env_file: str = ".env")
         yaml_data.setdefault("collector", {})["align_offset_seconds"] = offset
     if (recover := os.getenv("BUTTERFLY_XSP_RECOVER_HELD_QUOTES", "")):
         yaml_data.setdefault("position_data", {})["recover_held_quotes"] = recover
+    if (primary := os.getenv("BUTTERFLY_XSP_PRIMARY_HELD_QUOTES", "")):
+        yaml_data.setdefault("position_data", {})["primary_held_quotes"] = primary
 
     return AppConfig(**yaml_data)

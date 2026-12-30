@@ -99,7 +99,9 @@ collector:
   align_offset_seconds: 4.0
   record_timing: true
 position_data:
-  shadow_held_quotes: true
+  primary_held_quotes: true
+  held_quotes_poll_interval_seconds: 6.0  # ~600 req/hr; avoids lockstep with 5s recorder
+  shadow_held_quotes: false  # suppressed while primary_held_quotes is true
 monitoring:
   metrics_port: 8000
   log_level: "INFO"

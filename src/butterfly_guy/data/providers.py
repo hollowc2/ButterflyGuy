@@ -430,8 +430,16 @@ class GatewayAuthoritativeMarketDataProvider:
         )
 
     async def get_held_quotes_observed(self, symbols: tuple[str, ...]) -> PartialQuoteResponseV1:
-        """One partial-capable read; no retries or readiness changes."""
-        response = await self._held_quote_client.get_available_quotes(symbols)
+        """One partial-capable read; quotes-scoped cooldown, no retries or readiness changes."""
+        remaining = self._active_cooldown_seconds("quotes")
+        if remaining is not None:
+            gateway_cooldown_retries_suppressed.inc()
+            raise GatewayRateLimitError(math.ceil(remaining))
+        try:
+            response = await self._held_quote_client.get_available_quotes(symbols)
+        except GatewayRateLimitError as exc:
+            self._remember_cooldown("quotes", exc.retry_after_seconds)
+            raise
         returned = {quote.symbol for quote in response.quotes}
         missing = set(response.missing_symbols)
         if returned | missing != set(symbols):
