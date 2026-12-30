@@ -14,28 +14,28 @@
     "corrected_midpoint": {
       "direction": {
         "CALL": {
-          "average_mfe": 688.9867,
-          "expectancy": 273.8067,
+          "average_mfe": 681.0645,
+          "expectancy": 257.4839,
           "max_drawdown": 1631.4,
-          "median_trade": -136.2,
-          "mfe_capture": 0.569,
-          "net_pnl": 8214.2,
-          "profit_factor": 3.316,
+          "median_trade": -137.2,
+          "mfe_capture": 0.557,
+          "net_pnl": 7982.0,
+          "profit_factor": 3.112,
           "top3_concentration": 0.7423,
-          "trade_count": 30,
-          "win_rate": 0.3333
+          "trade_count": 31,
+          "win_rate": 0.3226
         },
         "PUT": {
-          "average_mfe": 593.7926,
-          "expectancy": 42.4815,
+          "average_mfe": 573.9571,
+          "expectancy": 37.1357,
           "max_drawdown": 1864.0,
-          "median_trade": -135.2,
-          "mfe_capture": 0.3223,
-          "net_pnl": 1147.0,
-          "profit_factor": 1.285,
+          "median_trade": -131.7,
+          "mfe_capture": 0.3216,
+          "net_pnl": 1039.8,
+          "profit_factor": 1.252,
           "top3_concentration": 0.9615,
-          "trade_count": 27,
-          "win_rate": 0.1481
+          "trade_count": 28,
+          "win_rate": 0.1429
         }
       },
       "exit_reason": {
@@ -64,54 +64,54 @@
           "win_rate": 0.2
         },
         "drawdown_late_morning": {
-          "average_mfe": 451.8286,
-          "expectancy": -258.2,
-          "max_drawdown": 1807.4,
-          "median_trade": -260.2,
+          "average_mfe": 450.775,
+          "expectancy": -254.95,
+          "max_drawdown": 2039.6,
+          "median_trade": -246.2,
           "mfe_capture": 0.0,
-          "net_pnl": -1807.4,
+          "net_pnl": -2039.6,
           "profit_factor": 0.0,
           "top3_concentration": 0.0,
-          "trade_count": 7,
+          "trade_count": 8,
           "win_rate": 0.0
         },
         "drawdown_morning": {
-          "average_mfe": 179.7103,
-          "expectancy": -131.131,
-          "max_drawdown": 3802.8,
-          "median_trade": -137.2,
-          "mfe_capture": 0.0275,
-          "net_pnl": -3802.8,
-          "profit_factor": 0.036,
+          "average_mfe": 175.0,
+          "expectancy": -130.3333,
+          "max_drawdown": 3910.0,
+          "median_trade": -136.2,
+          "mfe_capture": 0.0273,
+          "net_pnl": -3910.0,
+          "profit_factor": 0.035,
           "top3_concentration": 1.0,
-          "trade_count": 29,
-          "win_rate": 0.1034
+          "trade_count": 30,
+          "win_rate": 0.1
         }
       },
       "half": {
         "first_half": {
-          "average_mfe": 649.4207,
-          "expectancy": 114.2,
-          "max_drawdown": 1012.4,
-          "median_trade": -113.2,
-          "mfe_capture": 0.3515,
-          "net_pnl": 3311.8,
-          "profit_factor": 2.001,
+          "average_mfe": 634.3867,
+          "expectancy": 104.8867,
+          "max_drawdown": 1144.6,
+          "median_trade": -124.2,
+          "mfe_capture": 0.3479,
+          "net_pnl": 3146.6,
+          "profit_factor": 1.906,
           "top3_concentration": 0.7671,
-          "trade_count": 29,
-          "win_rate": 0.3103
+          "trade_count": 30,
+          "win_rate": 0.3
         },
         "second_half": {
-          "average_mfe": 638.1714,
-          "expectancy": 216.05,
-          "max_drawdown": 2075.2,
-          "median_trade": -167.7,
-          "mfe_capture": 0.5769,
-          "net_pnl": 6049.4,
-          "profit_factor": 2.42,
+          "average_mfe": 625.9379,
+          "expectancy": 202.5931,
+          "max_drawdown": 1910.0,
+          "median_trade": -170.2,
+          "mfe_capture": 0.5679,
+          "net_pnl": 5875.2,
+          "profit_factor": 2.325,
           "top3_concentration": 0.8469,
-          "trade_count": 28,
-          "win_rate": 0.1786
+          "trade_count": 29,
+          "win_rate": 0.1724
         }
       },
       "month": {
@@ -140,16 +140,16 @@
           "win_rate": 0.1579
         },
         "2026-12": {
-          "average_mfe": 692.8706,
-          "expectancy": 296.3765,
+          "average_mfe": 645.2947,
+          "expectancy": 247.3158,
           "max_drawdown": 1241.6,
           "median_trade": -128.2,
-          "mfe_capture": 0.5961,
-          "net_pnl": 5038.4,
-          "profit_factor": 3.541,
+          "mfe_capture": 0.5726,
+          "net_pnl": 4699.0,
+          "profit_factor": 3.024,
           "top3_concentration": 0.9903,
-          "trade_count": 17,
-          "win_rate": 0.2353
+          "trade_count": 19,
+          "win_rate": 0.2105
         }
       },
       "settlement": {
@@ -166,44 +166,44 @@
           "win_rate": 0.8182
         },
         "intraday_exit": {
-          "average_mfe": 350.487,
-          "expectancy": -142.9391,
-          "max_drawdown": 6575.2,
+          "average_mfe": 345.9208,
+          "expectancy": -144.0542,
+          "max_drawdown": 6914.6,
           "median_trade": -143.7,
-          "mfe_capture": 0.0225,
-          "net_pnl": -6575.2,
-          "profit_factor": 0.052,
+          "mfe_capture": 0.0218,
+          "net_pnl": -6914.6,
+          "profit_factor": 0.05,
           "top3_concentration": 0.8602,
-          "trade_count": 46,
-          "win_rate": 0.1087
+          "trade_count": 48,
+          "win_rate": 0.1042
         }
       }
     },
     "marketable": {
       "direction": {
         "CALL": {
-          "average_mfe": 643.32,
-          "expectancy": 234.5733,
+          "average_mfe": 635.6258,
+          "expectancy": 218.7742,
           "max_drawdown": 2264.4,
           "median_trade": -160.2,
-          "mfe_capture": 0.5969,
-          "net_pnl": 7037.2,
-          "profit_factor": 2.57,
+          "mfe_capture": 0.5846,
+          "net_pnl": 6782.0,
+          "profit_factor": 2.432,
           "top3_concentration": 0.7512,
-          "trade_count": 30,
-          "win_rate": 0.2667
+          "trade_count": 31,
+          "win_rate": 0.2581
         },
         "PUT": {
-          "average_mfe": 517.0963,
-          "expectancy": -89.9259,
-          "max_drawdown": 4622.8,
-          "median_trade": -210.2,
-          "mfe_capture": 0.3548,
-          "net_pnl": -2428.0,
-          "profit_factor": 0.671,
+          "average_mfe": 498.8,
+          "expectancy": -91.3643,
+          "max_drawdown": 4753.0,
+          "median_trade": -190.2,
+          "mfe_capture": 0.3547,
+          "net_pnl": -2558.2,
+          "profit_factor": 0.659,
           "top3_concentration": 0.9657,
-          "trade_count": 27,
-          "win_rate": 0.1481
+          "trade_count": 28,
+          "win_rate": 0.1429
         }
       },
       "exit_reason": {
@@ -232,54 +232,54 @@
           "win_rate": 0.1
         },
         "drawdown_late_morning": {
-          "average_mfe": 304.1429,
-          "expectancy": -588.7714,
-          "max_drawdown": 4121.4,
-          "median_trade": -425.2,
+          "average_mfe": 316.725,
+          "expectancy": -547.075,
+          "max_drawdown": 4376.6,
+          "median_trade": -370.2,
           "mfe_capture": 0.0,
-          "net_pnl": -4121.4,
+          "net_pnl": -4376.6,
           "profit_factor": 0.0,
           "top3_concentration": 0.0,
-          "trade_count": 7,
+          "trade_count": 8,
           "win_rate": 0.0
         },
         "drawdown_morning": {
-          "average_mfe": 145.0345,
-          "expectancy": -169.5103,
-          "max_drawdown": 4915.8,
-          "median_trade": -170.2,
+          "average_mfe": 140.36,
+          "expectancy": -168.2,
+          "max_drawdown": 5046.0,
+          "median_trade": -167.7,
           "mfe_capture": 0.0106,
-          "net_pnl": -4915.8,
+          "net_pnl": -5046.0,
           "profit_factor": 0.009,
           "top3_concentration": 1.0,
-          "trade_count": 29,
-          "win_rate": 0.069
+          "trade_count": 30,
+          "win_rate": 0.0667
         }
       },
       "half": {
         "first_half": {
-          "average_mfe": 599.6759,
-          "expectancy": 61.4759,
-          "max_drawdown": 1921.4,
+          "average_mfe": 584.5133,
+          "expectancy": 52.42,
+          "max_drawdown": 2131.6,
           "median_trade": -160.2,
-          "mfe_capture": 0.3697,
-          "net_pnl": 1782.8,
-          "profit_factor": 1.384,
+          "mfe_capture": 0.3667,
+          "net_pnl": 1572.6,
+          "profit_factor": 1.324,
           "top3_concentration": 0.7825,
-          "trade_count": 29,
-          "win_rate": 0.2414
+          "trade_count": 30,
+          "win_rate": 0.2333
         },
         "second_half": {
-          "average_mfe": 566.8071,
-          "expectancy": 100.9429,
-          "max_drawdown": 3959.2,
-          "median_trade": -222.7,
-          "mfe_capture": 0.6328,
-          "net_pnl": 2826.4,
-          "profit_factor": 1.392,
+          "average_mfe": 556.3931,
+          "expectancy": 91.4207,
+          "max_drawdown": 3749.0,
+          "median_trade": -225.2,
+          "mfe_capture": 0.6224,
+          "net_pnl": 2651.2,
+          "profit_factor": 1.359,
           "top3_concentration": 0.8616,
-          "trade_count": 28,
-          "win_rate": 0.1786
+          "trade_count": 29,
+          "win_rate": 0.1724
         }
       },
       "month": {
@@ -308,16 +308,16 @@
           "win_rate": 0.1053
         },
         "2026-12": {
-          "average_mfe": 632.6824,
-          "expectancy": 220.2588,
+          "average_mfe": 587.6421,
+          "expectancy": 176.7895,
           "max_drawdown": 2056.6,
           "median_trade": -170.2,
-          "mfe_capture": 0.6296,
-          "net_pnl": 3744.4,
-          "profit_factor": 2.237,
+          "mfe_capture": 0.6065,
+          "net_pnl": 3359.0,
+          "profit_factor": 1.984,
           "top3_concentration": 0.9941,
-          "trade_count": 17,
-          "win_rate": 0.2353
+          "trade_count": 19,
+          "win_rate": 0.2105
         }
       },
       "settlement": {
@@ -334,44 +334,44 @@
           "win_rate": 0.8182
         },
         "intraday_exit": {
-          "average_mfe": 291.3739,
-          "expectancy": -238.8957,
-          "max_drawdown": 10989.2,
+          "average_mfe": 287.7667,
+          "expectancy": -236.9708,
+          "max_drawdown": 11374.6,
           "median_trade": -190.2,
-          "mfe_capture": 0.016,
-          "net_pnl": -10989.2,
+          "mfe_capture": 0.0155,
+          "net_pnl": -11374.6,
           "profit_factor": 0.019,
           "top3_concentration": 1.0,
-          "trade_count": 46,
-          "win_rate": 0.0652
+          "trade_count": 48,
+          "win_rate": 0.0625
         }
       }
     },
     "stressed_marketable": {
       "direction": {
         "CALL": {
-          "average_mfe": 614.6667,
-          "expectancy": 199.24,
+          "average_mfe": 606.6065,
+          "expectancy": 183.2903,
           "max_drawdown": 2778.0,
           "median_trade": -200.2,
-          "mfe_capture": 0.6157,
-          "net_pnl": 5977.2,
-          "profit_factor": 2.112,
+          "mfe_capture": 0.6038,
+          "net_pnl": 5682.0,
+          "profit_factor": 2.002,
           "top3_concentration": 0.7568,
-          "trade_count": 30,
-          "win_rate": 0.2
+          "trade_count": 31,
+          "win_rate": 0.1935
         },
         "PUT": {
-          "average_mfe": 488.7704,
-          "expectancy": -126.963,
-          "max_drawdown": 5282.8,
-          "median_trade": -250.2,
+          "average_mfe": 471.3143,
+          "expectancy": -128.5071,
+          "max_drawdown": 5453.0,
+          "median_trade": -230.2,
           "mfe_capture": 0.3678,
-          "net_pnl": -3428.0,
-          "profit_factor": 0.586,
+          "net_pnl": -3598.2,
+          "profit_factor": 0.574,
           "top3_concentration": 0.9733,
-          "trade_count": 27,
-          "win_rate": 0.1481
+          "trade_count": 28,
+          "win_rate": 0.1429
         }
       },
       "exit_reason": {
@@ -400,54 +400,54 @@
           "win_rate": 0.1
         },
         "drawdown_late_morning": {
-          "average_mfe": 275.5714,
-          "expectancy": -628.7714,
-          "max_drawdown": 4401.4,
-          "median_trade": -465.2,
+          "average_mfe": 286.725,
+          "expectancy": -587.075,
+          "max_drawdown": 4696.6,
+          "median_trade": -410.2,
           "mfe_capture": 0.0,
-          "net_pnl": -4401.4,
+          "net_pnl": -4696.6,
           "profit_factor": 0.0,
           "top3_concentration": 0.0,
-          "trade_count": 7,
+          "trade_count": 8,
           "win_rate": 0.0
         },
         "drawdown_morning": {
-          "average_mfe": 118.6759,
-          "expectancy": -209.5103,
-          "max_drawdown": 6075.8,
-          "median_trade": -210.2,
+          "average_mfe": 114.72,
+          "expectancy": -208.2,
+          "max_drawdown": 6246.0,
+          "median_trade": -207.7,
           "mfe_capture": 0.0,
-          "net_pnl": -6075.8,
+          "net_pnl": -6246.0,
           "profit_factor": 0.0,
           "top3_concentration": 0.0,
-          "trade_count": 29,
+          "trade_count": 30,
           "win_rate": 0.0
         }
       },
       "half": {
         "first_half": {
-          "average_mfe": 570.0345,
-          "expectancy": 25.6138,
-          "max_drawdown": 2236.6,
+          "average_mfe": 554.5267,
+          "expectancy": 16.42,
+          "max_drawdown": 2486.8,
           "median_trade": -200.2,
-          "mfe_capture": 0.3802,
-          "net_pnl": 742.8,
-          "profit_factor": 1.134,
+          "mfe_capture": 0.3778,
+          "net_pnl": 492.6,
+          "profit_factor": 1.085,
           "top3_concentration": 0.791,
-          "trade_count": 29,
-          "win_rate": 0.2069
+          "trade_count": 30,
+          "win_rate": 0.2
         },
         "second_half": {
-          "average_mfe": 539.4929,
-          "expectancy": 64.5143,
-          "max_drawdown": 4299.2,
-          "median_trade": -262.7,
-          "mfe_capture": 0.6569,
-          "net_pnl": 1806.4,
-          "profit_factor": 1.223,
+          "average_mfe": 529.8552,
+          "expectancy": 54.869,
+          "max_drawdown": 4049.0,
+          "median_trade": -265.2,
+          "mfe_capture": 0.6458,
+          "net_pnl": 1591.2,
+          "profit_factor": 1.191,
           "top3_concentration": 0.8659,
-          "trade_count": 28,
-          "win_rate": 0.1429
+          "trade_count": 29,
+          "win_rate": 0.1379
         }
       },
       "month": {
@@ -476,16 +476,16 @@
           "win_rate": 0.0526
         },
         "2026-12": {
-          "average_mfe": 604.4471,
-          "expectancy": 183.7882,
+          "average_mfe": 560.0211,
+          "expectancy": 139.9474,
           "max_drawdown": 2376.6,
           "median_trade": -210.2,
-          "mfe_capture": 0.6493,
-          "net_pnl": 3124.4,
-          "profit_factor": 1.881,
+          "mfe_capture": 0.6271,
+          "net_pnl": 2659.0,
+          "profit_factor": 1.663,
           "top3_concentration": 1.0,
-          "trade_count": 17,
-          "win_rate": 0.1765
+          "trade_count": 19,
+          "win_rate": 0.1579
         }
       },
       "settlement": {
@@ -502,16 +502,16 @@
           "win_rate": 0.8182
         },
         "intraday_exit": {
-          "average_mfe": 262.5826,
-          "expectancy": -278.8957,
-          "max_drawdown": 12829.2,
+          "average_mfe": 259.2417,
+          "expectancy": -276.9708,
+          "max_drawdown": 13294.6,
           "median_trade": -230.2,
-          "mfe_capture": 0.0107,
-          "net_pnl": -12829.2,
+          "mfe_capture": 0.0104,
+          "net_pnl": -13294.6,
           "profit_factor": 0.01,
           "top3_concentration": 1.0,
-          "trade_count": 46,
-          "win_rate": 0.0217
+          "trade_count": 48,
+          "win_rate": 0.0208
         }
       }
     }
@@ -519,9 +519,9 @@
   "cash_settled_trades": 11,
   "cohort_id": "spx-prospective-v2-2026-10-02",
   "deferred_session_dates": [
-    "2026-12-24"
+    "2026-12-29"
   ],
-  "eligible_trades": 57,
+  "eligible_trades": 59,
   "endpoint": {
     "blocked_by_incomplete_sessions": true,
     "conditions": {
@@ -532,7 +532,7 @@
       },
       "eligible_trades": {
         "met": false,
-        "observed": 57,
+        "observed": 59,
         "required": 120
       },
       "stressed_winners": {
@@ -560,94 +560,94 @@
     "integrity_checkpoint_due": true,
     "passed": false
   },
-  "generated_at": "2026-12-26T02:36:27.869142+00:00",
+  "generated_at": "2026-12-30T02:33:12.495200+00:00",
   "label": "prospective",
   "models": {
     "corrected_midpoint": {
-      "average_mfe": 643.8947,
+      "average_mfe": 630.2339,
       "complete_fill_coverage": 1.0,
       "crossed_entry_markets": 0,
       "crossed_exit_markets": 0,
       "crossed_exit_observations": 0,
-      "eligible_signals": 57,
-      "expectancy": 164.2316,
-      "gross_pnl": 9629.0,
+      "eligible_signals": 59,
+      "expectancy": 152.9119,
+      "gross_pnl": 9300.0,
       "max_drawdown": 3054.6,
       "median_trade": -135.2,
-      "mfe_capture": 0.4612,
+      "mfe_capture": 0.4553,
       "missing_entry_markets": 0,
       "missing_exit_markets": 0,
       "missing_exit_observations": 0,
       "model": "corrected_midpoint",
-      "net_pnl": 9361.2,
-      "priced_trades": 57,
-      "profit_factor": 2.237,
+      "net_pnl": 9021.8,
+      "priced_trades": 59,
+      "profit_factor": 2.141,
       "settlement_fallbacks": 0,
       "skipped_exit_observations": 0,
       "top3_concentration": 0.5157,
-      "trade_count": 57,
+      "trade_count": 59,
       "unpriced_trades": 0,
-      "win_rate": 0.2456
+      "win_rate": 0.2373
     },
     "marketable": {
-      "average_mfe": 583.5298,
+      "average_mfe": 570.6915,
       "complete_fill_coverage": 1.0,
       "crossed_entry_markets": 0,
       "crossed_exit_markets": 0,
       "crossed_exit_observations": 0,
-      "eligible_signals": 57,
-      "expectancy": 80.8632,
-      "gross_pnl": 4877.0,
+      "eligible_signals": 59,
+      "expectancy": 71.5898,
+      "gross_pnl": 4502.0,
       "max_drawdown": 5880.6,
       "median_trade": -170.2,
-      "mfe_capture": 0.4953,
+      "mfe_capture": 0.4892,
       "missing_entry_markets": 0,
       "missing_exit_markets": 0,
       "missing_exit_observations": 1,
       "model": "marketable",
-      "net_pnl": 4609.2,
-      "priced_trades": 57,
-      "profit_factor": 1.389,
+      "net_pnl": 4223.8,
+      "priced_trades": 59,
+      "profit_factor": 1.345,
       "settlement_fallbacks": 0,
       "skipped_exit_observations": 0,
       "top3_concentration": 0.5253,
-      "trade_count": 57,
+      "trade_count": 59,
       "unpriced_trades": 0,
-      "win_rate": 0.2105
+      "win_rate": 0.2034
     },
     "stressed_marketable": {
-      "average_mfe": 555.0316,
+      "average_mfe": 542.4,
       "complete_fill_coverage": 1.0,
       "crossed_entry_markets": 0,
       "crossed_exit_markets": 0,
       "crossed_exit_observations": 0,
-      "eligible_signals": 57,
-      "expectancy": 44.7228,
-      "gross_pnl": 4877.0,
+      "eligible_signals": 59,
+      "expectancy": 35.3186,
+      "gross_pnl": 4502.0,
       "max_drawdown": 6535.8,
       "median_trade": -210.2,
-      "mfe_capture": 0.5123,
+      "mfe_capture": 0.5065,
       "missing_entry_markets": 0,
       "missing_exit_markets": 0,
       "missing_exit_observations": 1,
       "model": "stressed_marketable",
-      "net_pnl": 2549.2,
-      "priced_trades": 57,
-      "profit_factor": 1.187,
+      "net_pnl": 2083.8,
+      "priced_trades": 59,
+      "profit_factor": 1.148,
       "settlement_fallbacks": 0,
       "skipped_exit_observations": 0,
       "top3_concentration": 0.5302,
-      "trade_count": 57,
+      "trade_count": 59,
       "unpriced_trades": 0,
-      "win_rate": 0.1754
+      "win_rate": 0.1695
     }
   },
   "primary_model": "stressed_marketable",
   "prospective_start_date": "2026-10-02",
   "schema_version": 2,
-  "session_completion_coverage": 0.9831,
-  "sessions_observed": 59,
-  "sessions_recorded": 58,
+  "session_completion_coverage": 0.9836,
+  "sessions_observed": 61,
+  "sessions_recorded": 60,
   "sessions_with_incomplete_data": 1,
   "sessions_without_signal": 1
 }
