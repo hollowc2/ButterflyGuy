@@ -554,13 +554,15 @@ async def test_renewed_chain_outage_restores_unready_without_duplicate_alert():
         for s, sym in zip(STRIKES, SYMBOLS, strict=True)
     }
     calls = 0
+    readiness_at_renewed_outage = None
 
     async def fake_chain(*_args, **_kwargs):
-        nonlocal calls
+        nonlocal calls, readiness_at_renewed_outage
         calls += 1
         if calls == 8:
-            # Right after the 3rd failure of the renewed outage, before another usable mark.
-            assert readiness_snapshot() == (False, "market_data_unavailable")
+            # Capture right after the 3rd failure of the renewed outage and cancel
+            # unconditionally so a regression fails fast instead of looping forever.
+            readiness_at_renewed_outage = readiness_snapshot()
             raise asyncio.CancelledError
         if calls == 4:
             return {"underlyingPrice": 780.0}, None
@@ -597,6 +599,7 @@ async def test_renewed_chain_outage_restores_unready_without_duplicate_alert():
     ):
         await service.monitor_loop(trade(), candidate())
 
+    assert readiness_at_renewed_outage == (False, "market_data_unavailable")
     events = [c.args[0] for c in service.decision_queries.log_event.await_args_list]
     assert events.count("position_market_data_unavailable") == 1
     set_readiness(None)
