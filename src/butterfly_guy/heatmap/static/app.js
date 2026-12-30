@@ -139,6 +139,7 @@ const el = {
   vixRegimePill: document.getElementById("vix-regime-pill"),
   headerSpot: document.getElementById("header-spot"),
   headerSpotChange: document.getElementById("header-spot-change"),
+  replayModeBtn: document.getElementById("replay-mode-btn"),
   backToLiveBtn: document.getElementById("back-to-live-btn"),
 
   scrubberCanvas: document.getElementById("scrubber-canvas"),
@@ -572,6 +573,7 @@ function renderHeader() {
   el.modeBadge.className = `mode-badge ${fresh.cls}`;
   el.modeBadgeText.textContent = fresh.text;
 
+  el.replayModeBtn.classList.toggle("is-active", !state.isLive);
   el.backToLiveBtn.classList.toggle("is-live", state.isLive);
   el.backToLiveBtn.textContent = state.isLive ? "Live Active" : "Back to live";
 
@@ -868,6 +870,58 @@ async function loadSources() {
   }
 }
 
+function populateSessionDropdown(sessions, selectedDate = "") {
+  el.dateSelect.innerHTML = "";
+  for (const s of sessions) {
+    const opt = document.createElement("option");
+    opt.value = s.session_date;
+    const framesSuffix = s.frame_count ? ` (${s.frame_count})` : "";
+    opt.textContent = `${s.session_date}${framesSuffix}`;
+    el.dateSelect.appendChild(opt);
+  }
+  if (selectedDate && sessions.some((s) => s.session_date === selectedDate)) {
+    el.dateSelect.value = selectedDate;
+  }
+}
+
+async function preloadReplayCatalog(sourceName, activeDate, gen) {
+  if (!sourceName || sourceName === "live_gateway") return;
+  try {
+    const data = await fetchJson(
+      `./api/sessions?source=${encodeURIComponent(sourceName)}&underlying=SPX`,
+    );
+    if (gen !== state.requestGen || state.source !== sourceName) return;
+
+    const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    state.sessions = sessions;
+    const preferredDate =
+      (activeDate && sessions.some((s) => s.session_date === activeDate) && activeDate) ||
+      (sessions.length
+        ? sessions.reduce((best, cur) => (cur.session_date > best.session_date ? cur : best))
+            .session_date
+        : "");
+    populateSessionDropdown(sessions, preferredDate);
+
+    if (preferredDate && state.timeline?.session_date !== preferredDate) {
+      const tl = await fetchJson(
+        `./api/session/${encodeURIComponent(preferredDate)}/timeline?source=${encodeURIComponent(sourceName)}&underlying=SPX`,
+      );
+      if (gen !== state.requestGen || state.source !== sourceName) return;
+      state.timeline = tl;
+      state.sessionDate = tl.session_date || preferredDate;
+      const count = tl.frames?.length || 0;
+      state.frameIdx = count > 0 ? count - 1 : 0;
+      scrubber.render({
+        timeline: state.timeline,
+        currentIdx: state.frameIdx,
+        isLive: state.isLive,
+      });
+    }
+  } catch {
+    // Background replay preload is best-effort; live polling remains unaffected.
+  }
+}
+
 async function loadSessions(sourceName, { autoPlay = false } = {}) {
   const gen = nextRequestGen();
   if (sessionsAbort) sessionsAbort.abort();
@@ -888,14 +942,7 @@ async function loadSessions(sourceName, { autoPlay = false } = {}) {
     if (gen !== state.requestGen) return;
 
     state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
-    el.dateSelect.innerHTML = "";
-    for (const s of state.sessions) {
-      const opt = document.createElement("option");
-      opt.value = s.session_date;
-      const framesSuffix = s.frame_count ? ` (${s.frame_count})` : "";
-      opt.textContent = `${s.session_date}${framesSuffix}`;
-      el.dateSelect.appendChild(opt);
-    }
+    populateSessionDropdown(state.sessions);
 
     if (!state.sessions.length) {
       state.sessionDate = "";
@@ -946,6 +993,8 @@ async function loadTimeline(sessionDate, expiration = "", { autoPlay = false, ge
   });
   if (expiration) params.set("expiration", expiration);
 
+  const isNewDate = sessionDate !== state.sessionDate;
+  if (isNewDate) state.frameIdx = 0;
   try {
     const tl = await fetchJson(
       `./api/session/${encodeURIComponent(sessionDate)}/timeline?${params.toString()}`,
@@ -969,7 +1018,7 @@ async function loadTimeline(sessionDate, expiration = "", { autoPlay = false, ge
     if (state.replayExpiration) el.expirationSelect.value = state.replayExpiration;
 
     const count = tl.frames?.length || 0;
-    state.frameIdx = count > 0 ? Math.min(state.frameIdx, count - 1) : 0;
+    state.frameIdx = isNewDate ? 0 : count > 0 ? Math.min(state.frameIdx, count - 1) : 0;
     const loaded = await loadSurface(state.frameIdx, { gen: reqGen });
     if (reqGen !== state.requestGen) return;
     if (autoPlay && loaded && count > 1) {
@@ -1086,13 +1135,35 @@ function enterLiveMode() {
   state.isLive = true;
   state.liveExpiration = "";
   renderHeader();
-  loadLiveSurface({ gen });
+  loadLiveSurface({ gen }).then((ok) => {
+    if (gen === state.requestGen && state.isLive) {
+      const activeDate = ok ? state.surface?.session_date || "" : "";
+      preloadReplayCatalog(liveSrc.name, activeDate, gen);
+    }
+  });
   stopLivePolling();
   liveTimer = setInterval(() => {
     if (state.isLive && !document.hidden) {
       loadLiveSurface({ quiet: true, gen: state.requestGen });
     }
   }, 5000);
+}
+
+async function enterReplayMode() {
+  if (state.source === "live_gateway") {
+    showToast("Replay requires a historical source.", "warn");
+    return;
+  }
+  stopPlayback();
+  stopLivePolling();
+  nextRequestGen();
+  state.isLive = false;
+  if (state.timeline?.frames?.length) {
+    renderHeader();
+    loadSurface(state.frameIdx, { quiet: true });
+    return;
+  }
+  await loadSessions(state.source);
 }
 
 function stopLivePolling() {
@@ -1281,6 +1352,7 @@ function bindEvents() {
   el.qtySelect.value = "1";
 
   el.playPauseBtn.addEventListener("click", togglePlayback);
+  el.replayModeBtn.addEventListener("click", enterReplayMode);
   el.backToLiveBtn.addEventListener("click", enterLiveMode);
 
   el.sourceSelect.addEventListener("change", () => {
