@@ -27,12 +27,15 @@ from butterfly_guy.data.providers import (
 )
 from butterfly_guy.data.schemas import TradeRecord
 from butterfly_guy.data.schwab_client import SchwabClientWrapper
+from butterfly_guy.db.queries import IntentStatusUpdate
 from butterfly_guy.execution.order_manager import (
+    ActiveEntry,
     AmbiguousOrderError,
     BrokerFillError,
     EntryOrderReplacedError,
     IntentPersistenceError,
     TerminalOrderError,
+    parse_broker_fill,
 )
 from butterfly_guy.gateway_client.shadow import ShadowComparingMarketDataProvider
 from butterfly_guy.risk.risk_engine import RiskEngine
@@ -522,7 +525,7 @@ async def test_runtime_reconciliation_sets_gate_unsafe_for_wrong_ratio(monkeypat
     )
     schwab.get_todays_orders.return_value = []
     trades = AsyncMock()
-    trades.get_open_trades.return_value = [OPEN_TRADE]
+    trades.get_open_trades.return_value = [{**OPEN_TRADE, "id": 7}]
     intents = AsyncMock()
     intents.intents_for_day.return_value = []
     gate = BrokerStateGate()
@@ -532,7 +535,9 @@ async def test_runtime_reconciliation_sets_gate_unsafe_for_wrong_ratio(monkeypat
 
     monkeypatch.setattr(asyncio, "sleep", stop_after_one_iteration)
     with pytest.raises(asyncio.CancelledError):
-        await broker_reconciler_loop(schwab, "SPX", trades, intents, gate)
+        await broker_reconciler_loop(
+            schwab, "SPX", trades, intents, gate, active_monitor=_test_monitor(7),
+        )
 
     assert gate.unsafe
     assert "quantity mismatch" in gate.reason
@@ -581,7 +586,16 @@ async def test_runtime_reconciliation_resolution_rearms_alert(monkeypatch):
     schwab.get_account_snapshot.return_value = {"securitiesAccount": {"positions": []}}
     schwab.get_todays_orders.return_value = []
     trades = AsyncMock()
-    trades.get_open_trades.side_effect = [RuntimeError("database unavailable"), []]
+    open_reads = 0
+
+    async def get_open_trades(_underlying):
+        nonlocal open_reads
+        open_reads += 1
+        if open_reads == 1:
+            raise RuntimeError("database unavailable")
+        return []
+
+    trades.get_open_trades.side_effect = get_open_trades
     intents = AsyncMock()
     intents.intents_for_day.return_value = []
     gate = BrokerStateGate()
@@ -659,20 +673,21 @@ async def test_startup_refuses_a_working_bot_owned_order_but_runtime_allows_it()
     # monitor would hand it to the operator as if it were theirs.
     schwab = AsyncMock()
     schwab.get_account_snapshot.return_value = _synthetic_butterfly_snapshot()
+    working = _runtime_fill(closing=True)
     schwab.get_todays_orders.return_value = [{
-        "orderId": 55, "status": "WORKING",
-        "orderLegCollection": [{"instrument": {"symbol": s}} for s in (LOWER, CENTER, UPPER)],
+        **working, "status": "WORKING", "filledQuantity": 0, "orderActivityCollection": [],
     }]
     intents = AsyncMock()
     intents.intents_for_day.return_value = [
         {"id": 2, "side": "EXIT", "status": "WORKING", "broker_order_id": "55", "trade_id": 7}
     ]
+    intents.update_broker_status.return_value = IntentStatusUpdate(True, "WORKING")
     open_rows = [{**OPEN_TRADE, "id": 7}]
 
     with pytest.raises(RuntimeError, match="working bot-owned"):
         await _assert_broker_state_matches_db(schwab, "SPX", open_rows, intents)
     await _assert_broker_state_matches_db(
-        schwab, "SPX", open_rows, intents, allow_repair=False, monitored_trade_id=7
+        schwab, "SPX", open_rows, intents, allow_repair=False, active_monitor=_test_monitor(7)
     )
 
 
@@ -737,10 +752,12 @@ async def test_replaced_exit_intent_requires_reconciliation_only_at_startup(allo
         "CANCEL_REQUESTED", broker_order_id="55", orders=[replaced, canceled]
     )
 
+    intents.update_broker_status.return_value = IntentStatusUpdate(True, "REPLACED")
+
     async def reconcile():
         await _assert_broker_state_matches_db(
             schwab, "SPX", [{**OPEN_TRADE, "id": 7}], intents,
-            allow_repair=allow_repair, monitored_trade_id=None if allow_repair else 7,
+            allow_repair=allow_repair, active_monitor=None if allow_repair else _test_monitor(7),
         )
 
     if allow_repair:
@@ -760,7 +777,7 @@ async def test_runtime_leaves_an_in_flight_exit_intent_to_its_monitor():
 
     await _assert_broker_state_matches_db(
         schwab, "SPX", [{**OPEN_TRADE, "id": 7}], intents,
-        allow_repair=False, monitored_trade_id=7,
+        allow_repair=False, active_monitor=_test_monitor(7),
     )
 
 
@@ -812,8 +829,13 @@ class _IntentTable:
 
     def __init__(self, *rows):
         self.rows = [{"underlying": "SPX", "broker_order_id": None, **row} for row in rows]
-        self.update_broker_status = AsyncMock()
+        self.update_broker_status = AsyncMock(side_effect=self._update)
         self.active_exit_reads = 0
+
+    async def _update(self, intent_id, status, payload):
+        row = next(row for row in self.rows if row["id"] == intent_id)
+        row.update(status=status, raw_broker_payload=payload)
+        return IntentStatusUpdate(True, status)
 
     async def intents_for_day(self, underlying, trade_date):
         return [
@@ -900,7 +922,7 @@ async def test_runtime_does_not_read_exit_intents_outside_the_session():
 
     await _assert_broker_state_matches_db(
         schwab, "SPX", [{**OPEN_TRADE, "id": 7}], intents,
-        trade_date=TODAY, allow_repair=False, monitored_trade_id=7,
+        trade_date=TODAY, allow_repair=False, active_monitor=_test_monitor(7),
     )
 
     assert intents.active_exit_reads == 0
@@ -924,7 +946,9 @@ async def test_startup_still_settles_a_prior_session_trade_with_posted_settlemen
     }
     intents = _IntentTable(_exit_intent(yesterday))
 
-    await _assert_broker_state_matches_db(schwab, "SPX", [trade], intents, trade_date=TODAY)
+    with pytest.raises(RuntimeError, match="exit intent"):
+        await _assert_broker_state_matches_db(schwab, "SPX", [trade], intents, trade_date=TODAY)
+    await _assert_broker_state_matches_db(schwab, "SPX", [trade], _IntentTable(), trade_date=TODAY)
 
 
 LEGS = [{"instrument": {"symbol": s}} for s in (LOWER, CENTER, UPPER)]
@@ -934,6 +958,261 @@ FLAT = {"securitiesAccount": {"positions": []}}
 def _entry_intent(status, broker_order_id=None, **row):
     return {"id": 3, "side": "ENTRY", "trade_id": None, "trade_date": TODAY,
             "status": status, "broker_order_id": broker_order_id, **row}
+
+
+def _test_monitor(trade_id):
+    monitor = ActiveMonitor()
+    monitor.track(trade_id, asyncio.current_task())
+    return monitor
+
+
+def _runtime_open_trade():
+    fill = parse_broker_fill(_runtime_fill(), 1)
+    return {
+        **OPEN_TRADE, "id": 7, "trade_date": TODAY, "underlying": "SPX",
+        "status": "OPEN", "entry_time": fill.execution_time, "entry_price": fill.net_fill_price,
+        "direction": "CALL", "wing_width": 50, "lower_strike": 6000,
+        "center_strike": 6050, "upper_strike": 6100,
+    }
+
+
+def _filled_entry_state():
+    schwab = AsyncMock()
+    schwab.get_account_snapshot.return_value = _synthetic_butterfly_snapshot()
+    schwab.get_todays_orders.return_value = [_runtime_fill()]
+    intents = _IntentTable(_entry_intent(
+        "FILLED", "55", candidate_snapshot=_runtime_open_trade(), quantity=1,
+        raw_broker_payload=_runtime_fill(),
+    ))
+    trades = AsyncMock()
+    trades.get_open_trades.return_value = []
+    trades.get_trades_for_date.return_value = []
+    return schwab, intents, trades
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stage", "outcome"), [
+    ("poll", "monitored"), ("poll", "failed"), ("poll", "cancelled"),
+    ("link", "monitored"), ("risk", "monitored"),
+])
+async def test_runtime_waits_for_entry_handoff(monkeypatch, stage, outcome):
+    # Dec 14: the broker reconciler found the fill while the entry still looked WORKING.
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.is_market_open", lambda: True)
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.session_date", lambda: TODAY)
+    schwab, intents, trades = _filled_entry_state()
+    if stage == "poll":
+        intents.rows[0].update(status="WORKING", raw_broker_payload=None)
+    else:
+        trades.get_open_trades.return_value = [_runtime_open_trade()]
+        if stage == "risk":
+            intents.rows[0]["trade_id"] = 7
+    owner, monitor, gate = ActiveEntry(), ActiveMonitor(), BrokerStateGate()
+    submitted, fill_seen, persist, checked = (asyncio.Event() for _ in range(4))
+    notifier = AsyncMock()
+
+    async def sync_fill(intent_id, status, _order):
+        assert (intent_id, status) == (3, "FILLED")
+        intents.rows[0]["status"] = status
+        intents.rows[0]["raw_broker_payload"] = _order
+        fill_seen.set()
+        return IntentStatusUpdate(True, status)
+
+    wait_for_persistence = owner.wait_for_persistence
+
+    async def wait(*args, **kwargs):
+        fill_seen.set()
+        return await wait_for_persistence(*args, **kwargs)
+
+    monkeypatch.setattr(owner, "wait_for_persistence", wait)
+
+    async def attempt():
+        owner.begin(3)
+        owner.bind_order("55")
+        if stage != "poll":
+            owner.observe_fill(3)
+        submitted.set()
+        await persist.wait()
+        if outcome == "failed":
+            raise AmbiguousOrderError("persistence failed")
+        trades.get_open_trades.return_value = [_runtime_open_trade()]
+        intents.rows[0]["trade_id"] = 7
+        return Mock(trade_id=7), Mock()
+
+    async def hold_monitor(*_):
+        await asyncio.Event().wait()
+
+    async def pause(_seconds):
+        if asyncio.current_task().get_name() == "reconciler":
+            checked.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    intents.update_broker_status.side_effect = sync_fill
+    service = Mock(attempt_entry=AsyncMock(side_effect=attempt))
+    position = Mock(monitor_loop=hold_monitor)
+    position.config.execution.paper_trading = False
+    set_readiness(None)
+    tasks = [asyncio.create_task(entry_loop(
+        service, position, broker_gate=gate, active_monitor=monitor, active_entry=owner,
+    ))]
+    try:
+        await asyncio.wait_for(submitted.wait(), timeout=1)
+        tasks.append(asyncio.create_task(broker_reconciler_loop(
+            schwab, "SPX", trades, intents, gate, critical_notifier=notifier,
+            active_monitor=monitor, active_entry=owner,
+        ), name="reconciler"))
+        await asyncio.wait_for(fill_seen.wait(), timeout=1)
+        assert not checked.is_set()
+        notifier.notify_critical.assert_not_awaited()
+        if outcome == "cancelled":
+            tasks[0].cancel()
+        else:
+            persist.set()
+        await asyncio.wait_for(checked.wait(), timeout=1)
+        if outcome == "monitored":
+            assert monitor.trade_id == 7 and not gate.unsafe
+            assert readiness_snapshot() == (True, None)
+            notifier.notify_critical.assert_not_awaited()
+        else:
+            assert monitor.trade_id is None and gate.unsafe
+            assert "broker_reconciliation_unsafe" in readiness_snapshot()[1]
+            notifier.notify_critical.assert_awaited_once_with("reconciliation_failure")
+            if outcome == "failed":
+                with pytest.raises(LiveTradingHaltedError, match="entry stopped"):
+                    await tasks[0]
+            else:
+                assert tasks[0].cancelled()
+        service.attempt_entry.assert_awaited_once()
+        trades.insert_trade.assert_not_awaited()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        set_readiness(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["account_snapshot", "todays_orders"])
+async def test_runtime_rechecks_stale_entry_after_monitor_handoff(during):
+    # Dec 28: the owner finished after the OPEN query, before the broker reads returned.
+    schwab, intents, trades = _filled_entry_state()
+    monitor, notifier = ActiveMonitor(), AsyncMock()
+    broker_read = getattr(schwab, f"get_{during}")
+
+    async def handoff():
+        trades.get_open_trades.return_value = [_runtime_open_trade()]
+        intents.rows[0]["trade_id"] = 7
+        monitor.track(7, asyncio.current_task())
+        return broker_read.return_value
+
+    broker_read.side_effect = handoff
+    await _reconcile_broker_state(
+        schwab, "SPX", None, intents, trades, notifier, TODAY, allow_repair=False,
+        active_monitor=monitor, active_entry=ActiveEntry(),
+    )
+
+    assert trades.get_open_trades.await_count == 2
+    assert schwab.get_todays_orders.await_count == 2
+    assert schwab.get_account_snapshot.await_count == 2
+    notifier.notify_critical.assert_not_awaited()
+    trades.insert_trade.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "problem", ["wrong_intent", "wrong_order", "expired", "ambiguous", "extra_leg", "wrong_ratio"],
+)
+async def test_runtime_does_not_defer_an_unsafe_fill(monkeypatch, problem):
+    schwab, intents, trades = _filled_entry_state()
+    owner, notifier = ActiveEntry(), AsyncMock()
+    owner.begin(4 if problem == "wrong_intent" else 3)
+    owner.bind_order("56" if problem == "wrong_order" else "55")
+    if problem == "expired":
+        monkeypatch.setattr("butterfly_guy.execution.order_manager.monotonic", lambda: 1)
+        owner.observe_fill(3)
+        monkeypatch.setattr("butterfly_guy.execution.order_manager.monotonic", lambda: 100)
+    elif problem == "ambiguous":
+        intents.rows.append({**intents.rows[0], "id": 4, "broker_order_id": "56"})
+    elif problem == "extra_leg":
+        schwab.get_account_snapshot.return_value = _synthetic_butterfly_snapshot(
+            extra=(_synthetic_position("SPXW  260625C06150000", long=1),)
+        )
+    elif problem == "wrong_ratio":
+        schwab.get_account_snapshot.return_value = _synthetic_butterfly_snapshot(center_short=1)
+
+    async with asyncio.timeout(1):
+        with pytest.raises((RuntimeError, TimeoutError)):
+            await _reconcile_broker_state(
+                schwab, "SPX", None, intents, trades, notifier, TODAY, allow_repair=False,
+                active_monitor=ActiveMonitor(), active_entry=owner,
+            )
+    notifier.notify_critical.assert_awaited_once_with("reconciliation_failure")
+    trades.insert_trade.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("initial_open", "link", "monitored", "fresh_intent", "fresh_trade"),
+    [
+        pytest.param(True, None, None, {}, {}, id="unlinked-open"),
+        pytest.param(True, None, 7, {}, {}, id="unlinked-monitored"),
+        pytest.param(True, 7, None, {}, {}, id="linked-unmonitored"),
+        pytest.param(True, 7, 8, {}, {}, id="wrong-monitor"),
+        pytest.param(False, 8, 7, {}, {}, id="wrong-link"),
+        pytest.param(False, 7, None, {}, {}, id="no-monitor"),
+        pytest.param(False, 7, 7, {}, {"quantity": 2}, id="wrong-trade-quantity"),
+        pytest.param(False, 7, 7, {}, None, id="read-failed"),
+        pytest.param(False, 7, 7, {"quantity": 2}, {}, id="changed-quantity"),
+        pytest.param(False, 7, 7, {"broker_order_id": "56"}, {}, id="changed-order"),
+    ],
+)
+async def test_runtime_entry_requires_verified_handoff(
+    initial_open, link, monitored, fresh_intent, fresh_trade,
+):
+    # A matching OPEN row alone is insufficient evidence of a successful handoff.
+    schwab, intents, trades = _filled_entry_state()
+    monitor, notifier = ActiveMonitor(), AsyncMock()
+    row = _runtime_open_trade()
+    if monitored:
+        monitor.track(monitored, asyncio.current_task())
+    intent = {**intents.rows[0], "trade_id": link}
+    intents.intents_for_day = AsyncMock(side_effect=[[intent], [{**intent, **fresh_intent}]])
+    trades.get_open_trades.side_effect = [
+        [row] if initial_open else [],
+        RuntimeError("read failed") if fresh_trade is None else [{**row, **fresh_trade}],
+    ]
+
+    with pytest.raises(RuntimeError):
+        await _reconcile_broker_state(
+            schwab, "SPX", None, intents, trades, notifier, TODAY, allow_repair=False,
+            active_monitor=monitor, monitored_trade_id=monitor.trade_id, active_entry=ActiveEntry(),
+        )
+    notifier.notify_critical.assert_awaited_once_with("reconciliation_failure")
+    trades.insert_trade.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", ["another_owner", "duplicate_link"])
+async def test_runtime_rejects_ambiguous_ownership_even_with_monitor(conflict):
+    schwab, intents, trades = _filled_entry_state()
+    monitor, owner, notifier = ActiveMonitor(), ActiveEntry(), AsyncMock()
+    monitor.track(7, asyncio.current_task())
+    row = {**OPEN_TRADE, "id": 7}
+    intents.rows[0]["trade_id"] = 7
+    if conflict == "another_owner":
+        owner.begin(3)
+        owner.bind_order("56")
+        trades.get_open_trades.side_effect = [[], [row]]
+    else:
+        intents.rows.append({**intents.rows[0], "id": 4, "broker_order_id": "56"})
+        trades.get_open_trades.return_value = [row]
+
+    with pytest.raises(RuntimeError):
+        await _reconcile_broker_state(
+            schwab, "SPX", None, intents, trades, notifier, TODAY, allow_repair=False,
+            active_monitor=monitor, monitored_trade_id=monitor.trade_id, active_entry=owner,
+        )
+    notifier.notify_critical.assert_awaited_once_with("reconciliation_failure")
 
 
 @pytest.mark.asyncio
@@ -948,22 +1227,22 @@ async def test_runtime_reconciles_fill_before_trade_insert_without_duplicate_ent
     monitor_started = asyncio.Event()
     gate_cleared = asyncio.Event()
     gate = BrokerStateGate()
+    real_clear = gate.clear
+
+    def track_clear() -> None:
+        real_clear()
+        gate_cleared.set()
+
+    gate.clear = track_clear
     active_monitor = ActiveMonitor()
-    schwab = AsyncMock()
-    schwab.get_account_snapshot.return_value = _synthetic_butterfly_snapshot()
-    schwab.get_todays_orders.return_value = [
-        {"orderId": 55, "status": "FILLED", "orderLegCollection": LEGS},
-    ]
-    intents = _IntentTable(_entry_intent("FILLED", "55"))
-    trades = AsyncMock()
-    trades.get_open_trades.return_value = []
+    schwab, intents, trades = _filled_entry_state()
     candidate = Mock()
     trade = Mock(trade_id=7)
 
     async def persist_entry():
         fill_visible.set()
         await allow_insert.wait()
-        trades.get_open_trades.return_value = [{**OPEN_TRADE, "id": 7}]
+        trades.get_open_trades.return_value = [_runtime_open_trade()]
         intents.rows[0]["trade_id"] = 7
         return trade, candidate
 
@@ -981,7 +1260,6 @@ async def test_runtime_reconciles_fill_before_trade_insert_without_duplicate_ent
 
     async def resolve_alert(condition):
         assert condition == "reconciliation_failure"
-        gate_cleared.set()
 
     monkeypatch.setattr(asyncio, "sleep", pause_between_cycles)
     trade_service = Mock(attempt_entry=AsyncMock(side_effect=persist_entry))
@@ -1092,7 +1370,7 @@ async def test_sync_never_reopens_an_intent_closed_by_the_runbook(intent, allow_
 
     await _assert_broker_state_matches_db(
         schwab, "SPX", open_rows, intents, trade_date=TODAY,
-        allow_repair=allow_repair, monitored_trade_id=None if allow_repair else 7,
+        allow_repair=allow_repair, active_monitor=None if allow_repair else _test_monitor(7),
     )
 
     intents.update_broker_status.assert_not_awaited()
@@ -1135,11 +1413,10 @@ async def test_startup_accepts_final_entry_intents(status):
 
 @pytest.mark.asyncio
 async def test_startup_accepts_the_filled_entry_of_its_open_trade():
-    schwab, _ = _unresolved_exit_state("CANCELED")
-    intents = _IntentTable(_entry_intent("FILLED", "55", trade_id=7))
-
+    schwab, intents, _ = _filled_entry_state()
+    intents.rows[0]["trade_id"] = 7
     await _assert_broker_state_matches_db(
-        schwab, "SPX", [{**OPEN_TRADE, "id": 7}], intents, trade_date=TODAY
+        schwab, "SPX", [_runtime_open_trade()], intents, trade_date=TODAY
     )
 
 
@@ -1149,10 +1426,13 @@ async def test_runtime_leaves_an_in_flight_entry_intent_to_its_attempt():
     schwab.get_account_snapshot.return_value = FLAT
     schwab.get_todays_orders.return_value = []
 
-    await _assert_broker_state_matches_db(
+    active_entry = ActiveEntry()
+    active_entry.begin(3)
+    accepted = await _assert_broker_state_matches_db(
         schwab, "SPX", [], _IntentTable(_entry_intent("SUBMITTING")),
-        trade_date=TODAY, allow_repair=False,
+        trade_date=TODAY, allow_repair=False, active_entry=active_entry,
     )
+    assert accepted.pending_entry
 
 
 @pytest.mark.asyncio
@@ -1292,6 +1572,7 @@ async def test_entry_loop_alerts_after_monitor_safety_error(
     position_service.monitor_loop.return_value = _never_awaited()
     monitor_task = Mock()
     monitor_task.done.return_value = True
+    monitor_task.cancelled.return_value = False
     monitor_task.exception.return_value = error
 
     def create_task(coro, **_kwargs):
@@ -1323,6 +1604,7 @@ async def test_entry_loop_alerts_monitor_failure_after_market_close(monkeypatch)
     position_service.monitor_loop.return_value = _never_awaited()
     monitor_task = Mock()
     monitor_task.done.return_value = True
+    monitor_task.cancelled.return_value = False
     monitor_task.exception.return_value = SettlementEvidenceError("missing evidence")
 
     def create_task(coro, **_kwargs):
@@ -1365,6 +1647,7 @@ async def test_live_entry_loop_halts_when_its_monitor_dies_of_any_error(
     position_service.monitor_loop.return_value = _never_awaited()
     monitor_task = Mock()
     monitor_task.done.return_value = True
+    monitor_task.cancelled.return_value = False
     monitor_task.exception.return_value = RuntimeError("unexpected monitor crash")
 
     def create_task(coro, **_kwargs):
@@ -2087,3 +2370,469 @@ def test_startup_realized_pnl_prefers_confirmed_net_cash_for_live_intraday():
     ]
 
     assert _startup_realized_pnl(trades) == pytest.approx(-214.22 - 50.0 + 20.0 - 104.0)
+
+
+def _runtime_fill(order_id="55", *, closing=False):
+    when = "2026-11-19T16:31:00+00:00" if closing else "2026-11-19T16:30:00+00:00"
+    return {
+        "orderId": order_id,
+        "status": "FILLED",
+        "orderType": "NET_CREDIT" if closing else "NET_DEBIT",
+        "quantity": 1,
+        "filledQuantity": 1,
+        "remainingQuantity": 0,
+        "orderLegCollection": [
+            {"legId": index, "quantity": qty, "instruction": instruction,
+             "instrument": {"symbol": symbol}}
+            for index, (symbol, qty, instruction) in enumerate(zip(
+                (LOWER, CENTER, UPPER), (1, 2, 1),
+                ("SELL_TO_CLOSE", "BUY_TO_CLOSE", "SELL_TO_CLOSE") if closing
+                else ("BUY_TO_OPEN", "SELL_TO_OPEN", "BUY_TO_OPEN"), strict=True,
+            ), start=1)
+        ],
+        "orderActivityCollection": [{"executionLegs": [
+            {"legId": index, "price": price, "quantity": qty, "time": when}
+            for index, (price, qty) in enumerate(((0.1, 1), (0.2, 2), (0.7, 1)), start=1)
+        ]}],
+    }
+
+
+async def _runtime_pass(monkeypatch, schwab, trades, intents, gate, **kwargs):
+    async def stop(_):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(asyncio, "sleep", stop)
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.session_date", lambda: TODAY)
+    with pytest.raises(asyncio.CancelledError):
+        await broker_reconciler_loop(schwab, "SPX", trades, intents, gate, **kwargs)
+
+
+@pytest.mark.parametrize("already_unsafe", [False, True])
+@pytest.mark.parametrize("case", ["flat-fill", "unmonitored-open", "canceled-execution",
+                                  "unreadable-working", "mixed-orders", "opening-on-fly",
+                                  "malformed-order-id"])
+async def test_runtime_rejects_unaccounted_broker_state(monkeypatch, already_unsafe, case):
+    schwab = AsyncMock()
+    schwab.get_account_snapshot.return_value = FLAT
+    schwab.get_todays_orders.return_value = []
+    trades = AsyncMock()
+    trades.get_open_trades.return_value = []
+    trades.get_trades_for_date.return_value = []
+    intents = _IntentTable()
+    monitor = ActiveMonitor()
+    fill = _runtime_fill()
+    if case == "flat-fill":
+        intents = _IntentTable(_entry_intent(
+            "FILLED", "55", raw_broker_payload=fill, candidate_snapshot=OPEN_TRADE, quantity=1,
+        ))
+    if case == "canceled-execution":
+        schwab.get_todays_orders.return_value = [{**fill, "status": "CANCELED"}]
+    if case == "unreadable-working":
+        schwab.get_todays_orders.return_value = [{"orderId": 101, "status": "WORKING"}]
+    if case in {"unmonitored-open", "mixed-orders", "opening-on-fly", "malformed-order-id"}:
+        schwab.get_account_snapshot.return_value = _synthetic_butterfly_snapshot()
+        trades.get_open_trades.return_value = [{**OPEN_TRADE, "id": 7}]
+    if case in {"mixed-orders", "opening-on-fly", "malformed-order-id"}:
+        monitor.track(7, asyncio.current_task())
+        working = {"orderId": 99, "status": "WORKING",
+                   "orderLegCollection": fill["orderLegCollection"]}
+        if case == "malformed-order-id":
+            working = {
+                **_runtime_fill({"unexpected": "object"}, closing=True),
+                "status": "WORKING", "filledQuantity": 0, "orderActivityCollection": [],
+            }
+        schwab.get_todays_orders.return_value = [working]
+        if case == "mixed-orders":
+            intents = _IntentTable(_exit_intent(TODAY, "CANCELED", "55"))
+            schwab.get_todays_orders.return_value = [{
+                "orderId": 55, "status": "CANCELED", "childOrderStrategies": [working],
+            }]
+    gate = BrokerStateGate()
+    set_readiness(None)
+    try:
+        if already_unsafe:
+            gate.set_unsafe("prior failure")
+            set_readiness("broker_reconciliation_unsafe")
+        await _runtime_pass(monkeypatch, schwab, trades, intents, gate, active_monitor=monitor)
+        assert gate.unsafe
+        assert readiness_snapshot() == (False, "broker_reconciliation_unsafe")
+    finally:
+        set_readiness(None)
+
+
+async def test_runtime_latches_before_notifying(monkeypatch):
+    schwab = AsyncMock()
+    trades = AsyncMock()
+    trades.get_open_trades.side_effect = RuntimeError("read failed")
+    gate = BrokerStateGate()
+    states_at_notification = []
+
+    async def notify(condition):
+        assert condition == "reconciliation_failure"
+        states_at_notification.append((gate.unsafe, readiness_snapshot()))
+
+    set_readiness(None)
+    try:
+        await _runtime_pass(monkeypatch, schwab, trades, _IntentTable(), gate,
+                            critical_notifier=Mock(notify_critical=AsyncMock(side_effect=notify)))
+        assert states_at_notification == [(True, (False, "broker_reconciliation_unsafe"))]
+    finally:
+        set_readiness(None)
+
+
+@pytest.mark.parametrize("already_unsafe", [False, True])
+async def test_risk_stall_and_refused_stale_working_keep_gate_latched(monkeypatch, already_unsafe):
+    schwab, intents, trades = _filled_entry_state()
+    owner, monitor, gate = ActiveEntry(), ActiveMonitor(), BrokerStateGate()
+    at_risk, finish_risk = asyncio.Event(), asyncio.Event()
+    entered_monitor = asyncio.Event()
+    clock = [100.0]
+    monkeypatch.setattr("butterfly_guy.execution.order_manager.monotonic", lambda: clock[0])
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.is_market_open", lambda: True)
+    set_readiness(None)
+
+    async def attempt():
+        attempt_id = owner.begin(3)
+        owner.bind_order(" 55 ", attempt_id=attempt_id)
+        owner.mark_order_persisted(3, "55", attempt_id=attempt_id)
+        owner.observe_fill(3, order_id="55", attempt_id=attempt_id)
+        assert intents.rows[0]["status"] == "FILLED"
+        trades.get_open_trades.return_value = [_runtime_open_trade()]  # INSERT
+        intents.rows[0]["trade_id"] = 7  # LINK
+        at_risk.set()
+        await finish_risk.wait()
+        return Mock(trade_id=7), Mock()
+
+    async def monitor_position(*_):
+        entered_monitor.set()
+        await asyncio.Event().wait()
+
+    async def pause_entry(_):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio, "sleep", pause_entry)
+    position = Mock(monitor_loop=monitor_position)
+    position.config.execution.paper_trading = False
+    task = asyncio.create_task(entry_loop(
+        Mock(attempt_entry=AsyncMock(side_effect=attempt)),
+        position, broker_gate=gate, active_monitor=monitor, active_entry=owner,
+    ))
+    try:
+        await asyncio.wait_for(at_risk.wait(), timeout=1)
+        # Expire before the first wait, with the row inserted and linked but no monitor.
+        clock[0] = owner.snapshot().deadline
+        if already_unsafe:
+            gate.set_unsafe("prior failure")
+            set_readiness("broker_reconciliation_unsafe")
+        await _runtime_pass(monkeypatch, schwab, trades, intents, gate,
+                            active_entry=owner, active_monitor=monitor)
+        assert gate.unsafe and monitor.trade_id is None
+
+        working = {**_runtime_fill(), "status": "WORKING", "filledQuantity": 0,
+                   "orderActivityCollection": []}
+        schwab.get_todays_orders.return_value = [working]
+        durable = dict(intents.rows[0])
+        read_intents = intents.intents_for_day
+        stale = {**durable, "status": "WORKING", "raw_broker_payload": None}
+        intents.intents_for_day = AsyncMock(side_effect=[[stale], [durable]])
+        intents.update_broker_status.side_effect = None
+        intents.update_broker_status.return_value = IntentStatusUpdate(False, "FILLED")
+        await _runtime_pass(monkeypatch, schwab, trades, intents, gate,
+                            active_entry=owner, active_monitor=monitor)
+        intents.update_broker_status.assert_awaited_once_with(3, "WORKING", working)
+        assert gate.unsafe and monitor.trade_id is None
+        assert readiness_snapshot() == (False, "broker_reconciliation_unsafe")
+
+        monkeypatch.setattr(asyncio, "sleep", pause_entry)
+        finish_risk.set()
+        await asyncio.wait_for(entered_monitor.wait(), timeout=1)
+        schwab.get_todays_orders.return_value = [_runtime_fill()]
+        intents.intents_for_day = read_intents
+        await _runtime_pass(monkeypatch, schwab, trades, intents, gate,
+                            active_entry=owner, active_monitor=monitor)
+        assert monitor.trade_id == 7 and not gate.unsafe
+        assert readiness_snapshot() == (True, None)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        set_readiness(None)
+
+
+@pytest.mark.parametrize("already_unsafe", [False, True])
+@pytest.mark.parametrize("after_wait", ["managed", "extra-position", "new-order", "rapid-close",
+                                       "orphan", "contradictory-id", "conflicting-executions"])
+async def test_runtime_refreshes_evidence_after_ack_race_and_handoff(
+    monkeypatch, already_unsafe, after_wait,
+):
+    schwab, intents, trades = _filled_entry_state()
+    intents.rows[0].update(status="SUBMITTING", broker_order_id=None, raw_broker_payload=None)
+    working = {**_runtime_fill(), "status": "WORKING", "filledQuantity": 0,
+               "orderActivityCollection": []}
+    schwab.get_todays_orders.return_value = [working]
+    owner, monitor, gate = ActiveEntry(), ActiveMonitor(), BrokerStateGate()
+    at_ack, checking, finish = (asyncio.Event() for _ in range(3))
+    real_wait = owner.wait_for_persistence
+
+    async def wait_for_exact_attempt(intent_id, order_id, *, attempt_id):
+        assert (intent_id, order_id, attempt_id) == (3, "55", owner.attempt_id)
+        assert owner.snapshot().first_fill_observed_at is not None
+        checking.set()
+        return await real_wait(intent_id, order_id, attempt_id=attempt_id)
+
+    monkeypatch.setattr(owner, "wait_for_persistence", wait_for_exact_attempt)
+
+    async def handoff():
+        attempt_id = owner.begin(3)
+        owner.bind_order(" 55 ", attempt_id=attempt_id)
+        at_ack.set()
+        await finish.wait()
+        fill = _runtime_fill(" 55 ")
+        intents.rows[0].update(
+            status="FILLED", broker_order_id=" 55 ", trade_id=7, raw_broker_payload=fill,
+        )
+        row = _runtime_open_trade()
+        owner.mark_order_persisted(3, "55", attempt_id=attempt_id)
+        if after_wait == "extra-position":
+            schwab.get_account_snapshot.return_value = _synthetic_butterfly_snapshot(
+                extra=(_synthetic_position("SPXW  260625C06150000", long=1),),
+            )
+        if after_wait == "contradictory-id":
+            fill = {**fill, "order_id": "unrelated"}
+        if after_wait == "conflicting-executions":
+            fill = _runtime_fill("55")
+            fill["orderActivityCollection"][0]["executionLegs"][0]["price"] = 1.2
+        orders = [fill]
+        if after_wait == "new-order":
+            orders.append({**working, "orderId": "new"})
+        if after_wait in {"rapid-close", "orphan"}:
+            schwab.get_account_snapshot.return_value = FLAT
+            if after_wait == "rapid-close":
+                closing = _runtime_fill("operator", closing=True)
+                exit_fill = parse_broker_fill(closing, 1)
+                orders.append(closing)
+                trades.get_trades_for_date.return_value = [{
+                    **row, "status": "CLOSED", "exit_time": exit_fill.execution_time,
+                    "exit_price": exit_fill.net_fill_price,
+                    "metadata": {"exit_order_id": "operator"},
+                }]
+        else:
+            trades.get_open_trades.return_value = [row]
+            monitor.track(7, asyncio.current_task())
+        schwab.get_todays_orders.return_value = orders
+        owner.complete(3, "55", attempt_id=attempt_id)
+        await asyncio.Event().wait()
+
+    set_readiness(None)
+    if already_unsafe:
+        gate.set_unsafe("prior failure")
+        set_readiness("broker_reconciliation_unsafe")
+    entry_task = asyncio.create_task(handoff())
+    reconcile = None
+    try:
+        await asyncio.wait_for(at_ack.wait(), timeout=1)
+        reconcile = asyncio.create_task(_runtime_pass(
+            monkeypatch, schwab, trades, intents, gate, active_entry=owner, active_monitor=monitor,
+        ))
+        await asyncio.wait_for(checking.wait(), timeout=1)
+        assert gate.unsafe == already_unsafe
+        finish.set()
+        await asyncio.wait_for(reconcile, timeout=1)
+        assert gate.unsafe == (after_wait not in {"managed", "rapid-close"})
+        assert schwab.get_account_snapshot.await_count >= 2
+        assert schwab.get_todays_orders.await_count >= 2
+        assert trades.insert_trade.await_count == trades.close_trade.await_count == 0
+    finally:
+        tasks = [entry_task] if reconcile is None else [entry_task, reconcile]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        set_readiness(None)
+
+
+@pytest.mark.parametrize("already_unsafe", [False, True])
+@pytest.mark.parametrize("monitor_state", ["done", "cancelling", "cancelled-during-read"])
+async def test_runtime_requires_live_monitor_through_last_async_read(
+    monkeypatch, already_unsafe, monitor_state,
+):
+    schwab = AsyncMock()
+    schwab.get_account_snapshot.return_value = FLAT
+    schwab.get_todays_orders.return_value = [_runtime_fill("operator", closing=True)]
+    trades = AsyncMock()
+    trades.get_open_trades.return_value = [_runtime_open_trade()]
+    monitor, gate = ActiveMonitor(), BrokerStateGate()
+    worker = asyncio.create_task(asyncio.Event().wait())
+    monitor.track(7, worker)
+
+    async def read_closed(*_):
+        if monitor_state == "cancelled-during-read":
+            worker.cancel()
+        return []
+
+    trades.get_trades_for_date.side_effect = read_closed
+    set_readiness(None)
+    try:
+        if already_unsafe:
+            gate.set_unsafe("prior failure")
+            set_readiness("broker_reconciliation_unsafe")
+        if monitor_state in {"done", "cancelling"}:
+            worker.cancel()
+        if monitor_state == "done":
+            await asyncio.gather(worker, return_exceptions=True)
+        await _runtime_pass(monkeypatch, schwab, trades, _IntentTable(), gate,
+                            active_monitor=monitor)
+        assert gate.unsafe
+        assert monitor.trade_id is None
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        set_readiness(None)
+
+
+@pytest.mark.parametrize(("status", "order_id"), [
+    ("FILLED", "55"), ("FILLED", None), ("CANCELED", "55"), ("PARTIALLY_FILLED", "55"),
+])
+async def test_runtime_does_not_forget_execution_when_history_omits_it(
+    monkeypatch, status, order_id,
+):
+    schwab = AsyncMock()
+    schwab.get_account_snapshot.return_value = FLAT
+    # The FILLED case also takes the conflict-refresh path within each iteration.
+    order = {**_runtime_fill(order_id), "status": status}
+    schwab.get_todays_orders.side_effect = [[order], [], [], []]
+    trades = AsyncMock()
+    trades.get_open_trades.return_value = []
+    trades.get_trades_for_date.return_value = []
+    gate = BrokerStateGate()
+    passes = 0
+
+    async def stop_after_second_pass(_):
+        nonlocal passes
+        assert gate.unsafe
+        passes += 1
+        if passes == 2:
+            raise asyncio.CancelledError
+
+    set_readiness(None)
+    monkeypatch.setattr(asyncio, "sleep", stop_after_second_pass)
+    monkeypatch.setattr("butterfly_guy.scripts.run_live.session_date", lambda: TODAY)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await broker_reconciler_loop(schwab, "SPX", trades, _IntentTable(), gate)
+        assert passes == 2
+    finally:
+        set_readiness(None)
+
+
+@pytest.mark.parametrize("already_unsafe", [False, True])
+async def test_runtime_requires_new_durable_evidence_after_refused_update(
+    monkeypatch, already_unsafe,
+):
+    schwab, intents, trades = _filled_entry_state()
+    schwab.get_account_snapshot.return_value = FLAT
+    cancelled = {**_runtime_fill(), "status": "CANCELED", "filledQuantity": 0,
+                 "orderActivityCollection": []}
+    schwab.get_todays_orders.return_value = [cancelled]
+    durable = dict(intents.rows[0])
+    stale = {**durable, "status": "CANCELED", "raw_broker_payload": None}
+    intents.intents_for_day = AsyncMock(side_effect=[[stale], [durable], [durable]])
+    intents.update_broker_status.side_effect = None
+    intents.update_broker_status.return_value = IntentStatusUpdate(False, "FILLED")
+    gate = BrokerStateGate()
+    set_readiness(None)
+    try:
+        if already_unsafe:
+            gate.set_unsafe("previous unsafe state")
+        await _runtime_pass(monkeypatch, schwab, trades, intents, gate)
+        assert gate.unsafe and "Filled entry intent" in gate.reason
+        intents.update_broker_status.assert_awaited_once_with(3, "CANCELED", cancelled)
+    finally:
+        set_readiness(None)
+
+
+@pytest.mark.parametrize("extra_after_read", [False, True])
+async def test_runtime_proves_settlement_then_reads_broker_again(monkeypatch, extra_after_read):
+    schwab = AsyncMock()
+    schwab.get_account_snapshot.return_value = FLAT
+    schwab.get_todays_orders.return_value = []
+    trades = AsyncMock()
+    trades.get_open_trades.return_value = [_runtime_open_trade()]
+    gate = BrokerStateGate()
+    monitor = _test_monitor(7)
+    gate.set_unsafe("waiting for settlement")
+    monkeypatch.setattr(
+        "butterfly_guy.scripts.run_live.now_eastern",
+        lambda: dt.datetime.combine(TODAY, dt.time(17), tzinfo=EASTERN),
+    )
+    monkeypatch.setattr(
+        "butterfly_guy.scripts.run_live.broker_cash_settlement_from_transactions",
+        lambda transactions, trade: Mock() if transactions and trade.trade_id == 7 else None,
+    )
+
+    async def transactions(day):
+        assert day == TODAY
+        if extra_after_read:
+            schwab.get_todays_orders.return_value = [{
+                **_runtime_fill(), "status": "WORKING", "filledQuantity": 0,
+                "orderActivityCollection": [],
+            }]
+        return [{"settlement": "redacted"}]
+
+    schwab.get_transactions_for_day.side_effect = transactions
+    set_readiness(None)
+    try:
+        await _runtime_pass(
+            monkeypatch, schwab, trades, _IntentTable(), gate, active_monitor=monitor,
+        )
+        assert gate.unsafe == extra_after_read
+        assert schwab.get_todays_orders.await_count == 2
+        assert schwab.get_account_snapshot.await_count == 2
+    finally:
+        set_readiness(None)
+
+
+@pytest.mark.parametrize("already_unsafe", [False, True])
+async def test_runtime_owned_working_entry_is_pending_and_does_not_clear_gate(
+    monkeypatch, already_unsafe,
+):
+    schwab = AsyncMock()
+    schwab.get_account_snapshot.return_value = FLAT
+    working = {**_runtime_fill(), "status": "WORKING", "filledQuantity": 0,
+               "orderActivityCollection": []}
+    schwab.get_todays_orders.return_value = [working]
+    trades = AsyncMock()
+    trades.get_open_trades.return_value = []
+    intents = _IntentTable(_entry_intent(
+        "WORKING", "55", candidate_snapshot=OPEN_TRADE, quantity=1, raw_broker_payload=working,
+    ))
+    owner, gate = ActiveEntry(), BrokerStateGate()
+    owner.begin(3)
+    owner.bind_order("55")
+    set_readiness(None)
+    try:
+        if already_unsafe:
+            gate.set_unsafe("waiting on verification")
+            set_readiness("broker_reconciliation_unsafe")
+        await _runtime_pass(monkeypatch, schwab, trades, intents, gate, active_entry=owner)
+        assert gate.unsafe == already_unsafe
+        assert readiness_snapshot()[0] is not already_unsafe
+    finally:
+        set_readiness(None)
+
+
+async def test_operator_fill_does_not_hide_a_second_unresolved_bot_exit(monkeypatch):
+    schwab = AsyncMock()
+    schwab.get_account_snapshot.return_value = FLAT
+    schwab.get_todays_orders.return_value = [_runtime_fill("operator", closing=True)]
+    trades = AsyncMock()
+    trades.get_open_trades.return_value = [_runtime_open_trade()]
+    trades.get_trades_for_date.return_value = []
+    gate = BrokerStateGate()
+    set_readiness(None)
+    try:
+        await _runtime_pass(
+            monkeypatch, schwab, trades, _IntentTable(_exit_intent(TODAY, "WORKING", "bot")),
+            gate, active_monitor=_test_monitor(7),
+        )
+        assert gate.unsafe and "exit order outcome is unresolved" in gate.reason
+    finally:
+        set_readiness(None)

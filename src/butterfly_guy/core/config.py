@@ -86,6 +86,7 @@ class ExecutionSettings(ConfigModel):
     live_test_date: dt.date | None = None  # only this session may open new test trades
     live_test_max_debit: float = Field(default=4.0, gt=0, le=4.0)
     record_live_execution: bool = False
+    record_paper_entry_inputs: bool = False
     live_test_quote_max_age_seconds: float = Field(default=10.0, gt=0)
 
     def cap_paper_entry_debit(self, limit: float) -> float:
@@ -264,6 +265,10 @@ class AppConfig(BaseSettings):
 
     @model_validator(mode="after")
     def validate_trading_safety(self) -> AppConfig:
+        if self.execution.record_paper_entry_inputs and (
+            not self.execution.paper_trading or self.strategy.underlying != "SPX"
+        ):
+            raise ValueError("paper entry capture is restricted to SPX paper trading")
         if self.execution.live_test_date is not None:
             if (
                 self.strategy.underlying != "SPX"

@@ -424,6 +424,7 @@ class PositionService:
         trade: TradeRecord,
         candidate: ButterflyCandidate,
         recovered_peak: float | None = None,
+        monitor_progress: Any = None,
     ) -> None:
         """Keep diagnostic tasks scoped to this position, including cancellation."""
         provider = getattr(self, "market_data", None)
@@ -448,7 +449,9 @@ class PositionService:
         position_mark_last_usable.labels(underlying=underlying).set(0)
         position_mark_monitor_started.labels(underlying=underlying).set(0)
         try:
-            await self._monitor_loop(trade, candidate, recovered_peak)
+            await self._monitor_loop(
+                trade, candidate, recovered_peak, monitor_progress=monitor_progress
+            )
         finally:
             position_mark_monitor_started.labels(underlying=underlying).set(0)
             if shadow is not None:
@@ -471,6 +474,7 @@ class PositionService:
         trade: TradeRecord,
         candidate: ButterflyCandidate,
         recovered_peak: float | None = None,
+        monitor_progress: Any = None,
     ) -> None:
         """Poll the position, evaluate the state machine and exit when it signals."""
         self.position_manager.reset(trade.entry_price, peak_value=recovered_peak)
@@ -565,6 +569,8 @@ class PositionService:
                         clear_readiness("broker_state_unknown")
                         clear_readiness("manual_close_unresolved")
                         clear_readiness("exit_blocked")
+                        if monitor_progress is not None:
+                            monitor_progress.record_exit_progress(trade.trade_id)
                         await self._record_manual_close(
                             trade, manual_fill, manual_exit_signal, exit_attempt
                         )
@@ -585,6 +591,8 @@ class PositionService:
                 if not valuation_watch_active:
                     mark_watch.set(time.time())
                     valuation_watch_active = True
+                    if monitor_progress is not None:
+                        monitor_progress.resume_valuation(trade.trade_id)
                 # Fetch latest chain for position valuation
                 expiration = get_0dte_expiration()
                 observation = None
@@ -650,6 +658,8 @@ class PositionService:
                     position_mark_last_usable.labels(
                         underlying=self.config.strategy.underlying
                     ).set(time.time())
+                    if monitor_progress is not None:
+                        monitor_progress.record_usable_mark(trade.trade_id)
                 except Exception as market_data_error:
                     await self._record_held_quote_recovery(recovery_evidence)
                     market_data_failures += 1
@@ -851,6 +861,8 @@ class PositionService:
                 elif signal:
                     mark_watch.set(0)
                     valuation_watch_active = False
+                    if monitor_progress is not None:
+                        monitor_progress.record_exit_progress(trade.trade_id)
                     log.info(
                         "exit_signal",
                         reason=signal.reason,
@@ -897,15 +909,24 @@ class PositionService:
                         monitoring_quotes_recorded = True
 
                     try:
+                        exit_kwargs: dict[str, Any] = {
+                            "exit_reason": signal.reason,
+                            "trade_id": trade.trade_id,
+                            "entry_time": trade.entry_time,
+                        }
+                        if monitor_progress is not None:
+                            exit_kwargs["on_progress"] = (
+                                lambda: monitor_progress.record_exit_progress(trade.trade_id)
+                            )
                         fill = await self.order_manager.execute_exit(
                             candidate,
                             pos_state.current_value,
                             trade.quantity,
-                            exit_reason=signal.reason,
-                            trade_id=trade.trade_id,
-                            entry_time=trade.entry_time,
+                            **exit_kwargs,
                         )
                     except BrokerStateUnknownError as unknown:
+                        if monitor_progress is not None:
+                            monitor_progress.record_exit_progress(trade.trade_id)
                         # Order state is uncertain. The bot keeps the exit and resumes the
                         # same walk. A stall the broker check can miss between attempts is
                         # escalated here once.
@@ -926,6 +947,8 @@ class PositionService:
                         await asyncio.sleep(poll_interval)
                         continue
                     except OperatorExitTakeoverError as takeover:
+                        if monitor_progress is not None:
+                            monitor_progress.record_exit_progress(trade.trade_id)
                         await pending_exit_task
                         if trigger_quote_task is not None:
                             await trigger_quote_task
@@ -948,6 +971,8 @@ class PositionService:
                         await asyncio.sleep(poll_interval)
                         continue
                     except TerminalOrderError as terminal:
+                        if monitor_progress is not None:
+                            monitor_progress.record_exit_progress(trade.trade_id)
                         # Schwab refuses or expires exit orders once 0DTE trading ends; no
                         # order is working, and the fly now cash-settles. Only after close.
                         if is_market_open():
@@ -960,6 +985,8 @@ class PositionService:
                             trade_id=trade.trade_id, status=terminal.status,
                         )
                         continue
+                    if monitor_progress is not None:
+                        monitor_progress.record_exit_progress(trade.trade_id)
                     await pending_exit_task
                     if trigger_quote_task is not None:
                         await trigger_quote_task
@@ -1252,7 +1279,9 @@ class PositionService:
             try:
                 settlement = await self._provisional_cash_settlement(trade, candidate)
                 if settlement is None:
-                    settlement = await self._wait_for_broker_cash_settlement(trade)
+                    settlement = await self._wait_for_broker_cash_settlement(
+                        trade, monitor_progress=monitor_progress
+                    )
             except Exception:
                 set_readiness("settlement_evidence_unavailable")
                 raise
@@ -1489,6 +1518,7 @@ class PositionService:
     async def _wait_for_broker_cash_settlement(
         self,
         trade: TradeRecord,
+        monitor_progress: Any = None,
     ) -> BrokerCashSettlement:
         """Wait for Schwab to post all opening and expiration transactions.
 
@@ -1527,6 +1557,9 @@ class PositionService:
                     trade_id=trade.trade_id,
                     error=str(e),
                 )
+            else:
+                if monitor_progress is not None:
+                    monitor_progress.record_exit_progress(trade.trade_id)
             log.debug("broker_cash_settlement_pending", trade_id=trade.trade_id)
             if not pending_alerted and now_eastern() >= alert_at:
                 pending_alerted = True

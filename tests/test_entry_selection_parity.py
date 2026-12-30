@@ -113,3 +113,217 @@ def test_build_entry_selection_parity_uses_configured_rr_target():
         rr_target=selection.candidate.reward_risk,
     )
     assert report["live_pick_rr_distance"] == 0
+
+
+def test_matching_selected_fly_preserved_when_final_common_width_mismatches():
+    live_20 = _candidate(width=20, center=7430.0, cost=1.80)
+    live_30 = _candidate(width=30, center=7440.0, cost=2.90)
+    db_20 = _candidate(width=20, center=7430.0, cost=1.82)
+    db_30 = _candidate(width=30, center=7445.0, cost=2.95)
+
+    live = _selection(live_20, live_30)
+    db = _selection(db_20, db_30)
+
+    report = build_entry_selection_parity(
+        live=live,
+        db=db,
+        snapshot_lag_seconds=5.0,
+        db_snapshot_time="2026-10-01T14:00:00+00:00",
+        db_spot=7400.0,
+        live_spot=7400.2,
+    )
+
+    assert report["width_match"] is True
+    assert report["center_match"] is True
+    assert report["ranking_flip"] is False
+    assert [(d["width"], d["center_match"]) for d in report["per_width_deltas"]] == [
+        (20, True),
+        (30, False),
+    ]
+
+
+def test_mismatching_selected_fly_preserved_when_final_common_width_matches():
+    live_20 = _candidate(width=20, center=7430.0, cost=1.80)
+    live_30 = _candidate(width=30, center=7440.0, cost=2.90)
+    db_20 = _candidate(width=20, center=7435.0, cost=1.82)
+    db_30 = _candidate(width=30, center=7440.0, cost=2.95)
+
+    live = _selection(live_20, live_30)
+    db = _selection(db_20, db_30)
+
+    report = build_entry_selection_parity(
+        live=live,
+        db=db,
+        snapshot_lag_seconds=5.0,
+        db_snapshot_time="2026-10-01T14:00:00+00:00",
+        db_spot=7400.0,
+        live_spot=7400.2,
+    )
+
+    assert report["width_match"] is True
+    assert report["center_match"] is False
+    assert report["ranking_flip"] is False
+    assert [(d["width"], d["center_match"]) for d in report["per_width_deltas"]] == [
+        (20, False),
+        (30, True),
+    ]
+
+
+def test_width_mismatch_with_matching_centers_is_not_center_match():
+    live_20 = _candidate(width=20, center=7430.0, cost=1.80)
+    live_30 = _candidate(width=30, center=7440.0, cost=2.90)
+    db_20 = _candidate(width=20, center=7430.0, cost=1.82)
+    db_30 = _candidate(width=30, center=7430.0, cost=2.85)
+
+    live = _selection(live_20, live_30)
+    db = EntrySelectionResult(
+        candidate=db_30,
+        candidates=(db_20, db_30),
+        active_widths=(20, 30),
+        active_sigmas=(0.25, 0.50),
+        per_width_bests=(db_20, db_30),
+        selection_method="VIX",
+    )
+
+    report = build_entry_selection_parity(
+        live=live,
+        db=db,
+        snapshot_lag_seconds=5.0,
+        db_snapshot_time="2026-10-01T14:00:00+00:00",
+        db_spot=7400.0,
+        live_spot=7400.2,
+    )
+
+    assert report["live_selected"]["center"] == report["db_selected"]["center"]
+    assert report["width_match"] is False
+    assert report["center_match"] is False
+    assert report["ranking_flip"] is True
+    assert [(d["width"], d["center_match"]) for d in report["per_width_deltas"]] == [
+        (20, True),
+        (30, False),
+    ]
+
+
+def test_missing_selection_keeps_top_level_flags_false_and_per_width_deltas_intact():
+    c20 = _candidate(width=20, center=7430.0, cost=1.80)
+    c30 = _candidate(width=30, center=7440.0, cost=2.90)
+    none_sel = EntrySelectionResult(
+        candidate=None,
+        candidates=(c20, c30),
+        active_widths=(20, 30),
+        active_sigmas=(0.25, 0.50),
+        per_width_bests=(c20, c30),
+        selection_method="VIX",
+    )
+    some_sel = _selection(c20, c30)
+
+    for live, db in ((none_sel, some_sel), (some_sel, none_sel), (none_sel, none_sel)):
+        report = build_entry_selection_parity(
+            live=live,
+            db=db,
+            snapshot_lag_seconds=5.0,
+            db_snapshot_time="2026-10-01T14:00:00+00:00",
+            db_spot=7400.0,
+            live_spot=7400.2,
+        )
+        assert report["width_match"] is False
+        assert report["center_match"] is False
+        assert report["ranking_flip"] is False
+        assert [(d["width"], d["center_match"]) for d in report["per_width_deltas"]] == [
+            (20, True),
+            (30, True),
+        ]
+
+
+def test_disjoint_widths_leave_per_width_deltas_empty():
+    live = _selection(_candidate(width=20, center=7430.0, cost=1.80))
+    db = _selection(_candidate(width=30, center=7430.0, cost=2.90))
+
+    report = build_entry_selection_parity(
+        live=live,
+        db=db,
+        snapshot_lag_seconds=5.0,
+        db_snapshot_time="2026-10-01T14:00:00+00:00",
+        db_spot=7400.0,
+        live_spot=7400.2,
+    )
+
+    assert report["width_match"] is False
+    assert report["center_match"] is False
+    assert report["ranking_flip"] is True
+    assert report["per_width_deltas"] == []
+
+
+def test_permuted_width_ordering_preserves_selected_and_per_width_flags():
+    live_20 = _candidate(width=20, center=7430.0, cost=1.80)
+    live_30 = _candidate(width=30, center=7440.0, cost=2.90)
+    live_40 = _candidate(width=40, center=7450.0, cost=3.80)
+    db_20 = _candidate(width=20, center=7430.0, cost=1.82)
+    db_30 = _candidate(width=30, center=7445.0, cost=2.92)
+    db_40 = _candidate(width=40, center=7455.0, cost=3.85)
+
+    live = _selection(live_20, live_30, live_40)
+    db = EntrySelectionResult(
+        candidate=db_20,
+        candidates=(db_40, db_20, db_30),
+        active_widths=(40, 20, 30),
+        active_sigmas=(0.75, 0.25, 0.50),
+        per_width_bests=(db_40, db_20, db_30),
+        selection_method="VIX",
+    )
+
+    report = build_entry_selection_parity(
+        live=live,
+        db=db,
+        snapshot_lag_seconds=5.0,
+        db_snapshot_time="2026-10-01T14:00:00+00:00",
+        db_spot=7400.0,
+        live_spot=7400.2,
+    )
+
+    assert report["width_match"] is True
+    assert report["center_match"] is True
+    assert report["ranking_flip"] is False
+    assert [(d["width"], d["center_match"]) for d in report["per_width_deltas"]] == [
+        (20, True),
+        (30, False),
+        (40, False),
+    ]
+
+
+def test_selected_center_match_preserves_half_point_tolerance():
+    live_within = _selection(
+        _candidate(width=20, center=7430.4, cost=1.80),
+        _candidate(width=30, center=7440.0, cost=2.90),
+    )
+    db_within = _selection(
+        _candidate(width=20, center=7430.0, cost=1.82),
+        _candidate(width=30, center=7445.0, cost=2.95),
+    )
+    report_within = build_entry_selection_parity(
+        live=live_within,
+        db=db_within,
+        snapshot_lag_seconds=1.0,
+        db_snapshot_time="2026-10-01T14:00:00+00:00",
+        db_spot=7400.0,
+        live_spot=7400.0,
+    )
+    assert report_within["center_match"] is True
+
+    live_at_boundary = _selection(
+        _candidate(width=20, center=7430.5, cost=1.80),
+        _candidate(width=30, center=7440.0, cost=2.90),
+    )
+    db_at_boundary = _selection(
+        _candidate(width=20, center=7430.0, cost=1.82),
+        _candidate(width=30, center=7440.0, cost=2.95),
+    )
+    report_boundary = build_entry_selection_parity(
+        live=live_at_boundary,
+        db=db_at_boundary,
+        snapshot_lag_seconds=1.0,
+        db_snapshot_time="2026-10-01T14:00:00+00:00",
+        db_spot=7400.0,
+        live_spot=7400.0,
+    )
+    assert report_boundary["center_match"] is False

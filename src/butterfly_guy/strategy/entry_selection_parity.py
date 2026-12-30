@@ -70,13 +70,15 @@ def build_entry_selection_parity(
         db_width_best = db_by_width.get(live_width_best.wing_width)
         if db_width_best is None:
             continue
-        center_match = abs(live_width_best.center_strike - db_width_best.center_strike) < 0.5
+        width_center_match = (
+            abs(live_width_best.center_strike - db_width_best.center_strike) < 0.5
+        )
         per_width_deltas.append(
             {
                 "width": live_width_best.wing_width,
                 "live_center": live_width_best.center_strike,
                 "db_center": db_width_best.center_strike,
-                "center_match": center_match,
+                "center_match": width_center_match,
                 "live_mark": round(live_width_best.cost, 4),
                 "db_mark": round(db_width_best.cost, 4),
                 "live_cost": round(live_width_best.cost, 4),

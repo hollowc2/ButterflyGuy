@@ -67,6 +67,7 @@ data/spx-subminute/
 data/research-prospective-minute/
 
 # Real option chain cache
+/data/chains/SPX/paper_entry/
 data/chains/*.json
 data/chains/*/*.json
 data/chains/*.jsonl

@@ -22,9 +22,13 @@ from butterfly_guy.core.exit_pricing import (
 from butterfly_guy.data.schemas import ButterflyCandidate, OptionQuote
 from butterfly_guy.data.schwab_client import OrderRejectedError
 from butterfly_guy.execution.order_manager import (
+    ENTRY_PERSIST_TIMEOUT_SECONDS,
+    ActiveEntry,
     AmbiguousOrderError,
     BrokerFillError,
+    EntryAttemptSnapshot,
     EntryOrderReplacedError,
+    EntryOutcome,
     IntentPersistenceError,
     LiveSpread,
     OperatorExitTakeoverError,
@@ -141,6 +145,25 @@ def filled_order() -> dict:
     return json.loads(
         (Path(__file__).parent / "fixtures/trade_177_entry_fill_redacted.json").read_text()
     )
+
+
+def filled_entry_order(candidate: ButterflyCandidate | None = None, **overrides) -> dict:
+    """Redacted entry fill fixture stamped with candidate leg symbols and expiration date."""
+    cand = candidate or make_entry_candidate(5900, 5950, 6000, 2.5)
+    payload = filled_order()
+    symbols = (cand.lower_symbol, cand.center_symbol, cand.upper_symbol)
+    for leg, symbol in zip(payload["orderLegCollection"], symbols, strict=True):
+        leg["instrument"] = {"assetType": "OPTION", "symbol": symbol}
+    fill_date = (
+        cand.lower_quote.expiration
+        if cand.lower_quote is not None
+        else dt.date(2026, 3, 21)
+    )
+    fill_ts = f"{fill_date.isoformat()}T14:00:16+0000"
+    for exec_leg in payload["orderActivityCollection"][0]["executionLegs"]:
+        exec_leg["time"] = fill_ts
+    payload.update(overrides)
+    return payload
 
 
 def broker_fill():
@@ -586,13 +609,559 @@ async def test_exit_ladder_stops_after_ambiguous_submit():
 
 
 @pytest.mark.asyncio
+async def test_active_entry_waits_only_for_its_live_order_and_wakes_on_clear():
+    entry = ActiveEntry()
+    entry.begin(42)
+    assert not await entry.wait_for_persistence(42, "ORD1")
+    entry.bind_order("ORD1")
+    assert not await entry.wait_for_persistence(43, "ORD1")
+    assert not await entry.wait_for_persistence(42, "ORD2")
+
+    waiter = asyncio.create_task(entry.wait_for_persistence(42, "ORD1"))
+    await asyncio.sleep(0)
+    assert not waiter.done()
+    entry.clear()
+    assert await asyncio.wait_for(waiter, timeout=1)
+    assert not await entry.wait_for_persistence(42, "ORD1")
+
+
+@pytest.mark.asyncio
+async def test_active_entry_rejects_done_and_cancelling_owners():
+    entry = ActiveEntry()
+
+    async def owner():
+        entry.begin(42)
+        entry.bind_order("ORD1")
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(owner())
+    await asyncio.sleep(0)
+    task.cancel()
+    assert not await entry.wait_for_persistence(42, "ORD1")
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not await entry.wait_for_persistence(42, "ORD1")
+
+
+@pytest.mark.asyncio
+async def test_reconciler_first_fill_starts_one_deadline_and_cannot_cancel_owner():
+    entry = ActiveEntry()
+    entry.begin(42)
+    entry.bind_order("ORD1")
+    with patch("butterfly_guy.execution.order_manager.monotonic", return_value=0) as clock:
+        waiter = asyncio.create_task(entry.wait_for_persistence(42, "ORD1"))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        clock.return_value = ENTRY_PERSIST_TIMEOUT_SECONDS
+        entry.observe_fill(42)
+        with pytest.raises(TimeoutError):
+            await entry.wait_for_persistence(42, "ORD1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("post_cancel", [False, True])
+async def test_entry_owns_fill_before_status_write_through_return(post_cancel):
+    om, schwab = make_order_manager(make_settings(retry_interval_seconds=0 if post_cancel else 2))
+    om.active_entry = MagicMock(wraps=ActiveEntry())
+    om.intent_queries = AsyncMock()
+    om.intent_queries.create_intent.return_value = 42
+    schwab.get_order_status = AsyncMock(return_value=filled_entry_order())
+
+    async def place_order(_spec):
+        om.active_entry.begin.assert_called_once_with(42)
+        return "ORD1"
+
+    async def mark_order_id(intent_id, order_id):
+        om.active_entry.bind_order.assert_called_once_with(order_id, attempt_id=1)
+
+    schwab.place_order.side_effect = place_order
+    om.intent_queries.mark_broker_order_id.side_effect = mark_order_id
+    with patch("butterfly_guy.execution.order_manager.monotonic", return_value=0) as clock:
+        async def update_status(intent_id, status, payload=None):
+            if status == "FILLED":
+                clock.return_value = ENTRY_PERSIST_TIMEOUT_SECONDS
+
+        om.intent_queries.update_broker_status.side_effect = update_status
+        result = await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.5), 2.5)
+        assert result["intent_id"] == 42
+        assert schwab.cancel_order.await_count == int(post_cancel)
+        with pytest.raises(TimeoutError):
+            await om.active_entry.wait_for_persistence(42, "ORD1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["unfilled", "error", "cancelled"])
+async def test_entry_releases_ownership_without_a_fill(outcome):
+    om, schwab = make_order_manager(make_settings())
+    om.active_entry = ActiveEntry()
+    om.intent_queries = AsyncMock()
+    om.intent_queries.create_intent.return_value = 42
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
+    if outcome == "unfilled":
+        assert await om.execute_single_attempt(candidate, 2.5) is None
+    else:
+        error = RuntimeError if outcome == "error" else asyncio.CancelledError
+        om.intent_queries.mark_broker_order_id.side_effect = error()
+        with pytest.raises(AmbiguousOrderError if outcome == "error" else asyncio.CancelledError):
+            await om.execute_single_attempt(candidate, 2.5)
+    schwab.place_order.assert_awaited_once()
+    assert not await om.active_entry.wait_for_persistence(42, "ORD1")
+
+
+@pytest.mark.asyncio
+async def test_active_entry_on_time_release_with_delayed_waiter_scheduling():
+    entry = ActiveEntry()
+    now = 100.0
+    real_wait = asyncio.wait
+
+    async def delayed_wait(fs, *, timeout=None, return_when=asyncio.FIRST_COMPLETED):
+        nonlocal now
+        done, pending = await real_wait(fs, timeout=timeout, return_when=return_when)
+        # Simulate event-loop stall: waiter resumes well after the deadline even
+        # though the owner actually completed before the deadline expired.
+        now = 115.0
+        return done, pending
+
+    with patch("butterfly_guy.execution.order_manager.monotonic", side_effect=lambda: now):
+        attempt_id = entry.begin(42)
+        entry.bind_order("ORD1")
+        deadline = entry.observe_fill(42)
+        assert deadline == pytest.approx(110.0)
+
+        with patch("butterfly_guy.execution.order_manager.asyncio.wait", side_effect=delayed_wait):
+            waiter = asyncio.create_task(
+                entry.wait_for_persistence(42, "ORD1", attempt_id=attempt_id)
+            )
+            await asyncio.sleep(0)
+            now = 109.5
+            completed = entry.clear(outcome=EntryOutcome.SUCCEEDED, attempt_id=attempt_id)
+            assert await asyncio.wait_for(waiter, timeout=1) is True
+
+    assert isinstance(completed, EntryAttemptSnapshot)
+    assert completed.attempt_id == attempt_id
+    assert completed.outcome is EntryOutcome.SUCCEEDED
+    assert completed.first_fill_observed_at == pytest.approx(100.0)
+    assert completed.deadline == pytest.approx(110.0)
+    assert completed.completed_at == pytest.approx(109.5)
+    assert completed.completed_on_time is True
+    assert completed.deadline_expired is False
+    assert completed.is_expired(now=115.0) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completion_time", [110.0, 110.25])
+async def test_active_entry_late_release_racing_timeout_is_rejected(completion_time):
+    entry = ActiveEntry()
+    now = 100.0
+    real_wait = asyncio.wait
+
+    async def racing_wait(fs, *, timeout=None, return_when=asyncio.FIRST_COMPLETED):
+        nonlocal now
+        done, pending = await real_wait(fs, timeout=timeout, return_when=return_when)
+        # Release became runnable on the same turn as the timeout firing.
+        assert done
+        return done, pending
+
+    with patch("butterfly_guy.execution.order_manager.monotonic", side_effect=lambda: now):
+        attempt_id = entry.begin(42)
+        entry.bind_order("ORD1")
+        entry.observe_fill(42)
+
+        with patch("butterfly_guy.execution.order_manager.asyncio.wait", side_effect=racing_wait):
+            waiter = asyncio.create_task(
+                entry.wait_for_persistence(42, "ORD1", attempt_id=attempt_id)
+            )
+            await asyncio.sleep(0)
+            now = completion_time
+            entry.clear(outcome=EntryOutcome.SUCCEEDED, attempt_id=attempt_id)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(waiter, timeout=1)
+
+    retained = entry.get_attempt(attempt_id)
+    assert retained is not None
+    assert retained.outcome is EntryOutcome.TIMED_OUT
+    assert retained.completed_at == pytest.approx(completion_time)
+    assert retained.deadline == pytest.approx(110.0)
+    assert retained.completed_on_time is False
+    assert retained.deadline_expired is True
+    assert retained.is_expired(now=completion_time) is True
+
+
+@pytest.mark.asyncio
+async def test_active_entry_deadline_expired_before_observation_preserves_owner():
+    entry = ActiveEntry()
+    now = 10.0
+    owner_cancelled = False
+    release_owner = asyncio.Event()
+
+    async def owner_task():
+        nonlocal owner_cancelled
+        try:
+            await release_owner.wait()
+        except asyncio.CancelledError:
+            owner_cancelled = True
+            raise
+
+    with patch("butterfly_guy.execution.order_manager.monotonic", side_effect=lambda: now):
+        task = asyncio.create_task(owner_task())
+        try:
+            await asyncio.sleep(0)
+            with patch(
+                "butterfly_guy.execution.order_manager.asyncio.current_task",
+                return_value=task,
+            ):
+                attempt_id = entry.begin(42)
+            entry.bind_order("ORD1")
+            entry.observe_fill(42)
+
+            now = 25.0
+            with pytest.raises(TimeoutError):
+                await entry.wait_for_persistence(42, "ORD1", attempt_id=attempt_id)
+
+            assert not task.done()
+            assert not task.cancelled()
+            snap = entry.snapshot()
+            assert snap is not None
+            assert snap.is_active is True
+            assert snap.completed_at is None
+            assert snap.timed_out_observed_at == pytest.approx(25.0)
+            assert snap.deadline_expired is True
+            assert snap.is_expired(now=25.0) is True
+            assert snap.completed_on_time is None
+
+            # Later completion by the owner still cannot claim success.
+            final = entry.clear(outcome=EntryOutcome.SUCCEEDED, attempt_id=attempt_id)
+            assert final is not None
+            assert final.outcome is EntryOutcome.TIMED_OUT
+            assert final.completed_at == pytest.approx(25.0)
+            assert final.completed_on_time is False
+        finally:
+            release_owner.set()
+            await task
+    assert not owner_cancelled
+
+
+@pytest.mark.asyncio
+async def test_active_entry_cleanup_during_reconciliation_retains_evidence():
+    entry = ActiveEntry()
+    now = 50.0
+    with patch("butterfly_guy.execution.order_manager.monotonic", side_effect=lambda: now):
+        attempt_id = entry.begin(42)
+        entry.bind_order("  ORD1  ")
+        entry.mark_order_persisted(42, "ORD1", attempt_id=attempt_id)
+        entry.observe_fill(42, order_id="ORD1", attempt_id=attempt_id)
+
+        waiter = asyncio.create_task(
+            entry.wait_for_persistence(42, "  ORD1  ", attempt_id=attempt_id)
+        )
+        await asyncio.sleep(0)
+        now = 54.0
+        entry.clear()
+        assert await asyncio.wait_for(waiter, timeout=1) is True
+
+    assert entry.snapshot() is None
+    assert entry.intent_id is None
+    assert entry.order_id is None
+    retained = entry.get_attempt(attempt_id)
+    assert retained is not None
+    assert retained == entry.latest_snapshot()
+    assert retained == entry.find_attempt(42, "ORD1")
+    assert retained.order_id == "ORD1"
+    assert retained.order_id_persisted is True
+    assert retained.first_fill_observed_at == pytest.approx(50.0)
+    assert retained.deadline == pytest.approx(60.0)
+    assert retained.completed_at == pytest.approx(54.0)
+    assert retained.outcome is EntryOutcome.SUCCEEDED
+    assert retained.completed_on_time is True
+    assert entry.find_attempt(42, "ORD2") is None
+
+
+@pytest.mark.asyncio
+async def test_active_entry_owner_cancellation_and_replacement():
+    entry = ActiveEntry()
+    now = 1.0
+    with patch("butterfly_guy.execution.order_manager.monotonic", side_effect=lambda: now):
+        started = asyncio.Event()
+
+        async def cancelled_owner():
+            aid = entry.begin(41)
+            entry.bind_order("ORD41")
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                # Legacy clear() inside a cancelling task must record CANCELLED.
+                entry.clear()
+            return aid
+
+        task = asyncio.create_task(cancelled_owner())
+        await started.wait()
+        first_id = entry.attempt_id
+        waiter_cancel = asyncio.create_task(entry.wait_for_persistence(41, "ORD41"))
+        await asyncio.sleep(0)
+        now = 2.0
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await asyncio.wait_for(waiter_cancel, timeout=1) is False
+        cancelled_snap = entry.get_attempt(first_id)
+        assert cancelled_snap is not None
+        assert cancelled_snap.outcome is EntryOutcome.CANCELLED
+        assert cancelled_snap.completed_at == pytest.approx(2.0)
+
+        # Replacement attempt while previous attempt is still active.
+        now = 3.0
+        old_id = entry.begin(42)
+        entry.bind_order("ORD42")
+        old_waiter = asyncio.create_task(
+            entry.wait_for_persistence(42, "ORD42", attempt_id=old_id)
+        )
+        await asyncio.sleep(0)
+        now = 4.0
+        new_id = entry.begin(43)
+        entry.bind_order("ORD43")
+        assert await asyncio.wait_for(old_waiter, timeout=1) is False
+
+        old_snap = entry.get_attempt(old_id)
+        assert old_snap is not None
+        assert old_snap.outcome is EntryOutcome.REPLACED
+        assert old_snap.completed_at == pytest.approx(4.0)
+
+        # Previous attempt's cleanup or completion must never affect replacement.
+        now = 5.0
+        entry.clear(outcome=EntryOutcome.SUCCEEDED, attempt_id=old_id)
+        assert entry.complete(42, "ORD42", attempt_id=old_id) is None
+        current = entry.snapshot()
+        assert current is not None
+        assert current.attempt_id == new_id
+        assert current.intent_id == 43
+        assert current.order_id == "ORD43"
+        assert current.is_active is True
+        assert await entry.wait_for_persistence(42, "ORD42") is False
+
+        new_waiter = asyncio.create_task(
+            entry.wait_for_persistence(43, "ORD43", attempt_id=new_id)
+        )
+        await asyncio.sleep(0)
+        now = 6.0
+        entry.clear(outcome=EntryOutcome.SUCCEEDED, attempt_id=new_id)
+        assert await asyncio.wait_for(new_waiter, timeout=1) is True
+
+
+@pytest.mark.asyncio
+async def test_active_entry_no_deadline_renewal_on_repeated_observations():
+    entry = ActiveEntry()
+    now = 10.0
+    with patch("butterfly_guy.execution.order_manager.monotonic", side_effect=lambda: now):
+        attempt_id = entry.begin(42)
+        entry.bind_order("ORD1")
+        d1 = entry.observe_fill(42)
+        now = 15.0
+        d2 = entry.observe_fill(42, order_id="ORD1", attempt_id=attempt_id)
+        # Mismatched calls are ignored and cannot disturb or renew the deadline.
+        assert entry.observe_fill(99) is None
+        assert entry.observe_fill(42, order_id="ORD2") is None
+        assert entry.observe_fill(42, attempt_id=attempt_id + 1) is None
+        now = 22.0
+        d3 = entry.observe_fill(42)
+        assert d1 == d2 == d3 == pytest.approx(20.0)
+        snap = entry.snapshot()
+        assert snap is not None
+        assert snap.first_fill_observed_at == pytest.approx(10.0)
+        assert snap.deadline == pytest.approx(20.0)
+        assert snap.timed_out_observed_at == pytest.approx(22.0)
+
+        entry.clear(outcome=EntryOutcome.FAILED, attempt_id=attempt_id)
+        now = 30.0
+        assert entry.observe_fill(42) is None
+        retained = entry.get_attempt(attempt_id)
+        assert retained is not None
+        assert retained.first_fill_observed_at == pytest.approx(10.0)
+        assert retained.deadline == pytest.approx(20.0)
+        assert retained.completed_at == pytest.approx(22.0)
+        assert retained.outcome is EntryOutcome.FAILED
+
+
+@pytest.mark.asyncio
+async def test_active_entry_exposes_normalized_order_id_before_db_persistence():
+    om, schwab = make_order_manager(make_settings(retry_interval_seconds=2))
+    om.active_entry = ActiveEntry()
+    om.intent_queries = AsyncMock()
+    om.intent_queries.create_intent.return_value = 42
+    allow_db_ack = asyncio.Event()
+    db_ack_entered = asyncio.Event()
+    schwab.place_order = AsyncMock(return_value="  ORD99  ")
+    schwab.get_order_status = AsyncMock(return_value=filled_entry_order(orderId="ORD99"))
+
+    async def mark_order_id(intent_id, order_id):
+        db_ack_entered.set()
+        await allow_db_ack.wait()
+
+    om.intent_queries.mark_broker_order_id.side_effect = mark_order_id
+    entry_task = asyncio.create_task(
+        om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.5), 2.5)
+    )
+    await asyncio.wait_for(db_ack_entered.wait(), timeout=1)
+
+    in_flight = om.active_entry.snapshot()
+    assert in_flight is not None
+    assert in_flight.intent_id == 42
+    assert in_flight.order_id == "ORD99"
+    assert in_flight.order_id_persisted is False
+    assert in_flight.order_id_persisted_at is None
+    assert om.active_entry.order_id == "ORD99"
+    assert om.active_entry.order_id_persisted is False
+
+    allow_db_ack.set()
+    result = await asyncio.wait_for(entry_task, timeout=1)
+    assert result["order_id"] == "ORD99"
+
+    persisted = om.active_entry.snapshot()
+    assert persisted is not None
+    assert persisted.order_id == "ORD99"
+    assert persisted.order_id_persisted is True
+    assert persisted.order_id_persisted_at is not None
+    assert persisted.first_fill_observed_at is not None
+    assert persisted.deadline == pytest.approx(
+        persisted.first_fill_observed_at + ENTRY_PERSIST_TIMEOUT_SECONDS
+    )
+
+
+@pytest.mark.asyncio
+async def test_active_entry_rejects_blank_and_conflicting_order_ids():
+    entry = ActiveEntry()
+    entry.begin(42)
+    with pytest.raises(ValueError, match="blank"):
+        entry.bind_order("   ")
+    assert entry.bind_order("ORD1") is True
+    assert entry.bind_order("  ORD1  ") is True
+    with pytest.raises(ValueError, match="already bound"):
+        entry.bind_order("ORD2")
+
+    om, schwab = make_order_manager(make_settings())
+    om.active_entry = ActiveEntry()
+    om.intent_queries = AsyncMock()
+    om.intent_queries.create_intent.return_value = 42
+    schwab.place_order = AsyncMock(return_value="   ")
+    with pytest.raises(AmbiguousOrderError):
+        await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.5), 2.5)
+    latest = om.active_entry.latest_snapshot()
+    assert latest is not None
+    assert latest.outcome is EntryOutcome.FAILED
+    assert latest.order_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario,expected_outcome,exc_type",
+    [
+        ("unfilled", EntryOutcome.CANCELLED, None),
+        ("replaced", EntryOutcome.REPLACED, EntryOrderReplacedError),
+        ("cancelled", EntryOutcome.CANCELLED, asyncio.CancelledError),
+        ("failed", EntryOutcome.FAILED, AmbiguousOrderError),
+    ],
+)
+async def test_execute_single_attempt_records_distinct_terminal_outcomes(
+    scenario, expected_outcome, exc_type
+):
+    om, schwab = make_order_manager(make_settings(retry_interval_seconds=2))
+    om.active_entry = ActiveEntry()
+    om.intent_queries = AsyncMock()
+    om.intent_queries.create_intent.return_value = 42
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.5)
+
+    if scenario == "unfilled":
+        schwab.get_order_status = AsyncMock(return_value={"status": "CANCELED"})
+    elif scenario == "replaced":
+        schwab.get_order_status = AsyncMock(return_value={"status": "REPLACED"})
+    elif scenario == "cancelled":
+        om.intent_queries.mark_broker_order_id.side_effect = asyncio.CancelledError()
+    elif scenario == "failed":
+        om.intent_queries.mark_broker_order_id.side_effect = RuntimeError("db down")
+
+    if exc_type is None:
+        assert await om.execute_single_attempt(candidate, 2.5) is None
+    else:
+        with pytest.raises(exc_type):
+            await om.execute_single_attempt(candidate, 2.5)
+
+    assert om.active_entry.snapshot() is None
+    latest = om.active_entry.latest_snapshot()
+    assert latest is not None
+    assert latest.intent_id == 42
+    assert latest.order_id == "ORD1"
+    assert latest.outcome is expected_outcome
+    assert latest.completed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_rejected_child_with_filled_parent_does_not_start_fill_deadline():
+    om, schwab = make_order_manager(make_settings(retry_interval_seconds=2))
+    om.active_entry = ActiveEntry()
+    om.intent_queries = AsyncMock()
+    om.intent_queries.create_intent.return_value = 42
+    schwab.get_order_status = AsyncMock(
+        return_value={
+            "status": "FILLED",
+            "orderId": "ORD1",
+            "childOrderStrategies": [{"status": "REJECTED"}],
+        }
+    )
+
+    with pytest.raises(TerminalOrderError, match="REJECTED"):
+        await om.execute_single_attempt(make_entry_candidate(5900, 5950, 6000, 2.5), 2.5)
+
+    latest = om.active_entry.latest_snapshot()
+    assert latest is not None
+    assert latest.outcome is EntryOutcome.FAILED
+    assert latest.first_fill_observed_at is None
+    assert latest.deadline is None
+
+
+@pytest.mark.asyncio
+async def test_post_cancel_fill_records_deadline_before_db_status_write():
+    om, schwab = make_order_manager(make_settings(retry_interval_seconds=0))
+    om.active_entry = ActiveEntry()
+    om.intent_queries = AsyncMock()
+    om.intent_queries.create_intent.return_value = 42
+    schwab.get_order_status = AsyncMock(return_value=filled_entry_order())
+    seen_before_status_write: list[EntryAttemptSnapshot | None] = []
+    now = 200.0
+
+    async def update_status(intent_id, status, payload=None):
+        if status == "FILLED":
+            seen_before_status_write.append(om.active_entry.snapshot())
+
+    om.intent_queries.update_broker_status.side_effect = update_status
+    with patch("butterfly_guy.execution.order_manager.monotonic", side_effect=lambda: now):
+        result = await om.execute_single_attempt(
+            make_entry_candidate(5900, 5950, 6000, 2.5), 2.5
+        )
+
+    assert result is not None
+    assert result["post_cancel"] is True
+    assert result["intent_id"] == 42
+    assert len(seen_before_status_write) == 1
+    snap = seen_before_status_write[0]
+    assert snap is not None
+    assert snap.is_active is True
+    assert snap.order_id == "ORD1"
+    assert snap.order_id_persisted is True
+    assert snap.first_fill_observed_at == pytest.approx(200.0)
+    assert snap.deadline == pytest.approx(210.0)
+    assert om.active_entry.snapshot() == snap
+
+
+@pytest.mark.asyncio
 async def test_single_attempt_creates_intent_before_live_submit_and_saves_order_id():
     settings = make_settings(paper_trading=False, retry_interval_seconds=0)
     om, schwab = make_order_manager(settings)
     om.intent_queries = AsyncMock()
     om.intent_queries.create_intent.return_value = 42
     candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
-    schwab.get_order_status = AsyncMock(return_value=filled_order())
+    schwab.get_order_status = AsyncMock(return_value=filled_entry_order(candidate))
 
     result = await om.execute_single_attempt(candidate, limit_price=2.50)
 
@@ -606,11 +1175,12 @@ async def test_single_attempt_creates_intent_before_live_submit_and_saves_order_
 async def test_single_attempt_rejects_broker_fill_above_submitted_limit():
     settings = make_settings(paper_trading=False, retry_interval_seconds=0)
     om, schwab = make_order_manager(settings)
-    schwab.get_order_status = AsyncMock(return_value=filled_order())
+    candidate = make_entry_candidate(5900, 5950, 6000, 2.50)
+    schwab.get_order_status = AsyncMock(return_value=filled_entry_order(candidate))
 
     with pytest.raises(BrokerFillError, match="exceeds submitted limit"):
         await om.execute_single_attempt(
-            make_entry_candidate(5900, 5950, 6000, 2.50),
+            candidate,
             limit_price=0.40,
         )
 
@@ -999,7 +1569,7 @@ async def test_single_attempt_ignores_other_underlying_positions():
             ]
         }
     }
-    schwab.get_order_status = AsyncMock(return_value=filled_order())
+    schwab.get_order_status = AsyncMock(return_value=filled_entry_order())
 
     result = await om.execute_single_attempt(
         make_entry_candidate(5900, 5950, 6000, 2.50), limit_price=2.50
@@ -1814,7 +2384,8 @@ async def test_post_cancel_recovers_from_one_read_without_a_status(final):
 
     assert schwab.get_order_status.await_count == 2
     assert (result is None) == (final == "canceled")
-    om.intent_queries.update_broker_status.assert_awaited_once_with(42, last["status"], last)
+    expected = {**last, "orderId": "ORD1"} if final == "filled" else last
+    om.intent_queries.update_broker_status.assert_awaited_once_with(42, last["status"], expected)
 
 
 @pytest.mark.asyncio
@@ -2222,7 +2793,8 @@ async def test_fill_poll_recovers_from_missing_status_without_recording_it(final
         result = await om._wait_for_fill("ORD1", 6, intent_id=42)
     assert bool(result) == (final == "FILLED")
     assert clock[0] == 2
-    om.intent_queries.update_broker_status.assert_awaited_once_with(42, final, payload)
+    expected = {**payload, "orderId": "ORD1"} if final == "FILLED" else payload
+    om.intent_queries.update_broker_status.assert_awaited_once_with(42, final, expected)
     schwab.place_order.assert_not_awaited()
 
 
@@ -2271,7 +2843,7 @@ async def test_entry_post_cancel_read_budget_exhaustion_preserves_original_unkno
 async def test_single_attempt_waits_the_callers_walk_interval():
     settings = make_settings(paper_trading=False, retry_interval_seconds=20)
     om, schwab = make_order_manager(settings)
-    schwab.get_order_status = AsyncMock(return_value=filled_order())
+    schwab.get_order_status = AsyncMock(return_value=filled_entry_order())
     om._wait_for_fill = AsyncMock(wraps=om._wait_for_fill)
 
     await om.execute_single_attempt(
