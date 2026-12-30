@@ -396,10 +396,13 @@ async def test_primary_rate_limit_backoff_and_retry_after_without_chain_fallback
     ):
         await service.monitor_loop(trade(), candidate())
 
-    # 3rd 429 at t=130s sets retry_at=175s (45s) and triggers market_data_alerted
-    # (outage_alert_at = 100s + 60s = 160s). Wakes at 30.0s for the prolonged-outage
-    # reminder, sleeps remaining 15.0s WITHOUT an early quote read, then retries.
-    assert sleeps == [10.0, 20.0, 30.0, 15.0, 6.0, 10.0]
+    # 1st 429 (t=100): sleeps 10s (retry at 110).
+    # 2nd 429 (t=110, retry at 130): wakes at t=118 (8s later, 18s = 3*6s outage threshold)
+    #   to emit unavailable, then sleeps remaining 12s (no early retry).
+    # 3rd 429 (t=130, Retry-After 45, retry at 175): wakes at t=160 (30s later, 60s outage)
+    #   to emit prolonged, then sleeps remaining 15s (no early retry).
+    # Healthy quote (t=175): resets streak, sleeps 6s. 1st 429 again (t=181): sleeps 10s.
+    assert sleeps == [10.0, 8.0, 12.0, 30.0, 15.0, 6.0, 10.0]
     provider.get_option_chain_observed.assert_not_awaited()
     provider.get_option_chain.assert_not_awaited()
     set_readiness(None)
@@ -472,6 +475,121 @@ async def test_long_retry_after_wakes_for_outage_reminder_and_market_close():
     assert "position_market_data_unavailable" in events
     assert "position_market_data_outage_prolonged" in events
     set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_first_poll_long_retry_after_emits_unavailable_and_prolonged_before_close():
+    from butterfly_guy.core.time_utils import EASTERN
+
+    set_readiness(None)
+    now = [0.0]
+    clock = [NOW.astimezone(EASTERN)]  # 13:33 EDT
+    market_open = [True]
+    close_time = dt.time(13, 35)  # 2 min after NOW
+    client = SimpleNamespace(
+        get_available_quotes=AsyncMock(side_effect=[GatewayRateLimitError(600)])
+    )
+    service, _ = _xsp_paper_service(client)
+    service._record_exit_metrics = AsyncMock()
+    service.trade_queries.close_trade = AsyncMock(return_value=True)
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+        clock[0] = clock[0] + dt.timedelta(seconds=seconds)
+        if clock[0].time() >= close_time:
+            market_open[0] = False
+
+    with (
+        patch(
+            "butterfly_guy.services.position_service.is_market_open",
+            side_effect=lambda: market_open[0],
+        ),
+        patch("butterfly_guy.services.position_service.session_date", return_value=NOW.date()),
+        patch(
+            "butterfly_guy.services.position_service.get_0dte_expiration",
+            return_value=NOW.date(),
+        ),
+        patch(
+            "butterfly_guy.services.position_service.market_close_time",
+            return_value=close_time,
+        ),
+        patch("butterfly_guy.services.position_service.now_eastern", side_effect=lambda: clock[0]),
+        patch("butterfly_guy.services.position_service.monotonic", side_effect=lambda: now[0]),
+        patch("butterfly_guy.services.position_service.asyncio.sleep", side_effect=fake_sleep),
+        patch(
+            "butterfly_guy.services.position_service.notify_telegram",
+            new=AsyncMock(return_value=True),
+        ),
+        patch.object(
+            service,
+            "_settlement_spot_price",
+            new=AsyncMock(return_value=(780.0, "test", NOW)),
+        ),
+    ):
+        await service.monitor_loop(trade(), candidate())
+
+    # 1st poll fails with Retry-After 600 at t=0:
+    # wakes at t=18s (3 * 6s) for unavailable, t=60s (42s later) for prolonged,
+    # then t=120s (60s later) for close — only ONE quotes_v1 request total.
+    assert sleeps == [18.0, 42.0, 60.0]
+    assert client.get_available_quotes.await_count == 1
+    events = [c.args[0] for c in service.decision_queries.log_event.await_args_list]
+    assert events.count("position_market_data_unavailable") == 1
+    assert events.count("position_market_data_outage_prolonged") == 1
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_primary_paper_exit_preserves_negative_raw_spread_bid_for_execution_drag():
+    # lower=(0.05, 0.10, 0.15), center=(0.10, 0.15, 0.20), upper=(0.25, 0.30, 0.35)
+    # Raw spread bid = 0.05 + 0.25 - 2*0.20 = -0.10; raw mark = 0.10 + 0.30 - 2*0.15 = 0.10
+    resp = _quote_response(
+        marks=(0.10, 0.15, 0.30),
+        overrides={
+            0: {"bid": 0.05, "ask": 0.15, "mark": 0.10},
+            1: {"bid": 0.10, "ask": 0.20, "mark": 0.15},
+            2: {"bid": 0.25, "ask": 0.35, "mark": 0.30},
+        },
+    )
+    client = SimpleNamespace(get_available_quotes=AsyncMock(return_value=resp))
+    service, provider = _xsp_paper_service(client)
+    service.state_machine.evaluate.side_effect = None
+    service.state_machine.evaluate.return_value = SimpleNamespace(
+        reason="drawdown_morning", urgency="HIGH",
+    )
+    real_om = OrderManager(
+        schwab=AsyncMock(),
+        builder=MagicMock(),
+        settings=service.config.execution,
+        underlying="XSP",
+        market_data=provider,
+    )
+    real_om._fetch_live_spread = AsyncMock(
+        side_effect=AssertionError("must not fetch option_chain_v1")
+    )
+    service.order_manager = real_om
+    service._close_filled_trade = AsyncMock()
+    service._record_exit_metrics = AsyncMock()
+    service._start_post_exit_recording = MagicMock()
+
+    with (
+        patch("butterfly_guy.services.position_service.is_market_open", return_value=True),
+        patch("butterfly_guy.services.position_service.session_date", return_value=NOW.date()),
+        patch(
+            "butterfly_guy.services.position_service.get_0dte_expiration",
+            return_value=NOW.date(),
+        ),
+        patch("butterfly_guy.services.position_service.now_eastern", return_value=NOW),
+        patch("butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()),
+    ):
+        await service.monitor_loop(trade(), candidate())
+
+    diag = service._close_filled_trade.await_args.kwargs["metadata"]["exit_execution_diagnostics"]
+    assert diag["observed_bid"] == pytest.approx(-0.10)
+    assert diag["observed_mark"] == pytest.approx(0.10)
+    real_om._fetch_live_spread.assert_not_awaited()
 
 
 @pytest.mark.asyncio

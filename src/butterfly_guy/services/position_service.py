@@ -845,12 +845,42 @@ class PositionService:
                     and monotonic() < held_quote_retry_at
                 ):
                     if (
-                        market_data_alerted
-                        and market_data_failure_started_at is not None
+                        market_data_failure_started_at is not None
                         and last_failure_details is not None
                     ):
                         outage_seconds = round(monotonic() - market_data_failure_started_at, 1)
-                        if outage_seconds >= next_outage_alert_seconds:
+                        unavailable_after = MARKET_DATA_FAILURE_THRESHOLD * monitor_poll_interval
+                        if not market_data_alerted and outage_seconds >= unavailable_after:
+                            market_data_alerted = True
+                            set_readiness("market_data_unavailable")
+                            details = {**last_failure_details, "outage_seconds": outage_seconds}
+                            log.error("position_market_data_unavailable", **details)
+                            await self._best_effort(
+                                "position_market_data_unavailable_event",
+                                self.decision_queries.log_event(
+                                    "position_market_data_unavailable",
+                                    details,
+                                    underlying=self.config.strategy.underlying,
+                                ),
+                            )
+                            alert_text = (
+                                f"WARNING: {self.config.strategy.underlying} position market data "
+                                f"is unavailable for trade {trade.trade_id}; "
+                                "valuation-dependent exits suspended; position remains OPEN. "
+                                + "; ".join(
+                                    f"{leg['strike']:g} {candidate.direction}: {leg['reason']}"
+                                    + (f" (quote age {leg['age_seconds']:.0f}s)"
+                                       if leg['age_seconds'] is not None else "")
+                                    for leg in last_held_legs if leg["reason"] != "usable"
+                                )
+                            )
+                            if not incident_alerted:
+                                incident_alerted = True
+                                await self._notify_incident(
+                                    alert_text, context="position_market_data_unavailable",
+                                    critical=self.config.execution.paper_trading is False,
+                                )
+                        elif market_data_alerted and outage_seconds >= next_outage_alert_seconds:
                             next_outage_alert_seconds = (outage_seconds // 300 + 1) * 300
                             escalation = {
                                 **last_failure_details,
@@ -882,8 +912,13 @@ class PositionService:
                                 critical=self.config.execution.paper_trading is False,
                             )
                     outage_alert_at = (
-                        market_data_failure_started_at + next_outage_alert_seconds
-                        if market_data_alerted and market_data_failure_started_at is not None
+                        market_data_failure_started_at
+                        + (
+                            next_outage_alert_seconds
+                            if market_data_alerted
+                            else MARKET_DATA_FAILURE_THRESHOLD * monitor_poll_interval
+                        )
+                        if market_data_failure_started_at is not None
                         else None
                     )
                     await _wait_for_retry_or_deadline(
@@ -1055,36 +1090,38 @@ class PositionService:
                     last_held_legs = held_legs
                     if market_data_failures == 1:
                         log.warning("position_market_data_degraded", **failure_details)
-                    if market_data_failures == MARKET_DATA_FAILURE_THRESHOLD:
+                    if (
+                        market_data_failures == MARKET_DATA_FAILURE_THRESHOLD
+                        and not market_data_alerted
+                    ):
                         set_readiness("market_data_unavailable")
                         log.error("position_market_data_unavailable", **failure_details)
-                        if not market_data_alerted:
-                            market_data_alerted = True
-                            await self._best_effort(
-                                "position_market_data_unavailable_event",
-                                self.decision_queries.log_event(
-                                    "position_market_data_unavailable",
-                                    failure_details,
-                                    underlying=self.config.strategy.underlying,
-                                ),
+                        market_data_alerted = True
+                        await self._best_effort(
+                            "position_market_data_unavailable_event",
+                            self.decision_queries.log_event(
+                                "position_market_data_unavailable",
+                                failure_details,
+                                underlying=self.config.strategy.underlying,
+                            ),
+                        )
+                        alert_text = (
+                            f"WARNING: {self.config.strategy.underlying} position market data "
+                            f"is unavailable for trade {trade.trade_id}; "
+                            "valuation-dependent exits suspended; position remains OPEN. "
+                            + "; ".join(
+                                f"{leg['strike']:g} {candidate.direction}: {leg['reason']}"
+                                + (f" (quote age {leg['age_seconds']:.0f}s)"
+                                   if leg['age_seconds'] is not None else "")
+                                for leg in held_legs if leg["reason"] != "usable"
                             )
-                            alert_text = (
-                                f"WARNING: {self.config.strategy.underlying} position market data "
-                                f"is unavailable for trade {trade.trade_id}; "
-                                "valuation-dependent exits suspended; position remains OPEN. "
-                                + "; ".join(
-                                    f"{leg['strike']:g} {candidate.direction}: {leg['reason']}"
-                                    + (f" (quote age {leg['age_seconds']:.0f}s)"
-                                       if leg['age_seconds'] is not None else "")
-                                    for leg in held_legs if leg["reason"] != "usable"
-                                )
+                        )
+                        if not incident_alerted:
+                            incident_alerted = True
+                            await self._notify_incident(
+                                alert_text, context="position_market_data_unavailable",
+                                critical=self.config.execution.paper_trading is False,
                             )
-                            if not incident_alerted:
-                                incident_alerted = True
-                                await self._notify_incident(
-                                    alert_text, context="position_market_data_unavailable",
-                                    critical=self.config.execution.paper_trading is False,
-                                )
                     if (market_data_alerted
                             and failure_details["outage_seconds"] >= next_outage_alert_seconds):
                         # One reminder per poll; skip missed intervals rather than burst.
@@ -1128,8 +1165,13 @@ class PositionService:
                         and monotonic() < held_quote_retry_at
                     ):
                         outage_alert_at = (
-                            market_data_failure_started_at + next_outage_alert_seconds
-                            if market_data_alerted and market_data_failure_started_at is not None
+                            market_data_failure_started_at
+                            + (
+                                next_outage_alert_seconds
+                                if market_data_alerted
+                                else MARKET_DATA_FAILURE_THRESHOLD * monitor_poll_interval
+                            )
+                            if market_data_failure_started_at is not None
                             else None
                         )
                         await _wait_for_retry_or_deadline(
@@ -1289,10 +1331,13 @@ class PositionService:
                             and self.config.execution.paper_trading
                             and self.config.execution.paper_min_oi_per_leg == 0
                         ):
+                            lo_q = quotes[candidate.lower_strike]
+                            ce_q = quotes[candidate.center_strike]
+                            up_q = quotes[candidate.upper_strike]
                             exit_kwargs["paper_spread"] = LiveSpread(
-                                bid=pos_state.spread_bid,
-                                mark=pos_state.current_value,
-                                ask=pos_state.spread_ask,
+                                bid=lo_q.bid + up_q.bid - 2 * ce_q.ask,
+                                mark=lo_q.mark + up_q.mark - 2 * ce_q.mark,
+                                ask=lo_q.ask + up_q.ask - 2 * ce_q.bid,
                             )
                         fill = await self.order_manager.execute_exit(
                             candidate,
