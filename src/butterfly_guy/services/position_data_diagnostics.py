@@ -25,8 +25,10 @@ def held_leg_evidence(
     observation: ChainObservation | None,
     *,
     chain_failed: bool = False,
+    quote_source: str = "chain",
 ) -> list[dict[str, Any]]:
-    """Distinguish provider omission from stale filtering using the same chain read."""
+    """Distinguish provider omission from stale filtering using the same read."""
+    is_quotes = quote_source == "quotes_v1"
     legs = []
     for name in ("lower", "center", "upper"):
         strike = getattr(candidate, f"{name}_strike")
@@ -42,10 +44,12 @@ def held_leg_evidence(
         if quote:
             reason = "usable"
         elif chain_failed:
-            reason = "chain_read_failed"
+            reason = "quotes_read_failed" if is_quotes else "chain_read_failed"
         elif omitted:
             reason = ("missing_quote_timestamp" if omitted.age_seconds is None
                       or "missing_event_timestamp" in omitted.flags else "stale_quote")
+        elif is_quotes:
+            reason = "missing_from_quote_response"
         else:
             reason = "missing_from_gateway_chain" if observation else "missing_from_chain"
         event = omitted.event_timestamp if omitted else timing.event_timestamp if timing else None

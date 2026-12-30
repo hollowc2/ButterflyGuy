@@ -400,7 +400,7 @@ def load_config(config_path: str | Path = "config.yaml", env_file: str = ".env")
         yaml_data.setdefault("collector", {})["align_offset_seconds"] = offset
     if (recover := os.getenv("BUTTERFLY_XSP_RECOVER_HELD_QUOTES", "")):
         yaml_data.setdefault("position_data", {})["recover_held_quotes"] = recover
-    if (primary := os.getenv("BUTTERFLY_XSP_PRIMARY_HELD_QUOTES", "")):
+    if (primary := os.getenv("BUTTERFLY_XSP_PRIMARY_HELD_QUOTES", "").strip()):
         yaml_data.setdefault("position_data", {})["primary_held_quotes"] = primary
 
     return AppConfig(**yaml_data)

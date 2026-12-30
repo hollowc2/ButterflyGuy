@@ -17,6 +17,7 @@ from butterfly_guy.data.providers import (
     GatewayAuthoritativeMarketDataProvider,
     GatewayMarketDataError,
 )
+from butterfly_guy.execution.order_manager import OrderManager
 from butterfly_guy.services.position_service import (
     _parse_primary_held_quotes,
 )
@@ -111,7 +112,9 @@ def test_primary_held_quotes_env_override_supports_instant_rollback(monkeypatch)
     cfg = load_config(config_path="configs/config_xsp.yaml", env_file="/dev/null")
     assert cfg.position_data.primary_held_quotes is True
     assert cfg.position_data.held_quotes_poll_interval_seconds == 6.0
-    assert cfg.position_data.shadow_held_quotes is False
+    # Kept true in YAML so flag rollback restores shadow monitoring automatically;
+    # runtime suppresses it while primary_held_quotes is true.
+    assert cfg.position_data.shadow_held_quotes is True
 
     # SPX and NDX checked-in configs remain strictly off.
     spx_cfg = load_config(config_path="configs/config.yaml", env_file="/dev/null")
@@ -119,9 +122,13 @@ def test_primary_held_quotes_env_override_supports_instant_rollback(monkeypatch)
     assert spx_cfg.position_data.primary_held_quotes is False
     assert ndx_cfg.position_data.primary_held_quotes is False
 
-    monkeypatch.setenv("BUTTERFLY_XSP_PRIMARY_HELD_QUOTES", "false")
+    monkeypatch.setenv("BUTTERFLY_XSP_PRIMARY_HELD_QUOTES", " false ")
     rolled_back = load_config(config_path="configs/config_xsp.yaml", env_file="/dev/null")
     assert rolled_back.position_data.primary_held_quotes is False
+
+    monkeypatch.setenv("BUTTERFLY_XSP_PRIMARY_HELD_QUOTES", "   ")
+    whitespace_only = load_config(config_path="configs/config_xsp.yaml", env_file="/dev/null")
+    assert whitespace_only.position_data.primary_held_quotes is True
 
     monkeypatch.delenv("BUTTERFLY_XSP_PRIMARY_HELD_QUOTES")
     monkeypatch.setenv("POSITION_DATA__PRIMARY_HELD_QUOTES", "false")
@@ -273,10 +280,31 @@ def test_parse_primary_held_quotes_rejects_unusable_legs(name, kwargs):
     assert obs.source == "gateway_quotes_v1"
 
 
-def test_parse_primary_held_quotes_allows_crossed_market_normalized_and_quiet_age():
+def test_parse_primary_held_quotes_rejects_crossed_market_wire_shape():
+    # The pinned gateway's quotes_v1 normalizer emits "crossed_market" with prices
+    # still crossed (unlike option_chain_v1 which swaps and emits crossed_market_normalized).
     resp = _quote_response(
-        ages=(1.0, 45.0, 298.6),
-        overrides={2: {"data_quality_flags": ("crossed_market_normalized",)}},
+        overrides={
+            2: {
+                "bid": 0.95,
+                "ask": 0.85,
+                "mark": 0.90,
+                "data_quality_flags": ("crossed_market",),
+            }
+        }
+    )
+    quotes, obs = _parse_primary_held_quotes(
+        resp, SYMBOLS, candidate(), NOW.date(), evaluated_at=NOW,
+    )
+    assert set(quotes) == {STRIKES[0], STRIKES[1]}
+    assert len(obs.omitted) == 1
+    assert "crossed_market" in obs.omitted[0].flags
+
+
+def test_parse_primary_held_quotes_accepts_quiet_age_and_bounded_future_event_skew():
+    resp = _quote_response(
+        ages=(0.0, 45.0, 298.6),
+        overrides={0: {"event_timestamp": NOW + dt.timedelta(seconds=55)}},
     )
     quotes, obs = _parse_primary_held_quotes(
         resp, SYMBOLS, candidate(), NOW.date(), evaluated_at=NOW,
@@ -285,6 +313,37 @@ def test_parse_primary_held_quotes_allows_crossed_market_normalized_and_quiet_ag
     assert obs.contracts_kept == 3
     assert obs.omitted == ()
     assert obs.age_seconds == pytest.approx(298.6)
+
+
+def test_parse_primary_held_quotes_rejects_excess_future_event_naive_dt_and_sanitizes_nan():
+    import json
+
+    bad_event = SimpleNamespace(
+        symbol=SYMBOLS[0], bid=0.1, ask=0.2, mark=0.15, source="schwab_rest_quote",
+        gateway_received_at=NOW, event_timestamp=NOW + dt.timedelta(seconds=61),
+        stale=False, age_seconds=0.0, data_quality_flags=(),
+    )
+    naive_and_nan = SimpleNamespace(
+        symbol=SYMBOLS[1], bid=float("nan"), ask=float("inf"), mark=True,
+        source="schwab_rest_quote",
+        gateway_received_at=NOW.replace(tzinfo=None),
+        event_timestamp=NOW.replace(tzinfo=None),
+        stale=False, age_seconds=0.0, data_quality_flags=(),
+    )
+    good = _quote_response().quotes[2]
+    resp = SimpleNamespace(quotes=(bad_event, naive_and_nan, good), missing_symbols=())
+    quotes, obs = _parse_primary_held_quotes(
+        resp, SYMBOLS, candidate(), NOW.date(), evaluated_at=NOW,
+    )
+    assert set(quotes) == {STRIKES[2]}
+    assert len(obs.omitted) == 2
+    # Omitted diagnostic prices are sanitized so decision_log JSONB inserts cannot fail.
+    omitted_nan = next(o for o in obs.omitted if o.symbol == SYMBOLS[1])
+    assert omitted_nan.bid is None
+    assert omitted_nan.ask is None
+    assert omitted_nan.mark is None
+    assert omitted_nan.event_timestamp is None
+    json.dumps([o.__dict__ for o in obs.omitted], default=str, allow_nan=False)
 
 
 def test_parse_primary_held_quotes_rejects_duplicate_symbol():
@@ -311,7 +370,6 @@ async def test_primary_rate_limit_backoff_and_retry_after_without_chain_fallback
         )
     )
     service, provider = _xsp_paper_service(client)
-    provider._monotonic_clock = lambda: now[0]
     service.state_machine.evaluate.side_effect = None
     service.state_machine.evaluate.return_value = None
     sleeps: list[float] = []
@@ -328,6 +386,7 @@ async def test_primary_rate_limit_backoff_and_retry_after_without_chain_fallback
             return_value=NOW.date(),
         ),
         patch("butterfly_guy.services.position_service.now_eastern", return_value=NOW),
+        patch("butterfly_guy.services.position_service.monotonic", side_effect=lambda: now[0]),
         patch("butterfly_guy.services.position_service.asyncio.sleep", side_effect=fake_sleep),
         patch(
             "butterfly_guy.services.position_service.notify_telegram",
@@ -337,9 +396,81 @@ async def test_primary_rate_limit_backoff_and_retry_after_without_chain_fallback
     ):
         await service.monitor_loop(trade(), candidate())
 
-    assert sleeps == [10.0, 20.0, 45.0, 6.0, 10.0]
+    # 3rd 429 at t=130s sets retry_at=175s (45s) and triggers market_data_alerted
+    # (outage_alert_at = 100s + 60s = 160s). Wakes at 30.0s for the prolonged-outage
+    # reminder, sleeps remaining 15.0s WITHOUT an early quote read, then retries.
+    assert sleeps == [10.0, 20.0, 30.0, 15.0, 6.0, 10.0]
     provider.get_option_chain_observed.assert_not_awaited()
     provider.get_option_chain.assert_not_awaited()
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_long_retry_after_wakes_for_outage_reminder_and_market_close():
+    set_readiness(None)
+    from butterfly_guy.core.time_utils import EASTERN
+
+    now = [0.0]
+    clock = [NOW.astimezone(EASTERN)]  # 2026-10-07 13:33 EDT
+    market_open = [True]
+    close_time = dt.time(13, 35)  # 2 min after NOW (13:33 EDT)
+    client = SimpleNamespace(
+        get_available_quotes=AsyncMock(
+            side_effect=[
+                TimeoutError("t1"),
+                TimeoutError("t2"),
+                GatewayRateLimitError(600),  # long Retry-After
+            ]
+        )
+    )
+    service, _ = _xsp_paper_service(client)
+    service._record_exit_metrics = AsyncMock()
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+        clock[0] = clock[0] + dt.timedelta(seconds=seconds)
+        if clock[0].time() >= close_time:
+            market_open[0] = False
+
+    with (
+        patch(
+            "butterfly_guy.services.position_service.is_market_open",
+            side_effect=lambda: market_open[0],
+        ),
+        patch("butterfly_guy.services.position_service.session_date", return_value=NOW.date()),
+        patch(
+            "butterfly_guy.services.position_service.get_0dte_expiration",
+            return_value=NOW.date(),
+        ),
+        patch(
+            "butterfly_guy.services.position_service.market_close_time",
+            return_value=close_time,
+        ),
+        patch("butterfly_guy.services.position_service.now_eastern", side_effect=lambda: clock[0]),
+        patch("butterfly_guy.services.position_service.monotonic", side_effect=lambda: now[0]),
+        patch("butterfly_guy.services.position_service.asyncio.sleep", side_effect=fake_sleep),
+        patch(
+            "butterfly_guy.services.position_service.notify_telegram",
+            new=AsyncMock(return_value=True),
+        ),
+        patch.object(
+            service,
+            "_settlement_spot_price",
+            new=AsyncMock(return_value=(780.0, "test", NOW)),
+        ),
+    ):
+        service.trade_queries.close_trade = AsyncMock(return_value=True)
+        await service.monitor_loop(trade(), candidate())
+
+    # t1 (6s) + t2 (6s) + 429 at t=12s: wakes at t=60s (48s later, 60s outage reminder),
+    # then wakes at close (t=120s, 60s later) — never sleeps 600s and never calls quotes early.
+    assert sleeps == [6.0, 6.0, 48.0, 60.0]
+    assert client.get_available_quotes.await_count == 3
+    events = [c.args[0] for c in service.decision_queries.log_event.await_args_list]
+    assert "position_market_data_unavailable" in events
+    assert "position_market_data_outage_prolonged" in events
     set_readiness(None)
 
 
@@ -384,11 +515,46 @@ async def test_primary_failures_fail_closed_and_mark_outage_source():
               if c.args[0] == "position_market_data_unavailable"]
     assert len(events) == 1
     assert events[0].args[1]["chain_source"] == "gateway_quotes_v1"
+    leg_reasons = [leg["reason"] for leg in events[0].args[1]["held_legs"]]
+    assert leg_reasons == ["missing_from_quote_response", "usable", "usable"]
     set_readiness(None)
 
 
 @pytest.mark.asyncio
-async def test_primary_held_quotes_exit_execution_and_diagnostics():
+async def test_primary_transport_failure_reports_quotes_read_failed_and_source():
+    set_readiness(None)
+    client = SimpleNamespace(
+        get_available_quotes=AsyncMock(
+            side_effect=[TimeoutError("1"), TimeoutError("2"), TimeoutError("3"),
+                         asyncio.CancelledError]
+        )
+    )
+    service, _ = _xsp_paper_service(client)
+    with (
+        patch("butterfly_guy.services.position_service.is_market_open", return_value=True),
+        patch("butterfly_guy.services.position_service.session_date", return_value=NOW.date()),
+        patch(
+            "butterfly_guy.services.position_service.get_0dte_expiration",
+            return_value=NOW.date(),
+        ),
+        patch("butterfly_guy.services.position_service.now_eastern", return_value=NOW),
+        patch("butterfly_guy.services.position_service.asyncio.sleep", new=AsyncMock()),
+        patch(
+            "butterfly_guy.services.position_service.notify_telegram",
+            new=AsyncMock(return_value=True),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await service.monitor_loop(trade(), candidate())
+    events = [c for c in service.decision_queries.log_event.await_args_list
+              if c.args[0] == "position_market_data_unavailable"]
+    assert events[0].args[1]["chain_source"] == "gateway_quotes_v1"
+    assert all(leg["reason"] == "quotes_read_failed" for leg in events[0].args[1]["held_legs"])
+    set_readiness(None)
+
+
+@pytest.mark.asyncio
+async def test_primary_held_quotes_exit_uses_real_order_manager_without_chain_fetch():
     client = SimpleNamespace(
         get_available_quotes=AsyncMock(return_value=_quote_response(marks=(0.15, 0.25, 0.85)))
     )
@@ -398,12 +564,17 @@ async def test_primary_held_quotes_exit_execution_and_diagnostics():
     service.state_machine.evaluate.return_value = SimpleNamespace(
         reason="drawdown_morning", urgency="HIGH",
     )
-    service.order_manager.execute_exit.return_value = {
-        "fill_price": 0.48,
-        "fill_time": NOW,
-        "order_id": "PAPER-1",
-        "ladder_steps": [],
-    }
+    real_om = OrderManager(
+        schwab=AsyncMock(),
+        builder=MagicMock(),
+        settings=service.config.execution,
+        underlying="XSP",
+        market_data=provider,
+    )
+    real_om._fetch_live_spread = AsyncMock(
+        side_effect=AssertionError("paper exit must not refetch option_chain_v1")
+    )
+    service.order_manager = real_om
     service._close_filled_trade = AsyncMock()
     service._record_exit_metrics = AsyncMock()
     service._start_post_exit_recording = MagicMock()
@@ -420,60 +591,24 @@ async def test_primary_held_quotes_exit_execution_and_diagnostics():
     ):
         await service.monitor_loop(trade(), candidate())
 
-    # Fly mark = 0.15 - 2*0.25 + 0.85 = 0.50
-    service.order_manager.execute_exit.assert_awaited_once()
-    assert service.order_manager.execute_exit.await_args.args[1] == pytest.approx(0.50)
+    real_om._fetch_live_spread.assert_not_awaited()
+    provider.get_option_chain_observed.assert_not_awaited()
+    provider.get_option_chain.assert_not_awaited()
     service._close_filled_trade.assert_awaited_once()
+    closed_meta = service._close_filled_trade.await_args.kwargs["metadata"]
+    assert closed_meta["exit_execution_diagnostics"]["observed_mark"] == pytest.approx(0.50)
     # post_exit recording still receives poll_interval_seconds (2.0), NOT 6.0.
     service._start_post_exit_recording.assert_called_once()
     assert service._start_post_exit_recording.call_args.args[2] == 2.0
-    provider.get_option_chain_observed.assert_not_awaited()
     event_names = [c.args[0] for c in service.decision_queries.log_event.await_args_list]
     assert "exit_signal_fired" in event_names
     assert "trade_exited" in event_names
 
 
 @pytest.mark.asyncio
-async def test_held_quotes_cooldown_is_quotes_scoped_separate_from_chains():
-    now = [100.0]
-    chain_resp = SimpleNamespace(
-        option_chain=SimpleNamespace(
-            symbol="$XSP",
-            expiration=NOW.date(),
-            underlying_price=780.0,
-            call_contract_count=1,
-            put_contract_count=1,
-            strike_count=1,
-            contracts=(
-                SimpleNamespace(
-                    option_type="CALL", symbol="XSP   261007C00780000", expiration=NOW.date(),
-                    strike=780.0, bid=0.5, ask=0.6, mark=0.55, last=0.55, total_volume=0,
-                    open_interest=0, volatility=0.2, delta=0.5, gamma=0.0, theta=0.0, vega=0.0,
-                    bid_size=1, ask_size=1, rho=0.0, intrinsic_value=0.0, time_value=0.55,
-                    in_the_money=False, days_to_expiration=0, multiplier=100.0,
-                    theoretical_option_value=0.55, stale=False, age_seconds=0.2,
-                    data_quality_flags=(),
-                ),
-                SimpleNamespace(
-                    option_type="PUT", symbol="XSP   261007P00780000", expiration=NOW.date(),
-                    strike=780.0, bid=0.5, ask=0.6, mark=0.55, last=0.55, total_volume=0,
-                    open_interest=0, volatility=0.2, delta=-0.5, gamma=0.0, theta=0.0, vega=0.0,
-                    bid_size=1, ask_size=1, rho=0.0, intrinsic_value=0.0, time_value=0.55,
-                    in_the_money=False, days_to_expiration=0, multiplier=100.0,
-                    theoretical_option_value=0.55, stale=False, age_seconds=0.2,
-                    data_quality_flags=(),
-                ),
-            ),
-            gateway_received_at=NOW,
-            source="schwab",
-            stale=False,
-            age_seconds=0.2,
-            data_quality_flags=(),
-        )
-    )
+async def test_held_quotes_never_suppress_spot_or_chains_on_shared_provider():
     client = SimpleNamespace(
-        get_available_quotes=AsyncMock(side_effect=[GatewayRateLimitError(5), _quote_response()]),
-        get_option_chain=AsyncMock(return_value=chain_resp),
+        get_available_quotes=AsyncMock(side_effect=[GatewayRateLimitError(60), _quote_response()]),
         get_spot=AsyncMock(return_value=SimpleNamespace(
             spot=SimpleNamespace(
                 symbol="$XSP", price=780.0, stale=False, age_seconds=0.2,
@@ -482,30 +617,36 @@ async def test_held_quotes_cooldown_is_quotes_scoped_separate_from_chains():
             )
         )),
     )
-    provider = GatewayAuthoritativeMarketDataProvider(
-        client, monotonic_clock=lambda: now[0], track_readiness=False,
-    )
+    provider = GatewayAuthoritativeMarketDataProvider(client, track_readiness=False)
 
     with pytest.raises(GatewayRateLimitError) as exc1:
         await provider.get_held_quotes_observed(SYMBOLS)
-    assert exc1.value.retry_after_seconds == 5
-    assert client.get_available_quotes.await_count == 1
+    assert exc1.value.retry_after_seconds == 60
 
-    # Suppressed during quotes cooldown (both held_quotes and spot share quotes scope).
-    with pytest.raises(GatewayRateLimitError):
-        await provider.get_held_quotes_observed(SYMBOLS)
-    assert client.get_available_quotes.await_count == 1
-    with pytest.raises(GatewayRateLimitError):
-        await provider.get_spot_price("$XSP")
-    client.get_spot.assert_not_awaited()
+    # Shared provider spot_v1 MUST NOT be suppressed by held-quote 429 (NDX/collector safety).
+    assert await provider.get_spot_price("$XSP") == 780.0
+    assert client.get_spot.await_count == 1
 
-    # Chains scope is unaffected.
-    chain, _ = await provider.get_option_chain_observed("$XSP", NOW.date())
-    assert chain["underlyingPrice"] == 780.0
-    assert client.get_option_chain.await_count == 1
-
-    # After cooldown expires, quotes read succeeds.
-    now[0] += 5.0
+    # Held-quote reads stay passive on shared provider; primary backoff lives in PositionService.
     resp = await provider.get_held_quotes_observed(SYMBOLS)
     assert len(resp.quotes) == 3
     assert client.get_available_quotes.await_count == 2
+
+
+@pytest.mark.parametrize("access_mode", ["direct", "gateway"])
+def test_run_live_rejects_primary_without_gateway_mode_or_scoped_key(monkeypatch, access_mode):
+    from butterfly_guy.scripts import run_live
+
+    cfg = load_config(config_path="configs/config_xsp.yaml", env_file="/dev/null")
+    monkeypatch.setattr(run_live, "load_config", lambda _path: cfg)
+    monkeypatch.setattr(run_live, "setup_logging", lambda *a, **kw: None)
+    monkeypatch.setattr(run_live.role_guard, "instance_role", lambda: None)
+    monkeypatch.setattr(run_live.role_guard, "check_config", lambda *a: None)
+    monkeypatch.setattr(run_live, "_assert_live_config_supported", lambda *a: None)
+    monkeypatch.delenv("SCHWAB_POSITION_GATEWAY_API_KEY", raising=False)
+    monkeypatch.setenv("SCHWAB_ACCESS_MODE", access_mode)
+    monkeypatch.setenv("SCHWAB_GATEWAY_URL", "http://schwab-gateway:8011")
+    monkeypatch.setenv("SCHWAB_GATEWAY_API_KEY", "general-key")
+    monkeypatch.setattr("sys.argv", ["run_live.py", "--config", "configs/config_xsp.yaml"])
+    with pytest.raises(ValueError, match="SCHWAB_POSITION_GATEWAY_API_KEY"):
+        asyncio.run(run_live.main())

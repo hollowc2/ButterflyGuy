@@ -73,6 +73,7 @@ from butterfly_guy.execution.order_manager import (
     BrokerFill,
     BrokerFillError,
     IntentPersistenceError,
+    LiveSpread,
     OperatorExitTakeoverError,
     OrderManager,
     PartialFillError,
@@ -128,9 +129,58 @@ EXIT_PERSIST_RETRY_SECONDS = 2.0
 # Primary held-quotes rate-limit backoff (used only on XSP paper primary_held_quotes=True).
 PRIMARY_HELD_QUOTES_429_BACKOFF_SECONDS = (10.0, 20.0, 30.0)
 HELD_QUOTE_MAX_RECEIPT_AGE_SECONDS = 30.0
-HELD_QUOTE_MAX_FUTURE_SKEW_SECONDS = 5.0
+HELD_QUOTE_MAX_RECEIPT_FUTURE_SKEW_SECONDS = 5.0
+HELD_QUOTE_MAX_EVENT_FUTURE_SKEW_SECONDS = 60.0
 HELD_QUOTE_OMITTABLE_FLAGS = frozenset({"stale", "missing_event_timestamp"})
-HELD_QUOTE_USABLE_FLAGS = frozenset({"crossed_market_normalized"})
+# The pinned gateway's quotes_v1 normalizer emits "crossed_market" with prices still
+# crossed (it does not swap bid/ask like option_chain_v1), so crossed quotes are rejected.
+HELD_QUOTE_USABLE_FLAGS = frozenset()
+
+
+def _is_aware_datetime(value: object) -> bool:
+    return (
+        isinstance(value, dt.datetime)
+        and value.tzinfo is not None
+        and value.utcoffset() is not None
+    )
+
+
+def _json_finite_or_none(value: object) -> float | None:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    ):
+        return float(value)
+    return None
+
+
+async def _wait_for_retry_or_deadline(
+    retry_at: float,
+    *,
+    trade_date: dt.date,
+    outage_alert_at: float | None,
+) -> bool:
+    """Sleep until retry_at, market close, or the next outage reminder.
+
+    Returns True when waking early before retry_at (caller must not call quotes_v1).
+    """
+    now_mono = monotonic()
+    remaining_retry = retry_at - now_mono
+    if remaining_retry <= 0:
+        return False
+    close_dt = dt.datetime.combine(trade_date, market_close_time(trade_date), tzinfo=EASTERN)
+    remaining_close = max(0.0, (close_dt - now_eastern()).total_seconds())
+    remaining = min(remaining_retry, remaining_close)
+    woke_early = remaining_close < remaining_retry
+    if outage_alert_at is not None:
+        remaining_outage = max(0.0, outage_alert_at - now_mono)
+        if remaining_outage < remaining:
+            remaining = remaining_outage
+            woke_early = True
+    if remaining > 0:
+        await asyncio.sleep(remaining)
+    return woke_early
 
 
 def _expected_xsp_held_symbols(
@@ -197,11 +247,13 @@ def _parse_primary_held_quotes(
         response_flags.update(raw_flags)
         fatal_flags = raw_flags - HELD_QUOTE_OMITTABLE_FLAGS - HELD_QUOTE_USABLE_FLAGS
 
-        if received_at is not None and (
+        if _is_aware_datetime(received_at) and (
             latest_received_at is None or received_at > latest_received_at
         ):
             latest_received_at = received_at
-        if event_ts is not None and (latest_event_at is None or event_ts > latest_event_at):
+        if _is_aware_datetime(event_ts) and (
+            latest_event_at is None or event_ts > latest_event_at
+        ):
             latest_event_at = event_ts
         valid_age = (
             isinstance(age_seconds, (int, float))
@@ -216,24 +268,29 @@ def _parse_primary_held_quotes(
             )
 
         receipt_fresh = (
-            received_at is not None
-            and -HELD_QUOTE_MAX_FUTURE_SKEW_SECONDS
+            _is_aware_datetime(received_at)
+            and -HELD_QUOTE_MAX_RECEIPT_FUTURE_SKEW_SECONDS
             <= (evaluated_at - received_at).total_seconds()
             <= HELD_QUOTE_MAX_RECEIPT_AGE_SECONDS
+        )
+        event_ts_valid = (
+            _is_aware_datetime(event_ts)
+            and (evaluated_at - event_ts).total_seconds()
+            >= -HELD_QUOTE_MAX_EVENT_FUTURE_SKEW_SECONDS
         )
         valid_prices = valid_quote_prices(quote.bid, quote.ask, quote.mark)
         usable = (
             not fatal_flags
             and not quote.stale
             and not (raw_flags & HELD_QUOTE_OMITTABLE_FLAGS)
-            and event_ts is not None
+            and event_ts_valid
             and valid_age
             and receipt_fresh
             and valid_prices
         )
         if not usable:
             omit_flags = set(raw_flags)
-            if event_ts is None or not valid_age:
+            if not event_ts_valid or not valid_age:
                 omit_flags.add("missing_event_timestamp")
             if not receipt_fresh:
                 omit_flags.add("stale_gateway_receipt")
@@ -246,10 +303,10 @@ def _parse_primary_held_quotes(
                 stale=bool(quote.stale or not receipt_fresh),
                 age_seconds=float(age_seconds) if valid_age else None,
                 flags=tuple(sorted(omit_flags)),
-                event_timestamp=event_ts,
-                bid=quote.bid,
-                ask=quote.ask,
-                mark=quote.mark,
+                event_timestamp=event_ts if _is_aware_datetime(event_ts) else None,
+                bid=_json_finite_or_none(quote.bid),
+                ask=_json_finite_or_none(quote.ask),
+                mark=_json_finite_or_none(quote.mark),
             ))
             continue
 
@@ -707,6 +764,9 @@ class PositionService:
         next_outage_alert_seconds = 60.0
         last_recovery_status = "not_attempted"
         held_quote_rate_limit_streak = 0
+        held_quote_retry_at: float | None = None
+        last_failure_details: dict[str, object] | None = None
+        last_held_legs: list[dict[str, Any]] = []
         # Live bot exits run normally until the operator acts on the fly in Schwab.
         # From then on the operator owns the exit: the bot sends no exit orders,
         # records its first exit signal for comparison and adopts the closing fill.
@@ -777,9 +837,69 @@ class PositionService:
                     valuation_watch_active = True
                     if monitor_progress is not None:
                         monitor_progress.resume_valuation(trade.trade_id)
-                # Fetch latest chain for position valuation
+                # Honor an active primary held-quote Retry-After / backoff deadline without
+                # issuing an early request, while still waking for market close or reminders.
+                if (
+                    use_primary_held_quotes
+                    and held_quote_retry_at is not None
+                    and monotonic() < held_quote_retry_at
+                ):
+                    if (
+                        market_data_alerted
+                        and market_data_failure_started_at is not None
+                        and last_failure_details is not None
+                    ):
+                        outage_seconds = round(monotonic() - market_data_failure_started_at, 1)
+                        if outage_seconds >= next_outage_alert_seconds:
+                            next_outage_alert_seconds = (outage_seconds // 300 + 1) * 300
+                            escalation = {
+                                **last_failure_details,
+                                "outage_seconds": outage_seconds,
+                                "targeted_recovery_status": "primary_held_quotes",
+                            }
+                            log.error("position_market_data_outage_prolonged", **escalation)
+                            alert_text = (
+                                f"WARNING: {self.config.strategy.underlying} trade "
+                                f"{trade.trade_id}: valuation-dependent exits suspended "
+                                f"for {outage_seconds:.0f}s; position remains OPEN. "
+                                + "; ".join(
+                                    f"{leg['strike']:g} {candidate.direction}: {leg['reason']}"
+                                    + (f" (quote age {leg['age_seconds']:.0f}s)"
+                                       if leg['age_seconds'] is not None else "")
+                                    for leg in last_held_legs if leg["reason"] != "usable"
+                                )
+                                + ". Latest targeted recovery result: primary_held_quotes."
+                            )
+                            await self._best_effort(
+                                "position_market_data_outage_prolonged_event",
+                                asyncio.wait_for(self.decision_queries.log_event(
+                                    "position_market_data_outage_prolonged", escalation,
+                                    underlying=self.config.strategy.underlying,
+                                ), timeout=3.0),
+                            )
+                            await self._notify_incident(
+                                alert_text, context="position_market_data_outage_prolonged",
+                                critical=self.config.execution.paper_trading is False,
+                            )
+                    outage_alert_at = (
+                        market_data_failure_started_at + next_outage_alert_seconds
+                        if market_data_alerted and market_data_failure_started_at is not None
+                        else None
+                    )
+                    await _wait_for_retry_or_deadline(
+                        held_quote_retry_at,
+                        trade_date=trade.trade_date,
+                        outage_alert_at=outage_alert_at,
+                    )
+                    continue
+
+                # Fetch latest quotes or chain for position valuation
                 expiration = get_0dte_expiration()
-                observation = None
+                observation = (
+                    ChainObservation(source="gateway_quotes_v1")
+                    if use_primary_held_quotes
+                    else None
+                )
                 chain_data: dict = {}
                 quotes: dict[float, OptionQuote] = {}
                 recovery_evidence: dict = {}
@@ -858,6 +978,9 @@ class PositionService:
                         candidate, quotes
                     )
                     held_quote_rate_limit_streak = 0
+                    held_quote_retry_at = None
+                    last_failure_details = None
+                    last_held_legs = []
                     position_mark_last_usable.labels(
                         underlying=self.config.strategy.underlying
                     ).set(time.time())
@@ -879,6 +1002,7 @@ class PositionService:
                         chain_failed=not isinstance(
                             market_data_error, PositionQuotesUnavailableError,
                         ),
+                        quote_source="quotes_v1" if use_primary_held_quotes else "chain",
                     )
                     if self._held_quote_shadow is not None:
                         self._held_quote_shadow.submit(held_legs, observation)
@@ -922,10 +1046,13 @@ class PositionService:
                             retry_after,
                             PRIMARY_HELD_QUOTES_429_BACKOFF_SECONDS[backoff_index],
                         )
+                        held_quote_retry_at = monotonic() + sleep_seconds
                         failure_details["retry_after_seconds"] = (
                             market_data_error.retry_after_seconds
                         )
                         failure_details["backoff_seconds"] = sleep_seconds
+                    last_failure_details = failure_details
+                    last_held_legs = held_legs
                     if market_data_failures == 1:
                         log.warning("position_market_data_degraded", **failure_details)
                     if market_data_failures == MARKET_DATA_FAILURE_THRESHOLD:
@@ -995,7 +1122,23 @@ class PositionService:
                             alert_text, context="position_market_data_outage_prolonged",
                             critical=self.config.execution.paper_trading is False,
                         )
-                    await asyncio.sleep(sleep_seconds)
+                    if (
+                        use_primary_held_quotes
+                        and held_quote_retry_at is not None
+                        and monotonic() < held_quote_retry_at
+                    ):
+                        outage_alert_at = (
+                            market_data_failure_started_at + next_outage_alert_seconds
+                            if market_data_alerted and market_data_failure_started_at is not None
+                            else None
+                        )
+                        await _wait_for_retry_or_deadline(
+                            held_quote_retry_at,
+                            trade_date=trade.trade_date,
+                            outage_alert_at=outage_alert_at,
+                        )
+                    else:
+                        await asyncio.sleep(sleep_seconds)
                     continue
 
                 if market_data_failures:
@@ -1140,6 +1283,16 @@ class PositionService:
                         if monitor_progress is not None:
                             exit_kwargs["on_progress"] = (
                                 lambda: monitor_progress.record_exit_progress(trade.trade_id)
+                            )
+                        if (
+                            use_primary_held_quotes
+                            and self.config.execution.paper_trading
+                            and self.config.execution.paper_min_oi_per_leg == 0
+                        ):
+                            exit_kwargs["paper_spread"] = LiveSpread(
+                                bid=pos_state.spread_bid,
+                                mark=pos_state.current_value,
+                                ask=pos_state.spread_ask,
                             )
                         fill = await self.order_manager.execute_exit(
                             candidate,
