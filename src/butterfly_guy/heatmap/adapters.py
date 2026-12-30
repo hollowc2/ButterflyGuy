@@ -1241,7 +1241,63 @@ class TimescaleDBAdapter(HeatmapAdapter):
         if cached is not None and (now_mono - cached[0]) < self.sessions_cache_ttl:
             return list(cached[1])
 
-        cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=180)
+        # Fast path: daily_bars (~14-45 ms) + 7-day chunk-bounded latest snapshot (~30 ms)
+        # avoids scanning millions of option_chain_snapshots rows on TimescaleDB.
+        today_et = dt.datetime.now(EASTERN).date()
+        bar_cutoff = today_et - dt.timedelta(days=270)
+        bar_rows = await self._db_fetch(
+            pool,
+            """
+            SELECT date
+            FROM daily_bars
+            WHERE underlying = $1
+              AND date >= $2
+            ORDER BY date DESC
+            LIMIT 180
+            """,
+            und,
+            bar_cutoff,
+        )
+        recent_cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
+        latest_ts = await self._db_fetchval(
+            pool,
+            """
+            SELECT snapshot_time
+            FROM option_chain_snapshots
+            WHERE underlying = $1
+              AND snapshot_time >= $2
+            ORDER BY snapshot_time DESC
+            LIMIT 1
+            """,
+            und,
+            recent_cutoff,
+        )
+        dates: set[dt.date] = set()
+        for row in bar_rows:
+            s_date = _coerce_date(row["date"])
+            if s_date is not None:
+                dates.add(s_date)
+        if latest_ts is not None:
+            latest_date = _ensure_utc(latest_ts).astimezone(EASTERN).date()
+            dates.add(latest_date)
+
+        if dates:
+            summaries = [
+                SessionSummary(
+                    source=self.name,
+                    session_date=s_date.isoformat(),
+                    underlying=und,
+                    expirations=[s_date.isoformat()],
+                    frame_count=None,
+                    sides=["CALL", "PUT"],
+                )
+                for s_date in sorted(dates, reverse=True)
+            ]
+            self._sessions_cache[und] = (now_mono, summaries)
+            return list(summaries)
+
+        # Fallback (e.g. empty daily_bars in test DBs): tight 14-day scan only.
+        cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=14)
         rows = await self._db_fetch(
             pool,
             """

@@ -542,13 +542,18 @@ class _FakePool:
         stale_vix: bool = False,
         empty_pm_quotes: bool = False,
         fail_ping: bool = False,
+        bar_dates: list[dt.date] | None = None,
+        latest_ts: dt.datetime | None = None,
     ) -> None:
         self.closed = False
         self.empty_recent_live = empty_recent_live
         self.stale_vix = stale_vix
         self.empty_pm_quotes = empty_pm_quotes
         self.fail_ping = fail_ping
+        self.bar_dates = bar_dates or []
+        self.latest_ts = latest_ts
         self.sessions_queries = 0
+        self.daily_bars_queries = 0
         self.exp_queries = 0
         self.timeline_queries = 0
         self.live_row_queries: list[str] = []
@@ -563,6 +568,9 @@ class _FakePool:
         self.closed = True
 
     async def fetch(self, query: str, *args: Any) -> list[dict[str, Any]]:
+        if "SELECT date" in query and "FROM daily_bars" in query:
+            self.daily_bars_queries += 1
+            return [{"date": d} for d in self.bar_dates]
         if "GROUP BY session_date, expiration" in query:
             self.sessions_queries += 1
             assert len(args) == 2 and isinstance(args[1], dt.datetime)
@@ -643,6 +651,8 @@ class _FakePool:
             return 1
         if "FROM daily_bars" in query:
             return 6042.0
+        if "SELECT snapshot_time" in query and "ORDER BY snapshot_time DESC" in query:
+            return self.latest_ts
         if "MAX(snapshot_time)" in query:
             self.live_val_queries.append((query, args))
             return self.t1
@@ -717,6 +727,24 @@ def test_timescaledb_adapter_multidte_vix_pm_filter_and_live() -> None:
     # Injected pool must not be closed by adapter.close().
     asyncio.run(adapter.close())
     assert pool.closed is False
+
+
+def test_timescaledb_list_sessions_uses_fast_daily_bars_and_latest_chunk() -> None:
+    pool = _FakePool(
+        bar_dates=[dt.date(2026, 12, 29), dt.date(2026, 12, 28)],
+        latest_ts=dt.datetime(2026, 12, 30, 20, 59, tzinfo=dt.timezone.utc),
+    )
+    adapter = TimescaleDBAdapter(pool=pool)
+
+    sessions = asyncio.run(adapter.list_sessions("SPX"))
+    assert [s.session_date for s in sessions] == ["2026-12-30", "2026-12-29", "2026-12-28"]
+    assert pool.daily_bars_queries == 1
+    assert pool.sessions_queries == 0  # skipped expensive hypertable GROUP BY
+
+    # Cached within TTL.
+    sessions_cached = asyncio.run(adapter.list_sessions("SPX"))
+    assert len(sessions_cached) == 3
+    assert pool.daily_bars_queries == 1
 
 
 def test_timescaledb_scrub_reuses_cached_exp_and_timeline() -> None:
