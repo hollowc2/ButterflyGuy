@@ -1,0 +1,57 @@
+# Standalone, read-only SPX Butterfly Fly-Surface Heatmap service.
+# Runs completely independently from butterfly_spx_app and butterfly_spx_live_app:
+# no Schwab tokens, no order/account code, read-only filesystem, loopback-only port.
+networks:
+  monitoring_net:
+    external: true
+
+services:
+  spx_heatmap:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: butterfly-spx-heatmap:local
+    container_name: butterfly_spx_heatmap
+    restart: unless-stopped
+    command:
+      - python
+      - -m
+      - butterfly_guy.heatmap
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8088"
+      - --use-db
+      - --live
+      - --subminute-dir
+      - /app/data/spx-subminute
+    env_file:
+      - "${HEATMAP_ENV_FILE:-../.env}"
+    environment:
+      DATABASE__HOST: timescaledb
+      DATABASE__PORT: "5432"
+      DATABASE__NAME: butterfly_guy
+      DATABASE__USER: butterfly
+    volumes:
+      - "${HEATMAP_SUBMINUTE_DIR:-../data/spx-subminute}:/app/data/spx-subminute:ro"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - monitoring_net
+    ports:
+      - "127.0.0.1:8088:8088"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/api/health', timeout=3).read()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

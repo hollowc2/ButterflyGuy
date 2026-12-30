@@ -108,6 +108,11 @@ uv run python -m butterfly_guy.research run --variants E0,X1 --baseline E0
 
 # Live-parity replay of stored history
 uv run python src/butterfly_guy/scripts/run_backtest_db.py 2026-06-03 2026-06-03 --asset SPX
+
+# Read-only SPX Butterfly Fly-Surface Heatmap (offline replay, near-live DB, or Compose)
+uv run python -m butterfly_guy.heatmap --port 8088
+uv run python -m butterfly_guy.heatmap --use-db --live --port 8088
+docker compose -f infra/docker-compose.heatmap.yml up -d
 ```
 
 Details, safeguards against misleading results, and report commands are in the

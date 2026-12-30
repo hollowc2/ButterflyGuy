@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Butterfly Guy · SPX Fly Surface</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Ticker Chrome (~34px) -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="15" height="15">
+            <path d="M2 14 L6.5 6 L10 13 L13.5 6 L18 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+            <line x1="2" y1="11.5" x2="18" y2="11.5" stroke="#f59e0b" stroke-width="1" stroke-dasharray="2 2"/>
+          </svg>
+        </span>
+        <span class="brand-title">Butterfly Guy</span>
+        <span class="brand-divider">/</span>
+        <span class="brand-sub">Fly Surface</span>
+      </div>
+
+      <div class="topbar-tickers" aria-label="Market Tickers">
+        <div class="ticker-item">
+          <span class="ticker-sym">SPX</span>
+          <span class="ticker-val" id="ticker-spx">—</span>
+          <span class="ticker-chg" id="ticker-spx-chg"></span>
+        </div>
+        <span class="ticker-sep"></span>
+        <div class="ticker-item">
+          <span class="ticker-sym">XSP</span>
+          <span class="ticker-val" id="ticker-xsp">—</span>
+        </div>
+        <span class="ticker-sep"></span>
+        <div class="ticker-item">
+          <span class="ticker-sym">VIX</span>
+          <span class="ticker-val ticker-vix" id="ticker-vix">—</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <span class="source-pill" id="topbar-source-pill">Source: —</span>
+        <span class="mode-badge mode-replay" id="mode-badge">
+          <span class="mode-dot" aria-hidden="true"></span>
+          <span id="mode-badge-text">REPLAY</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- Replay Header (~54px) -->
+    <section class="replay-header" aria-label="Session Clock and Spot">
+      <div class="replay-left">
+        <button
+          id="play-pause-btn"
+          class="play-btn"
+          type="button"
+          title="Play / Pause replay (Space)"
+          aria-label="Play or pause replay"
+        >
+          <svg id="play-icon" viewBox="0 0 20 20" width="18" height="18" fill="currentColor">
+            <path d="M6.5 4.2 L16 10 L6.5 15.8 Z"/>
+          </svg>
+          <svg id="pause-icon" viewBox="0 0 20 20" width="18" height="18" fill="currentColor" hidden>
+            <rect x="5" y="4" width="3.8" height="12" rx="1"/>
+            <rect x="11.2" y="4" width="3.8" height="12" rx="1"/>
+          </svg>
+        </button>
+
+        <div class="clock-block">
+          <div class="clock-display" id="clock-display">--:--:-- ET</div>
+          <div class="session-subtitle" id="session-subtitle">Loading session…</div>
+        </div>
+      </div>
+
+      <div class="replay-right">
+        <span class="vix-regime-pill" id="vix-regime-pill" hidden></span>
+        <div class="spot-summary" id="spot-summary">
+          <span class="spot-label">SPX</span>
+          <span class="spot-price" id="header-spot">—</span>
+          <span class="spot-change" id="header-spot-change"></span>
+        </div>
+        <button
+          id="back-to-live-btn"
+          class="live-btn"
+          type="button"
+          title="Switch to live option chain polling"
+        >
+          Back to live
+        </button>
+      </div>
+    </section>
+
+    <!-- Full-width Intraday Scrubber (~42px) -->
+    <section class="scrubber-bar" aria-label="Intraday Timeline Scrubber">
+      <canvas id="scrubber-canvas"></canvas>
+    </section>
+
+    <!-- Session Toolbar (~38px) -->
+    <section class="session-toolbar" aria-label="Session Controls">
+      <div class="toolbar-group">
+        <label class="tb-field">
+          <span class="tb-label">Source</span>
+          <select id="source-select" class="tb-select"></select>
+        </label>
+
+        <label class="tb-field">
+          <span class="tb-label">Date</span>
+          <select id="date-select" class="tb-select tb-date"></select>
+        </label>
+
+        <label class="tb-field">
+          <span class="tb-label">Speed</span>
+          <select id="speed-select" class="tb-select tb-compact">
+            <option value="1">1x</option>
+            <option value="5" selected>5x</option>
+            <option value="10">10x</option>
+            <option value="25">25x</option>
+            <option value="50">50x</option>
+          </select>
+        </label>
+
+        <div class="tb-btn-group">
+          <button id="jump-high-btn" class="tb-btn" type="button" title="Jump to intraday high (H)">High</button>
+          <button id="jump-low-btn" class="tb-btn" type="button" title="Jump to intraday low (L)">Low</button>
+        </div>
+
+        <div class="tb-btn-group">
+          <button id="step-prev-btn" class="tb-btn tb-step" type="button" title="Previous frame (←)" aria-label="Previous frame">‹</button>
+          <span id="frame-counter" class="tb-counter">— / —</span>
+          <button id="step-next-btn" class="tb-btn tb-step" type="button" title="Next frame (→)" aria-label="Next frame">›</button>
+        </div>
+
+        <label class="tb-field">
+          <span class="tb-label">Exp</span>
+          <select id="expiration-select" class="tb-select tb-exp"></select>
+        </label>
+      </div>
+
+      <div class="toolbar-right">
+        <span class="tb-metric" id="toolbar-em-readout" title="1-Sigma Expected Move">1σ —</span>
+        <span class="tb-metric tb-atm" id="toolbar-atm-readout" title="ATM Strike">ATM —</span>
+        <button id="info-btn" class="tb-btn tb-info" type="button" title="About Fly Surface metrics and controls">Info</button>
+      </div>
+    </section>
+
+    <!-- Main Body: Central Fluid Canvas + Right Sidebar -->
+    <main class="workspace">
+      <div class="canvas-stage" id="canvas-stage">
+        <canvas id="surface-canvas"></canvas>
+        <div class="stage-overlay" id="stage-overlay" hidden>
+          <div class="stage-overlay-inner" id="stage-overlay-text">Loading surface…</div>
+        </div>
+      </div>
+
+      <aside class="sidebar" aria-label="Butterfly Surface Controls">
+        <div class="sidebar-header">
+          <h1 class="sidebar-title">Butterfly (advanced)</h1>
+        </div>
+
+        <div class="sidebar-scroll">
+          <!-- Template -->
+          <div class="ctrl-group">
+            <label class="ctrl-label" for="template-select">Template</label>
+            <select id="template-select" class="ctrl-select">
+              <option value="default">Default Surface</option>
+              <option value="ernie10">Ernie 10% Rule</option>
+              <option value="bg_vix">Butterfly Guy VIX Regime</option>
+              <option value="batman">Batman Twin-Tail</option>
+            </select>
+          </div>
+
+          <!-- Side segmented control -->
+          <div class="ctrl-group">
+            <span class="ctrl-label">Side</span>
+            <div class="seg-control" id="side-control" role="group" aria-label="Option side">
+              <button type="button" class="seg-btn" data-side="call">Call</button>
+              <button type="button" class="seg-btn" data-side="put">Put</button>
+              <button type="button" class="seg-btn active" data-side="both">Both</button>
+            </div>
+          </div>
+
+          <!-- View segmented control -->
+          <div class="ctrl-group">
+            <span class="ctrl-label">View</span>
+            <div class="seg-control" id="view-control" role="group" aria-label="Grid orientation">
+              <button type="button" class="seg-btn" data-view="vertical">Vertical</button>
+              <button type="button" class="seg-btn active" data-view="horizontal">Horizontal</button>
+            </div>
+          </div>
+
+          <!-- Toggles -->
+          <div class="ctrl-group ctrl-toggles">
+            <div class="toggle-row">
+              <label class="check-label">
+                <input type="checkbox" id="batman-toggle" />
+                <span>Batman</span>
+              </label>
+              <label class="qty-wrap" title="Butterfly contract quantity">
+                <span class="qty-prefix">Qty</span>
+                <select id="qty-select" class="qty-select"></select>
+              </label>
+            </div>
+
+            <label class="check-label">
+              <input type="checkbox" id="bg-overlay-toggle" checked />
+              <span>Butterfly Guy Overlay</span>
+            </label>
+
+            <label class="check-label">
+              <input type="checkbox" id="ten-pct-mask-toggle" />
+              <span>10% Debit Mask</span>
+            </label>
+          </div>
+
+          <!-- Value Mode -->
+          <div class="ctrl-group">
+            <label class="ctrl-label" for="value-mode-select">Value</label>
+            <select id="value-mode-select" class="ctrl-select">
+              <option value="debit">Long/Debit</option>
+              <option value="pct_width">% of Width</option>
+              <option value="rr">Reward / Risk</option>
+              <option value="score">Convexity Score</option>
+              <option value="mispricing">Surface Mispricing</option>
+              <option value="spread">Bid-Ask Spread</option>
+            </select>
+            <div class="ctrl-hint" id="value-mode-desc">
+              Butterfly mark debit. Red highlights ≤3% width or mispriced cheap flies.
+            </div>
+          </div>
+
+          <!-- Strike Range -->
+          <div class="ctrl-group">
+            <div class="ctrl-label-row">
+              <label class="ctrl-label" for="strike-range-slider">Strike Range</label>
+              <span class="ctrl-value" id="strike-range-val">±150</span>
+            </div>
+            <input
+              type="range"
+              id="strike-range-slider"
+              class="ctrl-slider"
+              min="75"
+              max="250"
+              step="25"
+              value="150"
+            />
+          </div>
+
+          <!-- Dynamic Color Legend -->
+          <div class="ctrl-group">
+            <span class="ctrl-label">Color Legend</span>
+            <div class="legend-box" id="legend-box"></div>
+          </div>
+
+          <!-- Compact Batman Summary Card -->
+          <div class="ctrl-group">
+            <div class="ctrl-label-row">
+              <span class="ctrl-label">Batman Position</span>
+              <span class="batman-qty-tag" id="batman-qty-tag">x1</span>
+            </div>
+            <div class="batman-card" id="batman-card">
+              <div class="batman-leg" id="batman-call-row">
+                <span class="leg-badge leg-call">C</span>
+                <span class="leg-desc" id="batman-call-desc">Click a call fly</span>
+              </div>
+              <div class="batman-leg" id="batman-put-row">
+                <span class="leg-badge leg-put">P</span>
+                <span class="leg-desc" id="batman-put-desc">Click a put fly</span>
+              </div>
+              <div class="batman-stats" id="batman-stats" hidden>
+                <div class="bm-stat"><span>Net Debit</span><strong id="bm-net">—</strong></div>
+                <div class="bm-stat"><span>Max Profit</span><strong class="txt-green" id="bm-max">—</strong></div>
+                <div class="bm-stat"><span>Max Risk</span><strong class="txt-red" id="bm-risk">—</strong></div>
+              </div>
+              <div class="batman-actions">
+                <button type="button" id="bm-copy-btn" class="bm-btn bm-btn-primary" disabled>Copy ToS</button>
+                <button type="button" id="bm-clear-btn" class="bm-btn" disabled>Clear</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Keyboard Shortcuts -->
+          <div class="ctrl-group shortcuts-group">
+            <span class="ctrl-label">Shortcuts</span>
+            <div class="shortcut-grid">
+              <span><kbd>Space</kbd> Play/Pause</span>
+              <span><kbd>←</kbd>/<kbd>→</kbd> Step</span>
+              <span><kbd>H</kbd>/<kbd>L</kbd> High/Low</span>
+              <span><kbd>B</kbd> Batman</span>
+              <span><kbd>V</kbd> View</span>
+              <span><kbd>1–6</kbd> Mode</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Floating Hover Inspector Card -->
+  <div id="hover-card" class="hover-card" hidden aria-hidden="true"></div>
+
+  <!-- Toast Notification -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Info Modal -->
+  <div id="info-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="info-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="info-modal-title">SPX Butterfly Fly-Surface Heatmap</h2>
+        <button type="button" id="info-close-btn" class="modal-close" aria-label="Close modal">×</button>
+      </div>
+      <div class="modal-body">
+        <p>
+          Interactive, read-only visualization of 0-DTE / short-dated SPX butterfly option chains
+          across wing widths (<code>10</code>–<code>50</code> pts) and center strikes. Every cell is
+          rendered directly on a HiDPI HTML5 canvas for zero-lag scrubbing across intraday snapshots.
+        </p>
+
+        <h3>Value Modes</h3>
+        <ul>
+          <li><strong>Long/Debit (1):</strong> Mark debit <code>(lower + upper − 2·center)</code>. Coral-red marks ≤3% width or cheap mispriced outliers; dark navy marks Ernie's 3%–10% zone; cobalt/electric blue scales higher debits.</li>
+          <li><strong>% of Width (2):</strong> Debit divided by wing width. Highlighted emerald/teal in the 3%–10% sweet spot.</li>
+          <li><strong>Reward / Risk (3):</strong> Expiration max profit divided by debit <code>((width − debit) / debit)</code>.</li>
+          <li><strong>Convexity Score (4):</strong> Composite 1–10 score weighting the 10% rule, reward/risk, spread liquidity, and structural geometry.</li>
+          <li><strong>Surface Mispricing (5):</strong> Robust z-score vs. adjacent strikes in the same width row (negative = cheap relative to neighbors).</li>
+          <li><strong>Bid-Ask Spread (6):</strong> Composite butterfly quote width <code>(ask − bid)</code>.</li>
+        </ul>
+
+        <h3>Grid Annotations &amp; Tools</h3>
+        <ul>
+          <li><strong>ATM Strike:</strong> Highlighted in amber/gold along the strike axis.</li>
+          <li><strong>±1σ Expected Move:</strong> Purple vertical markers bracketing <code>[σ low, σ high]</code>.</li>
+          <li><strong>Ernie's 10% Rule Mask:</strong> Dims cells that exceed 10% of wing width so compliant asymmetric flies stand out.</li>
+          <li><strong>Butterfly Guy Overlay:</strong> Marks active VIX-regime wing widths and outlines the strategy's selected Call/Put butterfly picks with an emerald/gold border and corner marker.</li>
+          <li><strong>Batman Payoff Builder:</strong> Click any Call fly and Put fly to pin them on the strike-aligned expiration P&amp;L strip. Combined net P&amp;L, max profit, max risk, and ToS order strings automatically scale by <code>Qty</code>.</li>
+        </ul>
+
+        <h3>Keyboard Shortcuts</h3>
+        <p class="modal-shortcuts">
+          <kbd>Space</kbd> Play/Pause · <kbd>←</kbd>/<kbd>→</kbd> Step (±1 frame, <kbd>Shift</kbd> ±10) ·
+          <kbd>H</kbd>/<kbd>L</kbd> Intraday High/Low · <kbd>B</kbd> Toggle Batman ·
+          <kbd>V</kbd> Toggle Vertical/Horizontal · <kbd>1</kbd>–<kbd>6</kbd> Value mode · <kbd>Esc</kbd> Close modal.
+        </p>
+
+        <p class="modal-note">
+          Read-only research &amp; monitoring interface. Clicking copies a Thinkorswim order string to your clipboard and never transmits live orders.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

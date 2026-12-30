@@ -1,0 +1,1597 @@
+/* HiDPI HTML5 Canvas Renderer for SPX Butterfly Fly-Surface Heatmap & Scrubber */
+
+const MONO_FONT =
+  'ui-monospace, "SF Mono", "IBM Plex Mono", "Cascadia Mono", "DejaVu Sans Mono", Menlo, monospace';
+const SANS_FONT =
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, Helvetica, Arial, sans-serif';
+
+export const LEGEND_DEFS = {
+  debit: {
+    gradient:
+      "linear-gradient(90deg, #dc3528 0%, #9e1f1c 12%, #08132a 24%, #132a5c 38%, #1d4ed8 64%, #3b82f6 84%, #60a5fa 100%)",
+    stops: ["≤3% / cheap", "3–10%", "20%", "35%", "45%+"],
+    notes: [
+      { color: "#dc3528", label: "≤3% / z≤-2" },
+      { color: "#132a5c", label: "10% Rule" },
+      { color: "#3b82f6", label: "Higher Debit" },
+    ],
+  },
+  pct_width: {
+    gradient:
+      "linear-gradient(90deg, #dc3528 0%, #10b981 18%, #0d9488 32%, #0f172a 52%, #1d4ed8 76%, #60a5fa 100%)",
+    stops: ["≤0%", "3%", "10%", "18%", "35%+"],
+    notes: [
+      { color: "#dc3528", label: "≤0% arb" },
+      { color: "#10b981", label: "3–10% rule" },
+      { color: "#60a5fa", label: ">18% rich" },
+    ],
+  },
+  rr: {
+    gradient:
+      "linear-gradient(90deg, #0f172a 0%, #1e3a8a 28%, #2563eb 52%, #0891b2 76%, #10b981 100%)",
+    stops: ["<2x", "4x", "6x", "9x", "14x+"],
+    notes: [
+      { color: "#1e3a8a", label: "4–8x" },
+      { color: "#10b981", label: "≥9x sweet" },
+    ],
+  },
+  score: {
+    gradient:
+      "linear-gradient(90deg, #0f172a 0%, #1e3a8a 30%, #2563eb 55%, #06b6d4 75%, #f59e0b 92%, #fbbf24 100%)",
+    stops: ["1", "3", "5", "7", "9–10"],
+    notes: [
+      { color: "#06b6d4", label: "7–8 strong" },
+      { color: "#f59e0b", label: "9–10 prime" },
+    ],
+  },
+  mispricing: {
+    gradient:
+      "linear-gradient(90deg, #dc3528 0%, #7f1d1d 26%, #111827 50%, #1e3a8a 74%, #3b82f6 100%)",
+    stops: ["-2.5σ", "-1.5σ", "0σ", "+1.5σ", "+2.5σ"],
+    notes: [
+      { color: "#dc3528", label: "Cheap vs row" },
+      { color: "#3b82f6", label: "Rich vs row" },
+    ],
+  },
+  spread: {
+    gradient:
+      "linear-gradient(90deg, #08132a 0%, #132a5c 25%, #b45309 60%, #dc3528 100%)",
+    stops: ["$0.05", "$0.10", "$0.35", "$0.60", "$0.80+"],
+    notes: [
+      { color: "#132a5c", label: "Tight" },
+      { color: "#f59e0b", label: "Moderate" },
+      { color: "#dc3528", label: "Wide" },
+    ],
+  },
+};
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpRgb(c1, c2, t) {
+  const k = clamp(t, 0, 1);
+  return [
+    Math.round(lerp(c1[0], c2[0], k)),
+    Math.round(lerp(c1[1], c2[1], k)),
+    Math.round(lerp(c1[2], c2[2], k)),
+  ];
+}
+
+function rgbStr(rgb) {
+  return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+}
+
+function luminance(rgb) {
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+}
+
+function formatStrike(s) {
+  if (s === null || s === undefined || Number.isNaN(Number(s))) return "";
+  const n = Number(s);
+  return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, "");
+}
+
+/**
+ * Resiliently look up a cell inside surface.calls or surface.puts.
+ * Handles Python float ("7415.0") or int ("7415") JSON keys.
+ */
+export function getCell(surface, side, width, strike) {
+  if (!surface) return null;
+  const sideMap = side === "CALL" ? surface.calls : surface.puts;
+  if (!sideMap) return null;
+  const wMap = sideMap[String(width)] || sideMap[Number(width).toFixed(1)];
+  if (!wMap) return null;
+
+  const sNum = Number(strike);
+  const k1 = String(strike);
+  if (wMap[k1]) return wMap[k1];
+  const k2 = String(Math.round(sNum));
+  if (Number.isInteger(sNum) && wMap[k2]) return wMap[k2];
+  const k3 = sNum.toFixed(1);
+  if (wMap[k3]) return wMap[k3];
+  return null;
+}
+
+/**
+ * Scale a Thinkorswim order string to the desired butterfly quantity.
+ */
+export function buildTosOrder(cell, qty = 1, expiration = "") {
+  if (!cell) return "";
+  const q = Math.max(1, Math.round(Number(qty) || 1));
+  if (cell.tos_order) {
+    return cell.tos_order.replace(/BUY\s+\+\d+\s+BUTTERFLY/i, `BUY +${q} BUTTERFLY`);
+  }
+  const expPart = expiration ? ` ${expiration}` : "";
+  const side = cell.side || "CALL";
+  const debitStr = Number(cell.debit ?? 0).toFixed(2);
+  return `BUY +${q} BUTTERFLY SPX 100${expPart} ${formatStrike(cell.lower)}/${formatStrike(cell.center)}/${formatStrike(cell.upper)} ${side} @${debitStr} LMT`;
+}
+
+/**
+ * Compute butterfly expiration P&L per share at underlying price `price`.
+ */
+export function flyPnlAtPrice(cell, price, qty = 1) {
+  if (!cell) return 0;
+  const w = Number(cell.width);
+  const c = Number(cell.center);
+  const debit = Number(cell.debit);
+  const intrinsic = Math.max(0, w - Math.abs(price - c));
+  return (intrinsic - debit) * 100 * qty;
+}
+
+/**
+ * Compute exact combined Batman summary stats (max profit, max risk, net debit).
+ */
+export function computeBatmanSummary(callCell, putCell, qty = 1) {
+  const q = Math.max(1, Math.round(Number(qty) || 1));
+  if (!callCell && !putCell) return null;
+
+  const netDebitPer = (callCell ? Number(callCell.debit) : 0) + (putCell ? Number(putCell.debit) : 0);
+  const netDebitDollars = netDebitPer * 100 * q;
+
+  // Critical prices where piecewise-linear P&L attains extrema
+  const pts = [0, 1e6];
+  if (callCell) {
+    pts.push(callCell.lower, callCell.center, callCell.upper);
+  }
+  if (putCell) {
+    pts.push(putCell.lower, putCell.center, putCell.upper);
+  }
+
+  let maxProfit = -Infinity;
+  let maxRisk = Infinity;
+  for (const p of pts) {
+    const val = (callCell ? flyPnlAtPrice(callCell, p, q) : 0) + (putCell ? flyPnlAtPrice(putCell, p, q) : 0);
+    if (val > maxProfit) maxProfit = val;
+    if (val < maxRisk) maxRisk = val;
+  }
+
+  return {
+    qty: q,
+    netDebitPer,
+    netDebitDollars,
+    maxProfit,
+    maxRisk,
+  };
+}
+
+/**
+ * Return { bg, fg } FatTail-style cell colors for the given value mode.
+ */
+export function colorForCell(cell, mode = "debit") {
+  if (!cell) return { bg: "#080b12", fg: "#475569", rgb: [8, 11, 18] };
+
+  let rgb;
+  const debit = Number(cell.debit);
+  const pct = Number(cell.pct_width);
+  const z = cell.mispricing_z !== null && cell.mispricing_z !== undefined ? Number(cell.mispricing_z) : null;
+
+  switch (mode) {
+    case "debit": {
+      const isCheapAlert = debit <= 0 || pct <= 3.0 || (z !== null && z <= -2.0 && pct <= 12.0);
+      if (isCheapAlert) {
+        const t = debit <= 0 ? 0 : clamp(pct / 3.0, 0, 1);
+        rgb = lerpRgb([220, 53, 40], [158, 31, 28], t);
+      } else if (pct <= 10.0) {
+        const t = clamp((pct - 3.0) / 7.0, 0, 1);
+        rgb = lerpRgb([8, 19, 42], [19, 42, 92], t);
+      } else if (pct <= 28.0) {
+        const t = clamp((pct - 10.0) / 18.0, 0, 1);
+        rgb = lerpRgb([29, 78, 216], [59, 130, 246], t);
+      } else {
+        const t = clamp((pct - 28.0) / 17.0, 0, 1);
+        rgb = lerpRgb([59, 130, 246], [96, 165, 250], t);
+      }
+      break;
+    }
+
+    case "pct_width": {
+      if (pct <= 0) {
+        rgb = [220, 53, 40];
+      } else if (pct < 3.0) {
+        rgb = lerpRgb([200, 48, 38], [16, 185, 129], pct / 3.0);
+      } else if (pct <= 10.0) {
+        rgb = lerpRgb([16, 185, 129], [13, 148, 136], (pct - 3.0) / 7.0);
+      } else if (pct <= 18.0) {
+        rgb = lerpRgb([15, 23, 42], [30, 58, 138], (pct - 10.0) / 8.0);
+      } else {
+        rgb = lerpRgb([29, 78, 216], [96, 165, 250], clamp((pct - 18.0) / 22.0, 0, 1));
+      }
+      break;
+    }
+
+    case "rr": {
+      const rr = cell.rr === null || cell.rr === undefined ? 0 : Number(cell.rr);
+      if (rr <= 0) {
+        rgb = [15, 20, 32];
+      } else if (rr < 4.0) {
+        rgb = lerpRgb([15, 23, 42], [30, 58, 138], clamp(rr / 4.0, 0, 1));
+      } else if (rr < 9.0) {
+        rgb = lerpRgb([29, 78, 216], [8, 145, 178], (rr - 4.0) / 5.0);
+      } else {
+        rgb = lerpRgb([6, 182, 212], [16, 185, 129], clamp((rr - 9.0) / 8.0, 0, 1));
+      }
+      break;
+    }
+
+    case "score": {
+      const s = clamp(Number(cell.score) || 0, 0, 10);
+      if (s <= 3) {
+        rgb = lerpRgb([14, 20, 34], [26, 46, 90], s / 3);
+      } else if (s <= 6) {
+        rgb = lerpRgb([30, 58, 138], [37, 99, 235], (s - 3) / 3);
+      } else if (s <= 8) {
+        rgb = lerpRgb([14, 116, 144], [6, 182, 212], (s - 6) / 2);
+      } else {
+        rgb = lerpRgb([217, 119, 6], [251, 191, 36], (s - 8) / 2);
+      }
+      break;
+    }
+
+    case "mispricing": {
+      if (z === null || Number.isNaN(z)) {
+        rgb = [15, 21, 33];
+      } else if (z < 0) {
+        const t = clamp(Math.abs(z) / 2.2, 0, 1);
+        rgb = lerpRgb([17, 24, 39], [220, 53, 40], t);
+      } else {
+        const t = clamp(z / 2.2, 0, 1);
+        rgb = lerpRgb([17, 24, 39], [59, 130, 246], t);
+      }
+      break;
+    }
+
+    case "spread": {
+      const sp = Math.max(0, Number(cell.spread) || 0);
+      if (sp <= 0.1) {
+        rgb = lerpRgb([8, 19, 42], [19, 42, 92], sp / 0.1);
+      } else if (sp <= 0.35) {
+        rgb = lerpRgb([19, 42, 92], [180, 83, 9], (sp - 0.1) / 0.25);
+      } else {
+        rgb = lerpRgb([180, 83, 9], [220, 53, 40], clamp((sp - 0.35) / 0.45, 0, 1));
+      }
+      break;
+    }
+
+    default:
+      rgb = [19, 42, 92];
+  }
+
+  const fg = luminance(rgb) > 142 ? "#090d16" : "#f1f5f9";
+  return { bg: rgbStr(rgb), fg, rgb };
+}
+
+/**
+ * Format compact label drawn inside a heatmap cell.
+ */
+export function formatCellValue(cell, mode = "debit") {
+  if (!cell) return "";
+  switch (mode) {
+    case "debit":
+      return Number(cell.debit).toFixed(2);
+    case "pct_width":
+      return `${Number(cell.pct_width).toFixed(1)}`;
+    case "rr":
+      return cell.rr === null || cell.rr === undefined ? "—" : Number(cell.rr).toFixed(1);
+    case "score":
+      return String(cell.score ?? "");
+    case "mispricing":
+      if (cell.mispricing_z === null || cell.mispricing_z === undefined) return "—";
+      return `${cell.mispricing_z > 0 ? "+" : ""}${Number(cell.mispricing_z).toFixed(1)}`;
+    case "spread":
+      return Number(cell.spread).toFixed(2);
+    default:
+      return Number(cell.debit).toFixed(2);
+  }
+}
+
+/**
+ * Main HiDPI Fly-Surface Heatmap Canvas Renderer.
+ */
+export class HeatmapRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.width = 0;
+    this.height = 0;
+    this.dpr = 1;
+    this.layout = null;
+    this.clearBtnRect = null;
+    this.lastRenderArgs = null;
+
+    this._ro = new ResizeObserver(() => {
+      this._resize();
+      if (this.lastRenderArgs) {
+        this.render(this.lastRenderArgs);
+      }
+    });
+    this._ro.observe(canvas.parentElement || canvas);
+    this._resize();
+  }
+
+  destroy() {
+    this._ro.disconnect();
+  }
+
+  _resize() {
+    const parent = this.canvas.parentElement || this.canvas;
+    const rect = parent.getBoundingClientRect();
+    const w = Math.max(100, Math.floor(rect.width));
+    const h = Math.max(100, Math.floor(rect.height));
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+
+    if (w !== this.width || h !== this.height || dpr !== this.dpr) {
+      this.width = w;
+      this.height = h;
+      this.dpr = dpr;
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(h * dpr);
+      this.canvas.style.width = `${w}px`;
+      this.canvas.style.height = `${h}px`;
+    }
+  }
+
+  /**
+   * Render complete canvas frame.
+   */
+  render(state) {
+    this.lastRenderArgs = state;
+    const {
+      surface,
+      side = "both",
+      view = "horizontal",
+      valueMode = "debit",
+      batmanEnabled = false,
+      bgOverlay = true,
+      maskTenPct = false,
+      qty = 1,
+      pinnedCall = null,
+      pinnedPut = null,
+      hovered = null,
+    } = state;
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    // Clear dark canvas background
+    ctx.fillStyle = "#05070c";
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    this.layout = null;
+    this.clearBtnRect = null;
+
+    if (!surface || !Array.isArray(surface.strikes) || !surface.strikes.length) {
+      ctx.fillStyle = "#475569";
+      ctx.font = `500 12px ${MONO_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("No surface data loaded", this.width / 2, this.height / 2);
+      ctx.restore();
+      return;
+    }
+
+    const showBatmanStrip = side === "both" || batmanEnabled;
+    const showCalls = side === "call" || side === "both" || batmanEnabled;
+    const showPuts = side === "put" || side === "both" || batmanEnabled;
+
+    if (view === "vertical") {
+      this._renderVertical(ctx, {
+        surface,
+        showCalls,
+        showPuts,
+        showBatmanStrip,
+        valueMode,
+        bgOverlay,
+        maskTenPct,
+        qty,
+        pinnedCall,
+        pinnedPut,
+        hovered,
+      });
+    } else {
+      this._renderHorizontal(ctx, {
+        surface,
+        showCalls,
+        showPuts,
+        showBatmanStrip,
+        valueMode,
+        bgOverlay,
+        maskTenPct,
+        qty,
+        pinnedCall,
+        pinnedPut,
+        hovered,
+      });
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Horizontal orientation: strikes across X-axis, widths on both left & right Y gutters.
+   */
+  _renderHorizontal(ctx, opts) {
+    const {
+      surface,
+      showCalls,
+      showPuts,
+      showBatmanStrip,
+      valueMode,
+      bgOverlay,
+      maskTenPct,
+      qty,
+      pinnedCall,
+      pinnedPut,
+      hovered,
+    } = opts;
+
+    const strikes = surface.strikes;
+    const widths = surface.widths || [];
+    const nCols = strikes.length;
+    const nRows = widths.length;
+    if (!nCols || !nRows) return;
+
+    const leftGutter = 44;
+    const rightGutter = 44;
+    const topHeaderH = 34;
+    const bottomPad = 8;
+    const stripGap = 6;
+    const sectionHeaderH = 17;
+
+    const gridW = Math.max(120, this.width - leftGutter - rightGutter);
+    const colW = gridW / nCols;
+    const gridX = leftGutter;
+
+    const availH = Math.max(180, this.height - topHeaderH - bottomPad);
+    let callRect = null;
+    let putRect = null;
+    let stripRect = null;
+
+    if (showCalls && showPuts && showBatmanStrip) {
+      const stripH = clamp(Math.round(availH * 0.21), 86, 118);
+      const gridTotalH = Math.max(80, availH - stripH - stripGap * 2 - sectionHeaderH * 2);
+      const eachH = Math.floor(gridTotalH / 2);
+      const callY = topHeaderH + sectionHeaderH;
+      const stripY = callY + eachH + stripGap;
+      const putY = stripY + stripH + stripGap + sectionHeaderH;
+      callRect = { x: gridX, y: callY, w: gridW, h: eachH, side: "CALL", labelY: topHeaderH };
+      stripRect = { x: gridX, y: stripY, w: gridW, h: stripH };
+      putRect = { x: gridX, y: putY, w: gridW, h: eachH, side: "PUT", labelY: putY - sectionHeaderH };
+    } else if (showCalls && showBatmanStrip) {
+      const stripH = clamp(Math.round(availH * 0.22), 86, 118);
+      const callH = Math.max(80, availH - stripH - stripGap - sectionHeaderH);
+      callRect = { x: gridX, y: topHeaderH + sectionHeaderH, w: gridW, h: callH, side: "CALL", labelY: topHeaderH };
+      stripRect = { x: gridX, y: callRect.y + callH + stripGap, w: gridW, h: stripH };
+    } else if (showPuts && showBatmanStrip) {
+      const stripH = clamp(Math.round(availH * 0.22), 86, 118);
+      const putH = Math.max(80, availH - stripH - stripGap - sectionHeaderH);
+      stripRect = { x: gridX, y: topHeaderH + 2, w: gridW, h: stripH };
+      putRect = { x: gridX, y: stripRect.y + stripH + stripGap + sectionHeaderH, w: gridW, h: putH, side: "PUT", labelY: stripRect.y + stripH + stripGap };
+    } else if (showCalls) {
+      const callH = Math.max(80, availH - sectionHeaderH);
+      callRect = { x: gridX, y: topHeaderH + sectionHeaderH, w: gridW, h: callH, side: "CALL", labelY: topHeaderH };
+    } else if (showPuts) {
+      const putH = Math.max(80, availH - sectionHeaderH);
+      putRect = { x: gridX, y: topHeaderH + sectionHeaderH, w: gridW, h: putH, side: "PUT", labelY: topHeaderH };
+    }
+
+    const activeWidthsSet = new Set(
+      bgOverlay && Array.isArray(surface.butterfly_guy_overlay?.active_vix_widths)
+        ? surface.butterfly_guy_overlay.active_vix_widths.map(Number)
+        : [],
+    );
+
+    const panels = [];
+    if (callRect) panels.push(callRect);
+    if (putRect) panels.push(putRect);
+
+    this.layout = {
+      view: "horizontal",
+      strikes,
+      widths,
+      colW,
+      gridX,
+      gridW,
+      panels,
+      stripRect,
+    };
+
+    // Draw top X-axis strike headers
+    this._drawHorizontalStrikeHeader(ctx, {
+      surface,
+      strikes,
+      gridX,
+      gridW,
+      colW,
+      topHeaderH,
+      hovered,
+    });
+
+    // Draw sigma bounds lines across full canvas height (drawn behind headers text cleanly)
+    const sigmaCols = this._computeSigmaColumns(surface, strikes, gridX, colW);
+
+    // Render each heatmap panel
+    for (const panel of panels) {
+      const rowH = panel.h / nRows;
+      panel.rowH = rowH;
+
+      // Subtle section label bar ("CALL BUTTERFLIES" / "PUT BUTTERFLIES")
+      const isCall = panel.side === "CALL";
+      ctx.fillStyle = "#080c14";
+      ctx.fillRect(0, panel.labelY, this.width, sectionHeaderH);
+      ctx.fillStyle = isCall ? "#2dd4bf" : "#f59e0b";
+      ctx.font = `700 9.5px ${SANS_FONT}`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        isCall ? "CALL BUTTERFLIES" : "PUT BUTTERFLIES",
+        leftGutter + 2,
+        panel.labelY + sectionHeaderH / 2 + 0.5,
+      );
+
+      if (activeWidthsSet.size > 0 && bgOverlay) {
+        const reg = surface.butterfly_guy_overlay?.vix_regime;
+        const txt = `BG widths: ${[...activeWidthsSet].sort((a, b) => a - b).join("/")}${reg ? ` · ${reg}` : ""}`;
+        ctx.fillStyle = "#64748b";
+        ctx.font = `500 9.5px ${MONO_FONT}`;
+        ctx.textAlign = "right";
+        ctx.fillText(txt, this.width - rightGutter - 2, panel.labelY + sectionHeaderH / 2 + 0.5);
+      }
+
+      // Draw width labels on BOTH left and right gutters
+      for (let r = 0; r < nRows; r++) {
+        const wVal = widths[r];
+        const y = panel.y + r * rowH;
+        const isActiveVix = activeWidthsSet.has(Number(wVal));
+
+        if (isActiveVix) {
+          ctx.fillStyle = "rgba(16, 185, 129, 0.12)";
+          ctx.fillRect(0, y, leftGutter - 1, rowH);
+          ctx.fillRect(this.width - rightGutter + 1, y, rightGutter - 1, rowH);
+          ctx.fillStyle = "#10b981";
+          ctx.fillRect(0, y + 1, 2.5, rowH - 2);
+          ctx.fillRect(this.width - 2.5, y + 1, 2.5, rowH - 2);
+        }
+
+        ctx.fillStyle = isActiveVix ? "#6ee7b7" : "#94a3b8";
+        ctx.font = `${isActiveVix ? "700" : "600"} ${clamp(Math.floor(rowH * 0.48), 8.5, 11)}px ${MONO_FONT}`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(wVal), leftGutter - 7, y + rowH / 2);
+
+        ctx.textAlign = "left";
+        ctx.fillText(String(wVal), this.width - rightGutter + 7, y + rowH / 2);
+      }
+
+      // Draw cells
+      const drawText = colW >= 29 && rowH >= 14;
+      const cellFontSize = clamp(Math.floor(Math.min(colW * 0.25, rowH * 0.46)), 7.5, 10.5);
+      ctx.font = `600 ${cellFontSize}px ${MONO_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (let r = 0; r < nRows; r++) {
+        const wVal = widths[r];
+        const y = panel.y + r * rowH;
+        for (let c = 0; c < nCols; c++) {
+          const strike = strikes[c];
+          const x = panel.x + c * colW;
+          const cell = getCell(surface, panel.side, wVal, strike);
+
+          if (!cell) {
+            ctx.fillStyle = "#080b12";
+            ctx.fillRect(x + 0.5, y + 0.5, Math.max(1, colW - 1), Math.max(1, rowH - 1));
+            continue;
+          }
+
+          const { bg, fg } = colorForCell(cell, valueMode);
+          const dimmed = maskTenPct && !cell.is_ten_pct_rule;
+
+          ctx.globalAlpha = dimmed ? 0.22 : 1.0;
+          ctx.fillStyle = bg;
+          ctx.fillRect(x + 0.5, y + 0.5, Math.max(1, colW - 1), Math.max(1, rowH - 1));
+
+          if (drawText) {
+            ctx.fillStyle = fg;
+            ctx.fillText(formatCellValue(cell, valueMode), x + colW / 2, y + rowH / 2 + 0.5);
+          }
+
+          // Butterfly Guy pick marker
+          if (bgOverlay && cell.is_bg_pick) {
+            ctx.globalAlpha = 1.0;
+            ctx.strokeStyle = "#10b981";
+            ctx.lineWidth = 1.75;
+            ctx.strokeRect(x + 1.25, y + 1.25, colW - 2.5, rowH - 2.5);
+
+            // Top-right corner gold/emerald triangle
+            const tri = clamp(Math.min(colW, rowH) * 0.34, 5, 9);
+            ctx.fillStyle = "#fbbf24";
+            ctx.beginPath();
+            ctx.moveTo(x + colW - 0.5, y + 0.5);
+            ctx.lineTo(x + colW - 0.5 - tri, y + 0.5);
+            ctx.lineTo(x + colW - 0.5, y + 0.5 + tri);
+            ctx.closePath();
+            ctx.fill();
+          }
+
+          ctx.globalAlpha = 1.0;
+
+          // Pinned Batman leg outline
+          const isPinnedCall =
+            panel.side === "CALL" &&
+            pinnedCall &&
+            Number(pinnedCall.width) === Number(wVal) &&
+            Number(pinnedCall.center) === Number(strike);
+          const isPinnedPut =
+            panel.side === "PUT" &&
+            pinnedPut &&
+            Number(pinnedPut.width) === Number(wVal) &&
+            Number(pinnedPut.center) === Number(strike);
+
+          if (isPinnedCall || isPinnedPut) {
+            ctx.strokeStyle = isPinnedCall ? "#22d3ee" : "#e879f9";
+            ctx.lineWidth = 2.2;
+            ctx.strokeRect(x + 1.2, y + 1.2, colW - 2.4, rowH - 2.4);
+          }
+        }
+      }
+
+      // Panel outer border
+      ctx.strokeStyle = "#1e2636";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(panel.x + 0.5, panel.y + 0.5, panel.w - 1, panel.h - 1);
+
+      // Subtle vertical spot line through grid
+      const spotX = this._strikeToX(surface.spot, strikes, gridX, colW);
+      if (spotX !== null && spotX >= gridX && spotX <= gridX + gridW) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(245, 158, 11, 0.55)";
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(spotX, panel.y);
+        ctx.lineTo(spotX, panel.y + panel.h);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // ±1σ Expected Move vertical purple lines
+      if (sigmaCols.lowX !== null) {
+        this._drawVerticalSigmaLine(ctx, sigmaCols.lowX, panel.y, panel.y + panel.h);
+      }
+      if (sigmaCols.highX !== null) {
+        this._drawVerticalSigmaLine(ctx, sigmaCols.highX, panel.y, panel.y + panel.h);
+      }
+
+      // Hovered column vertical frame
+      if (hovered && hovered.type === "cell") {
+        const hc = strikes.findIndex((s) => Number(s) === Number(hovered.center));
+        if (hc >= 0) {
+          const hx = panel.x + hc * colW;
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+          ctx.lineWidth = 1.1;
+          ctx.strokeRect(hx + 0.5, panel.y + 0.5, colW - 1, panel.h - 1);
+
+          // Exact hovered cell bright outline
+          if (hovered.side === panel.side) {
+            const hr = widths.findIndex((w) => Number(w) === Number(hovered.width));
+            if (hr >= 0) {
+              const hy = panel.y + hr * rowH;
+              ctx.strokeStyle = "#ffffff";
+              ctx.lineWidth = 2;
+              ctx.strokeRect(hx + 1, hy + 1, colW - 2, rowH - 2);
+            }
+          }
+        }
+      }
+    }
+
+    // Middle Batman payoff strip (exact X-aligned with strikes!)
+    if (stripRect) {
+      this._drawBatmanStrip(ctx, {
+        rect: stripRect,
+        surface,
+        strikes,
+        colW,
+        pinnedCall,
+        pinnedPut,
+        qty,
+        sigmaCols,
+        alignToStrikes: true,
+      });
+    }
+
+    // Draw gutter border separators
+    ctx.fillStyle = "#080c14";
+    ctx.fillRect(0, 0, leftGutter - 1, topHeaderH);
+    ctx.fillRect(this.width - rightGutter + 1, 0, rightGutter - 1, topHeaderH);
+    ctx.fillStyle = "#64748b";
+    ctx.font = `700 9px ${SANS_FONT}`;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText("WIDTH", leftGutter - 7, topHeaderH / 2 + 5);
+    ctx.textAlign = "left";
+    ctx.fillText("WIDTH", this.width - rightGutter + 7, topHeaderH / 2 + 5);
+  }
+
+  _drawHorizontalStrikeHeader(ctx, { surface, strikes, gridX, gridW, colW, topHeaderH, hovered }) {
+    ctx.fillStyle = "#0a0e17";
+    ctx.fillRect(0, 0, this.width, topHeaderH);
+
+    const atm = surface.atm_strike !== null && surface.atm_strike !== undefined
+      ? Number(surface.atm_strike)
+      : null;
+    const hoveredCenter = hovered && hovered.type === "cell" ? Number(hovered.center) : null;
+
+    // Decide strike label stride so labels never overlap
+    const labelEvery = colW >= 34 ? 1 : colW >= 18 ? 2 : colW >= 12 ? 3 : 5;
+    const fontSize = clamp(Math.floor(colW * 0.27), 8.5, 10.5);
+    ctx.font = `600 ${fontSize}px ${MONO_FONT}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    for (let c = 0; c < strikes.length; c++) {
+      const s = Number(strikes[c]);
+      const x = gridX + c * colW;
+      const isAtm = atm !== null && s === atm;
+      const isHov = hoveredCenter !== null && s === hoveredCenter;
+
+      if (isAtm) {
+        ctx.fillStyle = "#b45309";
+        ctx.fillRect(x + 0.5, 3, colW - 1, topHeaderH - 5);
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(x + 1, 3.5, colW - 2, topHeaderH - 6);
+      } else if (isHov) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+        ctx.fillRect(x + 0.5, 3, colW - 1, topHeaderH - 5);
+      }
+
+      if (isAtm || isHov || c % labelEvery === 0) {
+        ctx.fillStyle = isAtm ? "#fef3c7" : isHov ? "#ffffff" : "#94a3b8";
+        ctx.fillText(formatStrike(s), x + colW / 2, topHeaderH / 2 + 5);
+      }
+    }
+
+    // Small "ATM" pill & "±1σ" tags along very top edge
+    if (surface.sigma_low !== null && surface.sigma_high !== null) {
+      const lowX = this._strikeToX(surface.sigma_low, strikes, gridX, colW);
+      const highX = this._strikeToX(surface.sigma_high, strikes, gridX, colW);
+      ctx.font = `700 8.5px ${MONO_FONT}`;
+      ctx.fillStyle = "#c084fc";
+      if (lowX !== null && lowX > gridX + 8 && lowX < gridX + gridW - 8) {
+        ctx.textAlign = "center";
+        ctx.fillText("-1σ", lowX, 7);
+      }
+      if (highX !== null && highX > gridX + 8 && highX < gridX + gridW - 8) {
+        ctx.textAlign = "center";
+        ctx.fillText("+1σ", highX, 7);
+      }
+    }
+
+    if (atm !== null) {
+      const atmIdx = strikes.findIndex((s) => Number(s) === atm);
+      if (atmIdx >= 0) {
+        const ax = gridX + atmIdx * colW + colW / 2;
+        ctx.fillStyle = "#fbbf24";
+        ctx.font = `700 8px ${SANS_FONT}`;
+        ctx.textAlign = "center";
+        ctx.fillText("ATM", ax, 7);
+      }
+    }
+
+    ctx.strokeStyle = "#1e2636";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, topHeaderH - 0.5);
+    ctx.lineTo(this.width, topHeaderH - 0.5);
+    ctx.stroke();
+  }
+
+  /**
+   * Vertical orientation: widths across X-axis, strikes down Y-axis.
+   */
+  _renderVertical(ctx, opts) {
+    const {
+      surface,
+      showCalls,
+      showPuts,
+      showBatmanStrip,
+      valueMode,
+      bgOverlay,
+      maskTenPct,
+      qty,
+      pinnedCall,
+      pinnedPut,
+      hovered,
+    } = opts;
+
+    const strikes = surface.strikes;
+    const widths = surface.widths || [];
+    const nRows = strikes.length;
+    const nCols = widths.length;
+    if (!nRows || !nCols) return;
+
+    const leftGutter = 52;
+    const rightPad = 12;
+    const topHeaderH = 38;
+    const stripGap = 8;
+    const stripH = showBatmanStrip ? clamp(Math.round(this.height * 0.2), 84, 112) : 0;
+    const bottomPad = 8;
+
+    const gridTop = topHeaderH;
+    const gridH = Math.max(120, this.height - gridTop - stripH - (showBatmanStrip ? stripGap : 0) - bottomPad);
+    const rowH = gridH / nRows;
+
+    const totalAvailW = Math.max(180, this.width - leftGutter - rightPad);
+    const both = showCalls && showPuts;
+    const panelGap = both ? 16 : 0;
+    const panelW = both ? Math.floor((totalAvailW - panelGap) / 2) : totalAvailW;
+    const colW = panelW / nCols;
+
+    const activeWidthsSet = new Set(
+      bgOverlay && Array.isArray(surface.butterfly_guy_overlay?.active_vix_widths)
+        ? surface.butterfly_guy_overlay.active_vix_widths.map(Number)
+        : [],
+    );
+
+    const panels = [];
+    if (showCalls) {
+      panels.push({ x: leftGutter, y: gridTop, w: panelW, h: gridH, side: "CALL", colW, rowH });
+    }
+    if (showPuts) {
+      panels.push({
+        x: both ? leftGutter + panelW + panelGap : leftGutter,
+        y: gridTop,
+        w: panelW,
+        h: gridH,
+        side: "PUT",
+        colW,
+        rowH,
+      });
+    }
+
+    const stripRect = showBatmanStrip
+      ? { x: leftGutter, y: gridTop + gridH + stripGap, w: totalAvailW, h: stripH }
+      : null;
+
+    this.layout = {
+      view: "vertical",
+      strikes,
+      widths,
+      panels,
+      stripRect,
+    };
+
+    // Background header bar
+    ctx.fillStyle = "#0a0e17";
+    ctx.fillRect(0, 0, this.width, topHeaderH);
+
+    // Strike labels down left Y-axis
+    const atm = surface.atm_strike !== null && surface.atm_strike !== undefined ? Number(surface.atm_strike) : null;
+    const labelEvery = rowH >= 12 ? 1 : rowH >= 8 ? 2 : 3;
+    ctx.font = `600 ${clamp(Math.floor(rowH * 0.65), 8.5, 10.5)}px ${MONO_FONT}`;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let r = 0; r < nRows; r++) {
+      const s = Number(strikes[r]);
+      const y = gridTop + r * rowH;
+      const isAtm = atm !== null && s === atm;
+      if (isAtm) {
+        ctx.fillStyle = "#b45309";
+        ctx.fillRect(2, y + 0.5, leftGutter - 6, Math.max(10, rowH - 1));
+      }
+      if (isAtm || r % labelEvery === 0) {
+        ctx.fillStyle = isAtm ? "#fef3c7" : "#94a3b8";
+        ctx.fillText(formatStrike(s), leftGutter - 7, y + rowH / 2);
+      }
+    }
+
+    // Draw panels
+    for (const panel of panels) {
+      const isCall = panel.side === "CALL";
+      ctx.fillStyle = isCall ? "#2dd4bf" : "#f59e0b";
+      ctx.font = `700 10px ${SANS_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        isCall ? "CALL BUTTERFLIES" : "PUT BUTTERFLIES",
+        panel.x + panel.w / 2,
+        10,
+      );
+
+      for (let c = 0; c < nCols; c++) {
+        const wVal = widths[c];
+        const x = panel.x + c * colW;
+        const isActiveVix = activeWidthsSet.has(Number(wVal));
+        if (isActiveVix) {
+          ctx.fillStyle = "rgba(16, 185, 129, 0.16)";
+          ctx.fillRect(x + 1, 18, colW - 2, 18);
+        }
+        ctx.fillStyle = isActiveVix ? "#6ee7b7" : "#94a3b8";
+        ctx.font = `${isActiveVix ? "700" : "600"} 10px ${MONO_FONT}`;
+        ctx.fillText(String(wVal), x + colW / 2, 27);
+      }
+
+      const drawText = colW >= 30 && rowH >= 12;
+      const cellFontSize = clamp(Math.floor(Math.min(colW * 0.25, rowH * 0.58)), 7.5, 10);
+      ctx.font = `600 ${cellFontSize}px ${MONO_FONT}`;
+
+      for (let r = 0; r < nRows; r++) {
+        const strike = strikes[r];
+        const y = panel.y + r * rowH;
+        for (let c = 0; c < nCols; c++) {
+          const wVal = widths[c];
+          const x = panel.x + c * colW;
+          const cell = getCell(surface, panel.side, wVal, strike);
+
+          if (!cell) {
+            ctx.fillStyle = "#080b12";
+            ctx.fillRect(x + 0.5, y + 0.5, Math.max(1, colW - 1), Math.max(1, rowH - 1));
+            continue;
+          }
+
+          const { bg, fg } = colorForCell(cell, valueMode);
+          const dimmed = maskTenPct && !cell.is_ten_pct_rule;
+
+          ctx.globalAlpha = dimmed ? 0.22 : 1.0;
+          ctx.fillStyle = bg;
+          ctx.fillRect(x + 0.5, y + 0.5, Math.max(1, colW - 1), Math.max(1, rowH - 1));
+
+          if (drawText) {
+            ctx.fillStyle = fg;
+            ctx.fillText(formatCellValue(cell, valueMode), x + colW / 2, y + rowH / 2 + 0.5);
+          }
+
+          if (bgOverlay && cell.is_bg_pick) {
+            ctx.globalAlpha = 1.0;
+            ctx.strokeStyle = "#10b981";
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(x + 1.2, y + 1.2, colW - 2.4, rowH - 2.4);
+          }
+
+          ctx.globalAlpha = 1.0;
+
+          const isPinnedCall =
+            panel.side === "CALL" &&
+            pinnedCall &&
+            Number(pinnedCall.width) === Number(wVal) &&
+            Number(pinnedCall.center) === Number(strike);
+          const isPinnedPut =
+            panel.side === "PUT" &&
+            pinnedPut &&
+            Number(pinnedPut.width) === Number(wVal) &&
+            Number(pinnedPut.center) === Number(strike);
+
+          if (isPinnedCall || isPinnedPut) {
+            ctx.strokeStyle = isPinnedCall ? "#22d3ee" : "#e879f9";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x + 1.2, y + 1.2, colW - 2.4, rowH - 2.4);
+          }
+
+          if (
+            hovered &&
+            hovered.type === "cell" &&
+            hovered.side === panel.side &&
+            Number(hovered.width) === Number(wVal) &&
+            Number(hovered.center) === Number(strike)
+          ) {
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x + 1, y + 1, colW - 2, rowH - 2);
+          }
+        }
+      }
+
+      // Horizontal ±1σ lines
+      for (const bound of [surface.sigma_low, surface.sigma_high]) {
+        const sy = this._strikeToY(bound, strikes, panel.y, rowH);
+        if (sy !== null && sy >= panel.y && sy <= panel.y + panel.h) {
+          ctx.save();
+          ctx.strokeStyle = "rgba(168, 85, 247, 0.85)";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(panel.x, sy);
+          ctx.lineTo(panel.x + panel.w, sy);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Horizontal spot line
+      const spotY = this._strikeToY(surface.spot, strikes, panel.y, rowH);
+      if (spotY !== null && spotY >= panel.y && spotY <= panel.y + panel.h) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(245, 158, 11, 0.65)";
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(panel.x, spotY);
+        ctx.lineTo(panel.x + panel.w, spotY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.strokeStyle = "#1e2636";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(panel.x + 0.5, panel.y + 0.5, panel.w - 1, panel.h - 1);
+    }
+
+    if (stripRect) {
+      this._drawBatmanStrip(ctx, {
+        rect: stripRect,
+        surface,
+        strikes,
+        colW: stripRect.w / strikes.length,
+        pinnedCall,
+        pinnedPut,
+        qty,
+        sigmaCols: this._computeSigmaColumns(surface, strikes, stripRect.x, stripRect.w / strikes.length),
+        alignToStrikes: false,
+      });
+    }
+  }
+
+  /**
+   * Draw Batman expiration payoff strip (X-aligned with strikes in Horizontal mode).
+   */
+  _drawBatmanStrip(ctx, { rect, surface, strikes, colW, pinnedCall, pinnedPut, qty, sigmaCols, alignToStrikes }) {
+    const { x, y, w, h } = rect;
+    ctx.fillStyle = "#080c14";
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = "#1e2636";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+    const minStrike = Number(strikes[0]);
+    const maxStrike = Number(strikes[strikes.length - 1]);
+    const priceAtX = (px) => {
+      if (strikes.length < 2) return minStrike;
+      if (alignToStrikes) {
+        const idxFrac = (px - x) / colW - 0.5;
+        const step = (maxStrike - minStrike) / (strikes.length - 1);
+        return minStrike + idxFrac * step;
+      }
+      return minStrike + ((px - x) / w) * (maxStrike - minStrike);
+    };
+
+    const summary = computeBatmanSummary(pinnedCall, pinnedPut, qty);
+
+    // Draw subtle σ lines
+    if (sigmaCols.lowX !== null) this._drawVerticalSigmaLine(ctx, sigmaCols.lowX, y, y + h);
+    if (sigmaCols.highX !== null) this._drawVerticalSigmaLine(ctx, sigmaCols.highX, y, y + h);
+
+    // Zero baseline
+    const padTop = 16;
+    const padBot = 10;
+    const plotH = Math.max(20, h - padTop - padBot);
+
+    if (!summary) {
+      const zeroY = y + padTop + plotH * 0.65;
+      ctx.strokeStyle = "rgba(100, 116, 139, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x, zeroY);
+      ctx.lineTo(x + w, zeroY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Spot vertical line
+      const spotX = alignToStrikes
+        ? this._strikeToX(surface.spot, strikes, x, colW)
+        : x + ((surface.spot - minStrike) / Math.max(1, maxStrike - minStrike)) * w;
+      if (spotX !== null && spotX >= x && spotX <= x + w) {
+        ctx.strokeStyle = "rgba(245, 158, 11, 0.7)";
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(spotX, y);
+        ctx.lineTo(spotX, y + h);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      ctx.fillStyle = "#64748b";
+      ctx.font = `600 10.5px ${SANS_FONT}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        "Batman Payoff Strip — click a call & put fly to pin legs (One call, one put — same canvas)",
+        x + w / 2,
+        y + h / 2 - 2,
+      );
+      return;
+    }
+
+    // Sample curves across pixel width
+    const samples = clamp(Math.floor(w / 2), 120, 420);
+    const callPts = [];
+    const putPts = [];
+    const netPts = [];
+    let yMin = 0;
+    let yMax = 1;
+
+    for (let i = 0; i <= samples; i++) {
+      const px = x + (i / samples) * w;
+      const p = priceAtX(px);
+      const cp = pinnedCall ? flyPnlAtPrice(pinnedCall, p, qty) : 0;
+      const pp = pinnedPut ? flyPnlAtPrice(pinnedPut, p, qty) : 0;
+      const np = cp + pp;
+      callPts.push([px, cp]);
+      putPts.push([px, pp]);
+      netPts.push([px, np]);
+      if (np < yMin) yMin = np;
+      if (np > yMax) yMax = np;
+      if (cp < yMin) yMin = cp;
+      if (cp > yMax) yMax = cp;
+      if (pp < yMin) yMin = pp;
+      if (pp > yMax) yMax = pp;
+    }
+
+    // Add gentle vertical headroom
+    const span = Math.max(100, yMax - yMin);
+    yMin -= span * 0.14;
+    yMax += span * 0.12;
+    const toY = (val) => y + padTop + ((yMax - val) / (yMax - yMin)) * plotH;
+    const zeroY = toY(0);
+
+    // Zero line
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, zeroY);
+    ctx.lineTo(x + w, zeroY);
+    ctx.stroke();
+
+    // Profit fill above zero (clipped)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, Math.max(0, zeroY - y));
+    ctx.clip();
+    ctx.beginPath();
+    ctx.moveTo(netPts[0][0], zeroY);
+    for (const [px, np] of netPts) ctx.lineTo(px, toY(np));
+    ctx.lineTo(netPts[netPts.length - 1][0], zeroY);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(16, 185, 129, 0.24)";
+    ctx.fill();
+    ctx.restore();
+
+    // Loss fill below zero (clipped)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, zeroY, w, Math.max(0, y + h - zeroY));
+    ctx.clip();
+    ctx.beginPath();
+    ctx.moveTo(netPts[0][0], zeroY);
+    for (const [px, np] of netPts) ctx.lineTo(px, toY(np));
+    ctx.lineTo(netPts[netPts.length - 1][0], zeroY);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(239, 68, 68, 0.24)";
+    ctx.fill();
+    ctx.restore();
+
+    // Individual leg curves
+    if (pinnedCall) {
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.85)";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      callPts.forEach(([px, cp], idx) => (idx ? ctx.lineTo(px, toY(cp)) : ctx.moveTo(px, toY(cp))));
+      ctx.stroke();
+    }
+
+    if (pinnedPut) {
+      ctx.strokeStyle = "rgba(245, 158, 11, 0.85)";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      putPts.forEach(([px, pp], idx) => (idx ? ctx.lineTo(px, toY(pp)) : ctx.moveTo(px, toY(pp))));
+      ctx.stroke();
+    }
+
+    // Combined Batman net curve
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    netPts.forEach(([px, np], idx) => (idx ? ctx.lineTo(px, toY(np)) : ctx.moveTo(px, toY(np))));
+    ctx.stroke();
+
+    // Spot vertical dashed orange line
+    const spotX = alignToStrikes
+      ? this._strikeToX(surface.spot, strikes, x, colW)
+      : x + ((surface.spot - minStrike) / Math.max(1, maxStrike - minStrike)) * w;
+    if (spotX !== null && spotX >= x && spotX <= x + w) {
+      ctx.save();
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(spotX, y);
+      ctx.lineTo(spotX, y + h);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Left caption
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    ctx.font = `700 9.5px ${SANS_FONT}`;
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText("One call, one put — same canvas", x + 8, y + 4);
+
+    // Right summary readout + clickable Clear pill
+    const parts = [];
+    if (pinnedCall) {
+      parts.push(
+        `C ${formatStrike(pinnedCall.lower)}/${formatStrike(pinnedCall.center)}/${formatStrike(pinnedCall.upper)} x${qty} @${Number(pinnedCall.debit).toFixed(2)}`,
+      );
+    }
+    if (pinnedPut) {
+      parts.push(
+        `P ${formatStrike(pinnedPut.lower)}/${formatStrike(pinnedPut.center)}/${formatStrike(pinnedPut.upper)} x${qty} @${Number(pinnedPut.debit).toFixed(2)}`,
+      );
+    }
+    parts.push(`Net $${Math.round(summary.netDebitDollars)}`);
+    parts.push(`Max +$${Math.round(summary.maxProfit)}`);
+    parts.push(`Risk -$${Math.round(Math.abs(summary.maxRisk))}`);
+    const summaryText = parts.join("  ·  ");
+
+    const clearW = 42;
+    const clearH = 15;
+    const clearX = x + w - clearW - 6;
+    const clearY = y + 3;
+    this.clearBtnRect = { x: clearX, y: clearY, w: clearW, h: clearH };
+
+    // Draw summary text left of Clear pill
+    ctx.font = `600 9.5px ${MONO_FONT}`;
+    ctx.fillStyle = "#e2e8f0";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(summaryText, clearX - 8, clearY + clearH / 2);
+
+    // Clear pill button
+    ctx.fillStyle = "rgba(239, 68, 68, 0.16)";
+    ctx.strokeStyle = "rgba(239, 68, 68, 0.5)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(clearX, clearY, clearW, clearH, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#fca5a5";
+    ctx.font = `700 9px ${SANS_FONT}`;
+    ctx.textAlign = "center";
+    ctx.fillText("Clear", clearX + clearW / 2, clearY + clearH / 2 + 0.5);
+  }
+
+  _computeSigmaColumns(surface, strikes, gridX, colW) {
+    return {
+      lowX: surface.sigma_low !== null ? this._strikeToX(surface.sigma_low, strikes, gridX, colW) : null,
+      highX: surface.sigma_high !== null ? this._strikeToX(surface.sigma_high, strikes, gridX, colW) : null,
+    };
+  }
+
+  _drawVerticalSigmaLine(ctx, x, y1, y2) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(168, 85, 247, 0.9)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x, y1);
+    ctx.lineTo(x, y2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _strikeToX(price, strikes, gridX, colW) {
+    if (price === null || price === undefined || !strikes.length) return null;
+    const p = Number(price);
+    if (Number.isNaN(p)) return null;
+    const first = Number(strikes[0]);
+    const last = Number(strikes[strikes.length - 1]);
+    if (strikes.length === 1) return gridX + colW / 2;
+    const frac = (p - first) / (last - first);
+    return gridX + (frac * (strikes.length - 1) + 0.5) * colW;
+  }
+
+  _strikeToY(price, strikes, gridY, rowH) {
+    if (price === null || price === undefined || !strikes.length) return null;
+    const p = Number(price);
+    if (Number.isNaN(p)) return null;
+    const first = Number(strikes[0]);
+    const last = Number(strikes[strikes.length - 1]);
+    if (strikes.length === 1) return gridY + rowH / 2;
+    const frac = (p - first) / (last - first);
+    return gridY + (frac * (strikes.length - 1) + 0.5) * rowH;
+  }
+
+  /**
+   * O(1) hit test given CSS coordinates relative to the canvas element.
+   */
+  hitTest(canvasX, canvasY) {
+    if (this.clearBtnRect) {
+      const b = this.clearBtnRect;
+      if (canvasX >= b.x && canvasX <= b.x + b.w && canvasY >= b.y && canvasY <= b.y + b.h) {
+        return { type: "batman_clear" };
+      }
+    }
+
+    const L = this.layout;
+    if (!L || !this.lastRenderArgs?.surface) return null;
+    const surface = this.lastRenderArgs.surface;
+
+    if (L.view === "horizontal") {
+      for (const panel of L.panels) {
+        if (
+          canvasX >= panel.x &&
+          canvasX < panel.x + panel.w &&
+          canvasY >= panel.y &&
+          canvasY < panel.y + panel.h
+        ) {
+          const c = Math.floor((canvasX - panel.x) / L.colW);
+          const r = Math.floor((canvasY - panel.y) / panel.rowH);
+          if (c < 0 || c >= L.strikes.length || r < 0 || r >= L.widths.length) return null;
+          const center = L.strikes[c];
+          const width = L.widths[r];
+          const cell = getCell(surface, panel.side, width, center);
+          if (!cell) return null;
+          return { type: "cell", side: panel.side, width, center, cell };
+        }
+      }
+    } else {
+      for (const panel of L.panels) {
+        if (
+          canvasX >= panel.x &&
+          canvasX < panel.x + panel.w &&
+          canvasY >= panel.y &&
+          canvasY < panel.y + panel.h
+        ) {
+          const c = Math.floor((canvasX - panel.x) / panel.colW);
+          const r = Math.floor((canvasY - panel.y) / panel.rowH);
+          if (c < 0 || c >= L.widths.length || r < 0 || r >= L.strikes.length) return null;
+          const width = L.widths[c];
+          const center = L.strikes[r];
+          const cell = getCell(surface, panel.side, width, center);
+          if (!cell) return null;
+          return { type: "cell", side: panel.side, width, center, cell };
+        }
+      }
+    }
+
+    return null;
+  }
+}
+
+/**
+ * Full-width Intraday SPX Sparkline Scrubber Canvas Renderer.
+ */
+export class ScrubberRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.width = 0;
+    this.height = 0;
+    this.dpr = 1;
+    this.lastArgs = null;
+
+    this._ro = new ResizeObserver(() => {
+      this._resize();
+      if (this.lastArgs) this.render(this.lastArgs);
+    });
+    this._ro.observe(canvas.parentElement || canvas);
+    this._resize();
+  }
+
+  destroy() {
+    this._ro.disconnect();
+  }
+
+  _resize() {
+    const parent = this.canvas.parentElement || this.canvas;
+    const rect = parent.getBoundingClientRect();
+    const w = Math.max(100, Math.floor(rect.width));
+    const h = Math.max(24, Math.floor(rect.height));
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+    if (w !== this.width || h !== this.height || dpr !== this.dpr) {
+      this.width = w;
+      this.height = h;
+      this.dpr = dpr;
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(h * dpr);
+      this.canvas.style.width = `${w}px`;
+      this.canvas.style.height = `${h}px`;
+    }
+  }
+
+  /**
+   * Convert a CSS x coordinate on the scrubber canvas to the nearest frame index.
+   */
+  xToFrameIdx(canvasX, frameCount) {
+    if (!frameCount || frameCount <= 1) return 0;
+    const padX = 14;
+    const usableW = Math.max(1, this.width - padX * 2);
+    const frac = clamp((canvasX - padX) / usableW, 0, 1);
+    return Math.round(frac * (frameCount - 1));
+  }
+
+  render({ timeline, currentIdx = 0, isLive = false }) {
+    this.lastArgs = { timeline, currentIdx, isLive };
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    const w = this.width;
+    const h = this.height;
+    ctx.fillStyle = "#070a11";
+    ctx.fillRect(0, 0, w, h);
+
+    const padX = 14;
+    const usableW = Math.max(10, w - padX * 2);
+    const trackTop = 5;
+    const trackBot = h - 15;
+    const trackH = Math.max(10, trackBot - trackTop);
+
+    // Intraday session time markers (minutes from 9:30 ET open out of 390 min)
+    const markers = [
+      { min: 0, label: "9:30", align: "left" },
+      { min: 30, label: "10:00", align: "center" },
+      { min: 150, label: "12:00 Noon", align: "center" },
+      { min: 330, label: "3:00 Final Hour", align: "center" },
+      { min: 390, label: "4:00 Close", align: "right" },
+    ];
+
+    ctx.font = `600 9px ${MONO_FONT}`;
+    ctx.textBaseline = "bottom";
+    for (const m of markers) {
+      const mx = padX + (m.min / 390) * usableW;
+      ctx.strokeStyle = "rgba(30, 38, 54, 0.9)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(mx, trackTop);
+      ctx.lineTo(mx, trackBot + 2);
+      ctx.stroke();
+
+      ctx.fillStyle = "#64748b";
+      ctx.textAlign = m.align;
+      ctx.fillText(m.label, mx, h - 2);
+    }
+
+    const frames = timeline?.frames || [];
+    if (!frames.length) {
+      ctx.fillStyle = "#475569";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `500 10px ${MONO_FONT}`;
+      ctx.fillText(isLive ? "Live mode — polling current SPX chain" : "No intraday frames", w / 2, trackTop + trackH / 2);
+      ctx.restore();
+      return;
+    }
+
+    const openSpot = Number(timeline.open_spot ?? frames[0].spot);
+    let minS = Infinity;
+    let maxS = -Infinity;
+    for (const f of frames) {
+      const s = Number(f.spot);
+      if (Number.isFinite(s)) {
+        if (s < minS) minS = s;
+        if (s > maxS) maxS = s;
+      }
+    }
+    if (!Number.isFinite(minS) || !Number.isFinite(maxS)) {
+      minS = openSpot - 10;
+      maxS = openSpot + 10;
+    }
+    if (maxS - minS < 1) {
+      minS -= 2;
+      maxS += 2;
+    }
+
+    const toY = (s) => trackTop + ((maxS - s) / (maxS - minS)) * trackH;
+    const toX = (idx) => (frames.length === 1 ? padX + usableW / 2 : padX + (idx / (frames.length - 1)) * usableW);
+
+    // Open price reference line
+    if (Number.isFinite(openSpot)) {
+      const oy = toY(openSpot);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padX, oy);
+      ctx.lineTo(padX + usableW, oy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Subtle area fill under full sparkline
+    ctx.beginPath();
+    ctx.moveTo(toX(0), trackBot);
+    frames.forEach((f, i) => ctx.lineTo(toX(i), toY(Number(f.spot))));
+    ctx.lineTo(toX(frames.length - 1), trackBot);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(0, trackTop, 0, trackBot);
+    grad.addColorStop(0, "rgba(59, 130, 246, 0.24)");
+    grad.addColorStop(1, "rgba(59, 130, 246, 0.02)");
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Unplayed curve
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.5)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    frames.forEach((f, i) => (i ? ctx.lineTo(toX(i), toY(Number(f.spot))) : ctx.moveTo(toX(i), toY(Number(f.spot)))));
+    ctx.stroke();
+
+    // Played segment up to playhead
+    const clampedIdx = clamp(currentIdx, 0, frames.length - 1);
+    const curSpot = Number(frames[clampedIdx].spot);
+    const upColor = curSpot >= openSpot ? "#34d399" : "#f87171";
+    ctx.strokeStyle = isLive ? "#10b981" : upColor;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (let i = 0; i <= clampedIdx; i++) {
+      const px = toX(i);
+      const py = toY(Number(frames[i].spot));
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // High / Low dots
+    if (timeline.high_idx !== null && timeline.high_idx >= 0 && timeline.high_idx < frames.length) {
+      ctx.fillStyle = "#34d399";
+      ctx.beginPath();
+      ctx.arc(toX(timeline.high_idx), toY(Number(frames[timeline.high_idx].spot)), 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (timeline.low_idx !== null && timeline.low_idx >= 0 && timeline.low_idx < frames.length) {
+      ctx.fillStyle = "#f87171";
+      ctx.beginPath();
+      ctx.arc(toX(timeline.low_idx), toY(Number(frames[timeline.low_idx].spot)), 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Playhead vertical line + draggable cobalt thumb
+    const px = toX(clampedIdx);
+    const py = toY(curSpot);
+    ctx.strokeStyle = isLive ? "#10b981" : "#3b82f6";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(px, trackTop - 2);
+    ctx.lineTo(px, trackBot + 2);
+    ctx.stroke();
+
+    ctx.fillStyle = isLive ? "#10b981" : "#3b82f6";
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
