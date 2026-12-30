@@ -213,6 +213,37 @@ html, body {
   animation: pulse-dot 1.6s ease-in-out infinite;
 }
 
+.mode-delayed {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+.mode-delayed .mode-dot {
+  background: #f59e0b;
+}
+
+.mode-stale {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.48);
+  color: #fca5a5;
+}
+
+.mode-stale .mode-dot {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.7);
+}
+
+.mode-closed {
+  background: rgba(100, 116, 139, 0.16);
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+}
+
+.mode-closed .mode-dot {
+  background: #94a3b8;
+}
+
 @keyframes pulse-dot {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.8); }
@@ -869,6 +900,22 @@ html, body {
   white-space: nowrap;
 }
 
+.leg-unavailable {
+  opacity: 0.62;
+  color: #fca5a5;
+  text-decoration: line-through;
+}
+
+.bm-unavail-note {
+  font-size: 9.5px;
+  line-height: 1.3;
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  border-radius: 3px;
+  padding: 4px 6px;
+}
+
 .batman-stats {
   border-top: 1px solid var(--border);
   padding-top: 5px;
@@ -1125,6 +1172,17 @@ kbd {
   color: var(--text-muted);
   display: flex;
   justify-content: space-between;
+}
+
+.hc-footer-warn {
+  color: #fcd34d;
+  font-weight: 600;
+}
+
+.vix-regime-pill.is-suppressed {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.38);
+  color: #fca5a5;
 }
 
 /* Toast Notifications */

@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import importlib.util
 import io
 import json
 import logging
 import math
 import os
 import re
+import threading
 import time
 from abc import ABC, abstractmethod
 from bisect import bisect_right
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -36,6 +39,16 @@ logger = logging.getLogger(__name__)
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _VIX_SYMBOLS: tuple[str, str] = ("$VIX", "VIX")
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+_MAX_LIVE_CACHE = 16
+_MAX_EXP_CACHE = 32
+_MAX_TIMELINE_CACHE = 32
+_MAX_SNAPSHOT_CACHE = 64
+_VIX_MAX_AGE = dt.timedelta(minutes=30)
+_ADMISSION_CAP = 4
+_ADMISSION_WAIT_SECONDS = 0.5
+_DB_PING_TIMEOUT_SECONDS = 3.0
+_LIVE_SESSION_CACHE_TTL = 30.0
+_HISTORICAL_SESSION_CACHE_TTL = 600.0
 
 
 class SessionNotFoundError(LookupError):
@@ -166,17 +179,17 @@ def _compute_timeline_extremes(
     return open_spot, high_spot, high_idx, low_spot, low_idx, close_spot
 
 
-def _asof_lookup(
+def _asof_lookup_pair(
     sorted_keys: Sequence[Any],
     values: Sequence[float],
     target: Any,
-) -> float | None:
+) -> tuple[float | None, Any | None]:
     if not sorted_keys:
-        return None
+        return None, None
     pos = bisect_right(sorted_keys, target) - 1
     if pos < 0:
-        return None
-    return values[pos]
+        return None, None
+    return values[pos], sorted_keys[pos]
 
 
 def _lru_put(cache: OrderedDict[Any, Any], key: Any, value: Any, max_size: int) -> None:
@@ -186,6 +199,27 @@ def _lru_put(cache: OrderedDict[Any, Any], key: Any, value: Any, max_size: int) 
     cache.move_to_end(key)
     while len(cache) > max_size:
         cache.popitem(last=False)
+
+
+def _lru_get_lock(
+    locks: OrderedDict[Any, asyncio.Lock],
+    key: Any,
+    max_size: int,
+) -> asyncio.Lock:
+    lock = locks.get(key)
+    if lock is not None:
+        locks.move_to_end(key)
+        return lock
+    lock = asyncio.Lock()
+    locks[key] = lock
+    locks.move_to_end(key)
+    if len(locks) > max_size:
+        for old_key in list(locks.keys()):
+            if old_key != key and not locks[old_key].locked():
+                del locks[old_key]
+                if len(locks) <= max_size:
+                    break
+    return lock
 
 
 class HeatmapAdapter(ABC):
@@ -254,6 +288,7 @@ class _ParquetSessionData:
     open_spot: float | None
     frames: list[TimelineFrame]
     ts_us_list: list[int]
+    vix_ts_list: list[dt.datetime | None]
     frame_rows: list[tuple[_CompactParquetRow, ...]]
 
 
@@ -274,6 +309,8 @@ class ParquetResearchAdapter(HeatmapAdapter):
         self.root_dir = Path(root_dir)
         self.cache_size = max(1, cache_size)
         self._cache: OrderedDict[dt.date, _ParquetSessionData] = OrderedDict()
+        self._load_locks: OrderedDict[dt.date, asyncio.Lock] = OrderedDict()
+        self._aux_lock = threading.Lock()
         self._aux_loaded = False
         self._daily_open: dict[dt.date, float] = {}
         self._vix_daily: dict[dt.date, float] = {}
@@ -286,7 +323,13 @@ class ParquetResearchAdapter(HeatmapAdapter):
     def _load_aux_sync(self) -> None:
         if self._aux_loaded:
             return
-        self._aux_loaded = True
+        with self._aux_lock:
+            if self._aux_loaded:
+                return
+            self._load_aux_unlocked()
+            self._aux_loaded = True
+
+    def _load_aux_unlocked(self) -> None:
         try:
             import pyarrow.compute as pc
             import pyarrow.parquet as pq
@@ -467,15 +510,26 @@ class ParquetResearchAdapter(HeatmapAdapter):
 
         ts_us_list = sorted(grouped.keys())
         frames: list[TimelineFrame] = []
+        vix_ts_list: list[dt.datetime | None] = []
         frame_rows: list[tuple[tuple[Any, ...], ...]] = []
         daily_vix_fallback = self._vix_daily.get(session_date)
 
         for idx, ts_us in enumerate(ts_us_list):
             ts_dt = dt.datetime.fromtimestamp(ts_us / 1_000_000, tz=dt.timezone.utc)
             spot = clock_spot_by_ts.get(ts_us) or spot_by_ts.get(ts_us) or 0.0
-            vix = _asof_lookup(self._vix_intraday_ts, self._vix_intraday_val, ts_us)
-            if vix is None:
+            vix, vix_ts_us = _asof_lookup_pair(
+                self._vix_intraday_ts,
+                self._vix_intraday_val,
+                ts_us,
+            )
+            if vix is not None and vix_ts_us is not None:
+                vix_ts: dt.datetime | None = dt.datetime.fromtimestamp(
+                    vix_ts_us / 1_000_000,
+                    tz=dt.timezone.utc,
+                )
+            else:
                 vix = daily_vix_fallback
+                vix_ts = None
             frames.append(
                 TimelineFrame(
                     idx=idx,
@@ -486,6 +540,7 @@ class ParquetResearchAdapter(HeatmapAdapter):
                     vix=vix,
                 )
             )
+            vix_ts_list.append(vix_ts)
             rows_sorted = sorted(grouped[ts_us], key=lambda r: r[0])
             frame_rows.append(tuple(rows_sorted))
 
@@ -498,10 +553,24 @@ class ParquetResearchAdapter(HeatmapAdapter):
             open_spot=open_spot,
             frames=frames,
             ts_us_list=ts_us_list,
+            vix_ts_list=vix_ts_list,
             frame_rows=frame_rows,
         )
         _lru_put(self._cache, session_date, parsed, self.cache_size)
         return parsed
+
+    async def _load_session(self, session_date: dt.date) -> _ParquetSessionData:
+        cached = self._cache.get(session_date)
+        if cached is not None:
+            self._cache.move_to_end(session_date)
+            return cached
+        lock = _lru_get_lock(self._load_locks, session_date, max(8, self.cache_size * 4))
+        async with lock:
+            cached = self._cache.get(session_date)
+            if cached is not None:
+                self._cache.move_to_end(session_date)
+                return cached
+            return await asyncio.to_thread(self._load_session_sync, session_date)
 
     def _validate_request(
         self,
@@ -530,7 +599,7 @@ class ParquetResearchAdapter(HeatmapAdapter):
         expiration: dt.date | None = None,
     ) -> SessionTimeline:
         exp = self._validate_request(session_date, underlying, expiration)
-        parsed = await asyncio.to_thread(self._load_session_sync, session_date)
+        parsed = await self._load_session(session_date)
         open_s, high_s, high_i, low_s, low_i, close_s = _compute_timeline_extremes(
             parsed.frames,
             open_spot_override=parsed.open_spot,
@@ -566,7 +635,7 @@ class ParquetResearchAdapter(HeatmapAdapter):
         expiration: dt.date | None = None,
     ) -> ChainSnapshot:
         exp = self._validate_request(session_date, underlying, expiration)
-        parsed = await asyncio.to_thread(self._load_session_sync, session_date)
+        parsed = await self._load_session(session_date)
         if idx < 0 or idx >= len(parsed.frames):
             raise IndexError(
                 f"Snapshot index {idx} out of range for session {session_date.isoformat()} "
@@ -613,6 +682,10 @@ class ParquetResearchAdapter(HeatmapAdapter):
             open_spot=parsed.open_spot,
             quotes=quotes,
             dte=0,
+            vix_timestamp=parsed.vix_ts_list[idx],
+            iv_unit="percent",
+            available_greeks=frozenset({"delta"}),
+            is_live=False,
         )
 
 
@@ -658,6 +731,7 @@ class SubminuteJournalAdapter(HeatmapAdapter):
         )
         self.cache_size = max(1, cache_size)
         self._cache: OrderedDict[dt.date, _SubminuteSessionData] = OrderedDict()
+        self._load_locks: OrderedDict[dt.date, asyncio.Lock] = OrderedDict()
 
     def _discover_entries_sync(self) -> dict[str, tuple[Path, dict[str, Any]]]:
         entries: dict[str, tuple[Path, dict[str, Any]]] = {}
@@ -820,6 +894,19 @@ class SubminuteJournalAdapter(HeatmapAdapter):
         _lru_put(self._cache, session_date, parsed, self.cache_size)
         return parsed
 
+    async def _load_session(self, session_date: dt.date) -> _SubminuteSessionData:
+        cached = self._cache.get(session_date)
+        if cached is not None:
+            self._cache.move_to_end(session_date)
+            return cached
+        lock = _lru_get_lock(self._load_locks, session_date, max(8, self.cache_size * 4))
+        async with lock:
+            cached = self._cache.get(session_date)
+            if cached is not None:
+                self._cache.move_to_end(session_date)
+                return cached
+            return await asyncio.to_thread(self._load_session_sync, session_date)
+
     def _validate_request(
         self,
         session_date: dt.date,
@@ -847,7 +934,7 @@ class SubminuteJournalAdapter(HeatmapAdapter):
         expiration: dt.date | None = None,
     ) -> SessionTimeline:
         exp = self._validate_request(session_date, underlying, expiration)
-        parsed = await asyncio.to_thread(self._load_session_sync, session_date)
+        parsed = await self._load_session(session_date)
         open_s, high_s, high_i, low_s, low_i, close_s = _compute_timeline_extremes(
             parsed.frames,
             open_spot_override=parsed.open_spot,
@@ -883,7 +970,7 @@ class SubminuteJournalAdapter(HeatmapAdapter):
         expiration: dt.date | None = None,
     ) -> ChainSnapshot:
         exp = self._validate_request(session_date, underlying, expiration)
-        parsed = await asyncio.to_thread(self._load_session_sync, session_date)
+        parsed = await self._load_session(session_date)
         if idx < 0 or idx >= len(parsed.frames):
             raise IndexError(
                 f"Snapshot index {idx} out of range for session {session_date.isoformat()} "
@@ -891,6 +978,7 @@ class SubminuteJournalAdapter(HeatmapAdapter):
             )
 
         frame = parsed.frames[idx]
+        snap_ts = parsed.timestamps[idx]
         quotes = [
             OptionQuote(
                 symbol=sym,
@@ -915,12 +1003,16 @@ class SubminuteJournalAdapter(HeatmapAdapter):
             underlying="SPX",
             session_date=session_date,
             expiration=exp,
-            timestamp=parsed.timestamps[idx],
+            timestamp=snap_ts,
             spot=frame.spot,
             vix=frame.vix,
             open_spot=parsed.open_spot,
             quotes=quotes,
             dte=0,
+            vix_timestamp=snap_ts if frame.vix is not None else None,
+            iv_unit="percent",
+            available_greeks=frozenset(),
+            is_live=False,
         )
 
 
@@ -987,7 +1079,9 @@ class TimescaleDBAdapter(HeatmapAdapter):
         dsn: str | None = None,
         pool: Any | None = None,
         connect_timeout: float = 5.0,
-        command_timeout: float = 15.0,
+        command_timeout: float = 10.0,
+        min_size: int = 1,
+        max_size: int = 2,
         sessions_cache_ttl: float = 60.0,
         live_cache_ttl: float = 4.0,
         clock: Callable[[], float] | None = None,
@@ -997,12 +1091,31 @@ class TimescaleDBAdapter(HeatmapAdapter):
         self._owns_pool = False
         self.connect_timeout = connect_timeout
         self.command_timeout = command_timeout
+        self.min_size = min_size
+        self.max_size = max_size
         self.sessions_cache_ttl = sessions_cache_ttl
         self.live_cache_ttl = live_cache_ttl
         self._clock = clock or time.monotonic
+        self._admission_sem = asyncio.Semaphore(_ADMISSION_CAP)
+        self._pool_lock = asyncio.Lock()
         self._sessions_cache: dict[str, tuple[float, list[SessionSummary]]] = {}
-        self._live_cache: dict[tuple[str, dt.date | None], tuple[float, ChainSnapshot]] = {}
-        self._live_locks: dict[tuple[str, dt.date | None], asyncio.Lock] = {}
+        self._exp_cache: OrderedDict[tuple[str, dt.date], tuple[float, list[dict[str, Any]]]] = (
+            OrderedDict()
+        )
+        self._exp_locks: OrderedDict[tuple[str, dt.date], asyncio.Lock] = OrderedDict()
+        self._timeline_cache: OrderedDict[
+            tuple[str, dt.date, dt.date], tuple[float, list[tuple[dt.datetime, float]]]
+        ] = OrderedDict()
+        self._timeline_locks: OrderedDict[tuple[str, dt.date, dt.date], asyncio.Lock] = (
+            OrderedDict()
+        )
+        self._snapshot_cache: OrderedDict[
+            tuple[str, dt.date, dt.date, dt.datetime], ChainSnapshot
+        ] = OrderedDict()
+        self._live_cache: OrderedDict[tuple[str, dt.date | None], tuple[float, ChainSnapshot]] = (
+            OrderedDict()
+        )
+        self._live_locks: OrderedDict[tuple[str, dt.date | None], asyncio.Lock] = OrderedDict()
 
     @classmethod
     async def create(
@@ -1010,7 +1123,9 @@ class TimescaleDBAdapter(HeatmapAdapter):
         dsn: str,
         *,
         connect_timeout: float = 5.0,
-        command_timeout: float = 15.0,
+        command_timeout: float = 10.0,
+        min_size: int = 1,
+        max_size: int = 2,
     ) -> TimescaleDBAdapter | None:
         """Create and connect a pool within *connect_timeout*, returning None on failure."""
         try:
@@ -1023,10 +1138,11 @@ class TimescaleDBAdapter(HeatmapAdapter):
             pool = await asyncio.wait_for(
                 asyncpg.create_pool(
                     dsn,
-                    min_size=1,
-                    max_size=4,
+                    min_size=min_size,
+                    max_size=max_size,
                     command_timeout=command_timeout,
                     timeout=connect_timeout,
+                    server_settings={"statement_timeout": "8000"},
                 ),
                 timeout=connect_timeout,
             )
@@ -1039,25 +1155,77 @@ class TimescaleDBAdapter(HeatmapAdapter):
             pool=pool,
             connect_timeout=connect_timeout,
             command_timeout=command_timeout,
+            min_size=min_size,
+            max_size=max_size,
         )
         adapter._owns_pool = True
         return adapter
+
+    @asynccontextmanager
+    async def _acquire_admission(self) -> AsyncIterator[None]:
+        try:
+            await asyncio.wait_for(
+                self._admission_sem.acquire(),
+                timeout=_ADMISSION_WAIT_SECONDS,
+            )
+        except TimeoutError as exc:
+            raise AdapterUnavailableError("Database busy; retry shortly") from exc
+        try:
+            yield
+        finally:
+            self._admission_sem.release()
+
+    async def _db_fetch(self, pool: Any, query: str, *args: Any) -> Any:
+        async with self._acquire_admission():
+            return await pool.fetch(query, *args)
+
+    async def _db_fetchval(self, pool: Any, query: str, *args: Any) -> Any:
+        async with self._acquire_admission():
+            return await pool.fetchval(query, *args)
+
+    async def _db_fetchrow(self, pool: Any, query: str, *args: Any) -> Any:
+        async with self._acquire_admission():
+            return await pool.fetchrow(query, *args)
+
+    def _session_cache_ttl(self, session_date: dt.date) -> float:
+        today_et = dt.datetime.now(EASTERN).date()
+        if session_date >= today_et:
+            return _LIVE_SESSION_CACHE_TTL
+        return _HISTORICAL_SESSION_CACHE_TTL
 
     async def _require_pool(self) -> Any:
         if self._pool is not None:
             return self._pool
         if not self.dsn:
             raise AdapterUnavailableError("TimescaleDBAdapter has no pool or DSN configured")
-        created = await TimescaleDBAdapter.create(
-            self.dsn,
-            connect_timeout=self.connect_timeout,
-            command_timeout=self.command_timeout,
-        )
-        if created is None:
-            raise AdapterUnavailableError("Could not connect to TimescaleDB")
-        self._pool = created._pool
-        self._owns_pool = True
-        return self._pool
+        async with self._pool_lock:
+            if self._pool is not None:
+                return self._pool
+            created = await TimescaleDBAdapter.create(
+                self.dsn,
+                connect_timeout=self.connect_timeout,
+                command_timeout=self.command_timeout,
+                min_size=self.min_size,
+                max_size=self.max_size,
+            )
+            if created is None:
+                raise AdapterUnavailableError("Could not connect to TimescaleDB")
+            self._pool = created._pool
+            self._owns_pool = True
+            return self._pool
+
+    async def ping(self) -> bool:
+        """Check database connectivity within a short timeout."""
+
+        async def _check() -> bool:
+            pool = await self._require_pool()
+            await pool.fetchval("SELECT 1")
+            return True
+
+        try:
+            return await asyncio.wait_for(_check(), timeout=_DB_PING_TIMEOUT_SECONDS)
+        except Exception:
+            return False
 
     async def close(self) -> None:
         if self._pool is not None and self._owns_pool:
@@ -1068,13 +1236,14 @@ class TimescaleDBAdapter(HeatmapAdapter):
     async def list_sessions(self, underlying: str = "SPX") -> list[SessionSummary]:
         pool = await self._require_pool()
         und = underlying.upper()
-        now_mono = time.monotonic()
+        now_mono = self._clock()
         cached = self._sessions_cache.get(und)
         if cached is not None and (now_mono - cached[0]) < self.sessions_cache_ttl:
             return list(cached[1])
 
         cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=180)
-        rows = await pool.fetch(
+        rows = await self._db_fetch(
+            pool,
             """
             SELECT (snapshot_time AT TIME ZONE 'America/New_York')::date AS session_date,
                    expiration,
@@ -1124,35 +1293,53 @@ class TimescaleDBAdapter(HeatmapAdapter):
         start_utc: dt.datetime,
         end_utc: dt.datetime,
     ) -> list[dict[str, Any]]:
-        rows = await pool.fetch(
-            """
-            SELECT expiration, COUNT(DISTINCT snapshot_time) AS frame_count
-            FROM option_chain_snapshots
-            WHERE underlying = $1
-              AND snapshot_time >= $2
-              AND snapshot_time < $3
-            GROUP BY expiration
-            ORDER BY expiration ASC
-            """,
-            underlying,
-            start_utc,
-            end_utc,
-        )
-        result: list[dict[str, Any]] = []
-        for row in rows:
-            exp = _coerce_date(row["expiration"])
-            if exp is None:
-                continue
-            result.append(
-                {
-                    "expiration": exp.isoformat(),
-                    "date": exp,
-                    "dte": max(0, (exp - session_date).days),
-                    "label": format_expiration_label(exp, session_date),
-                    "frame_count": _safe_int(row.get("frame_count")),
-                }
+        cache_key = (underlying, session_date)
+        ttl = self._session_cache_ttl(session_date)
+        now = self._clock()
+        cached = self._exp_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) < ttl:
+            self._exp_cache.move_to_end(cache_key)
+            return [dict(item) for item in cached[1]]
+
+        lock = _lru_get_lock(self._exp_locks, cache_key, _MAX_EXP_CACHE)
+        async with lock:
+            now = self._clock()
+            cached = self._exp_cache.get(cache_key)
+            if cached is not None and (now - cached[0]) < ttl:
+                self._exp_cache.move_to_end(cache_key)
+                return [dict(item) for item in cached[1]]
+
+            rows = await self._db_fetch(
+                pool,
+                """
+                SELECT expiration, COUNT(DISTINCT snapshot_time) AS frame_count
+                FROM option_chain_snapshots
+                WHERE underlying = $1
+                  AND snapshot_time >= $2
+                  AND snapshot_time < $3
+                GROUP BY expiration
+                ORDER BY expiration ASC
+                """,
+                underlying,
+                start_utc,
+                end_utc,
             )
-        return result
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                exp = _coerce_date(row["expiration"])
+                if exp is None:
+                    continue
+                result.append(
+                    {
+                        "expiration": exp.isoformat(),
+                        "date": exp,
+                        "dte": max(0, (exp - session_date).days),
+                        "label": format_expiration_label(exp, session_date),
+                        "frame_count": _safe_int(row.get("frame_count")),
+                    }
+                )
+            _lru_put(self._exp_cache, cache_key, (self._clock(), result), _MAX_EXP_CACHE)
+            return [dict(item) for item in result]
 
     async def _fetch_open_spot(
         self,
@@ -1160,7 +1347,8 @@ class TimescaleDBAdapter(HeatmapAdapter):
         underlying: str,
         session_date: dt.date,
     ) -> float | None:
-        val = await pool.fetchval(
+        val = await self._db_fetchval(
+            pool,
             "SELECT open FROM daily_bars WHERE underlying = $1 AND date = $2",
             underlying,
             session_date,
@@ -1174,7 +1362,8 @@ class TimescaleDBAdapter(HeatmapAdapter):
         start_utc: dt.datetime,
         end_utc: dt.datetime,
     ) -> tuple[list[dt.datetime], list[float]]:
-        rows = await pool.fetch(
+        rows = await self._db_fetch(
+            pool,
             """
             SELECT ts, price
             FROM spot_prices
@@ -1198,54 +1387,89 @@ class TimescaleDBAdapter(HeatmapAdapter):
             val_list.append(price)
         return ts_list, val_list
 
-    async def _fetch_latest_vix_before(self, pool: Any, ts_utc: dt.datetime) -> float | None:
-        val = await pool.fetchval(
+    async def _fetch_latest_vix_before(
+        self,
+        pool: Any,
+        ts_utc: dt.datetime,
+    ) -> tuple[float | None, dt.datetime | None]:
+        min_ts = ts_utc - _VIX_MAX_AGE
+        row = await self._db_fetchrow(
+            pool,
             """
-            SELECT price
+            SELECT price, ts
             FROM spot_prices
             WHERE underlying = ANY($1::text[])
               AND ts <= $2
+              AND ts >= $3
             ORDER BY ts DESC
             LIMIT 1
             """,
             list(_VIX_SYMBOLS),
             ts_utc,
+            min_ts,
         )
-        num = _finite_float(val)
-        return num if num is not None and num > 0 else None
+        if row is None:
+            return None, None
+        price = _finite_float(row.get("price"))
+        raw_ts = row.get("ts")
+        if price is None or price <= 0 or raw_ts is None:
+            return None, None
+        vix_ts = _ensure_utc(raw_ts)
+        if vix_ts > ts_utc or (ts_utc - vix_ts) > _VIX_MAX_AGE:
+            return None, None
+        return price, vix_ts
 
     async def _fetch_timeline_rows(
         self,
         pool: Any,
         underlying: str,
+        session_date: dt.date,
         expiration: dt.date,
         start_utc: dt.datetime,
         end_utc: dt.datetime,
     ) -> list[tuple[dt.datetime, float]]:
-        rows = await pool.fetch(
-            """
-            SELECT snapshot_time, MAX(spot_price) AS spot_price
-            FROM option_chain_snapshots
-            WHERE underlying = $1
-              AND expiration = $2
-              AND snapshot_time >= $3
-              AND snapshot_time < $4
-            GROUP BY snapshot_time
-            ORDER BY snapshot_time ASC
-            """,
-            underlying,
-            expiration,
-            start_utc,
-            end_utc,
-        )
-        result: list[tuple[dt.datetime, float]] = []
-        for row in rows:
-            raw_ts = row.get("snapshot_time")
-            if raw_ts is None:
-                continue
-            spot = _safe_float(row.get("spot_price"), 0.0)
-            result.append((_ensure_utc(raw_ts), spot))
-        return result
+        cache_key = (underlying, session_date, expiration)
+        ttl = self._session_cache_ttl(session_date)
+        now = self._clock()
+        cached = self._timeline_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) < ttl:
+            self._timeline_cache.move_to_end(cache_key)
+            return list(cached[1])
+
+        lock = _lru_get_lock(self._timeline_locks, cache_key, _MAX_TIMELINE_CACHE)
+        async with lock:
+            now = self._clock()
+            cached = self._timeline_cache.get(cache_key)
+            if cached is not None and (now - cached[0]) < ttl:
+                self._timeline_cache.move_to_end(cache_key)
+                return list(cached[1])
+
+            rows = await self._db_fetch(
+                pool,
+                """
+                SELECT snapshot_time, MAX(spot_price) AS spot_price
+                FROM option_chain_snapshots
+                WHERE underlying = $1
+                  AND expiration = $2
+                  AND snapshot_time >= $3
+                  AND snapshot_time < $4
+                GROUP BY snapshot_time
+                ORDER BY snapshot_time ASC
+                """,
+                underlying,
+                expiration,
+                start_utc,
+                end_utc,
+            )
+            result: list[tuple[dt.datetime, float]] = []
+            for row in rows:
+                raw_ts = row.get("snapshot_time")
+                if raw_ts is None:
+                    continue
+                spot = _safe_float(row.get("spot_price"), 0.0)
+                result.append((_ensure_utc(raw_ts), spot))
+            _lru_put(self._timeline_cache, cache_key, (self._clock(), result), _MAX_TIMELINE_CACHE)
+            return list(result)
 
     def _choose_expiration(
         self,
@@ -1278,7 +1502,14 @@ class TimescaleDBAdapter(HeatmapAdapter):
         exp_items = await self._fetch_expirations(pool, und, session_date, start_utc, end_utc)
         chosen_exp = self._choose_expiration(exp_items, session_date, expiration)
 
-        ts_spots = await self._fetch_timeline_rows(pool, und, chosen_exp, start_utc, end_utc)
+        ts_spots = await self._fetch_timeline_rows(
+            pool,
+            und,
+            session_date,
+            chosen_exp,
+            start_utc,
+            end_utc,
+        )
         if not ts_spots:
             raise SessionNotFoundError(
                 f"No TimescaleDB snapshots for {und} {chosen_exp.isoformat()} "
@@ -1295,7 +1526,7 @@ class TimescaleDBAdapter(HeatmapAdapter):
                 time_et=_format_time_et(snap_ts),
                 minutes_from_open=_minutes_from_open(snap_ts, session_date),
                 spot=spot,
-                vix=_asof_lookup(vix_ts, vix_vals, snap_ts),
+                vix=_asof_lookup_pair(vix_ts, vix_vals, snap_ts)[0],
             )
             for idx, (snap_ts, spot) in enumerate(ts_spots)
         ]
@@ -1329,8 +1560,18 @@ class TimescaleDBAdapter(HeatmapAdapter):
         session_date: dt.date,
         expiration: dt.date,
         snap_ts: dt.datetime,
+        *,
+        is_live: bool = False,
     ) -> ChainSnapshot:
-        rows = await pool.fetch(
+        snap_key = (underlying, session_date, expiration, snap_ts)
+        if not is_live:
+            cached = self._snapshot_cache.get(snap_key)
+            if cached is not None:
+                self._snapshot_cache.move_to_end(snap_key)
+                return cached
+
+        rows = await self._db_fetch(
+            pool,
             """
             SELECT snapshot_time, strike, option_type, bid, ask, mark, last,
                    volume, open_interest, iv, delta, gamma, theta, vega,
@@ -1362,7 +1603,8 @@ class TimescaleDBAdapter(HeatmapAdapter):
                 quotes.append(quote)
 
         if spot is None:
-            raw_spot = await pool.fetchval(
+            raw_spot = await self._db_fetchval(
+                pool,
                 """
                 SELECT price FROM spot_prices
                 WHERE underlying = $1 AND ts <= $2
@@ -1373,9 +1615,9 @@ class TimescaleDBAdapter(HeatmapAdapter):
             )
             spot = _safe_float(raw_spot, 0.0)
 
-        vix = await self._fetch_latest_vix_before(pool, snap_ts)
+        vix, vix_ts = await self._fetch_latest_vix_before(pool, snap_ts)
         open_spot = await self._fetch_open_spot(pool, underlying, session_date)
-        return ChainSnapshot(
+        snapshot = ChainSnapshot(
             source=self.name,
             underlying=underlying,
             session_date=session_date,
@@ -1386,7 +1628,14 @@ class TimescaleDBAdapter(HeatmapAdapter):
             open_spot=open_spot,
             quotes=quotes,
             dte=max(0, (expiration - session_date).days),
+            vix_timestamp=vix_ts,
+            iv_unit="percent",
+            available_greeks=frozenset({"delta", "gamma", "theta", "vega"}),
+            is_live=is_live,
         )
+        if not is_live:
+            _lru_put(self._snapshot_cache, snap_key, snapshot, _MAX_SNAPSHOT_CACHE)
+        return snapshot
 
     async def get_snapshot(
         self,
@@ -1401,7 +1650,14 @@ class TimescaleDBAdapter(HeatmapAdapter):
 
         exp_items = await self._fetch_expirations(pool, und, session_date, start_utc, end_utc)
         chosen_exp = self._choose_expiration(exp_items, session_date, expiration)
-        ts_spots = await self._fetch_timeline_rows(pool, und, chosen_exp, start_utc, end_utc)
+        ts_spots = await self._fetch_timeline_rows(
+            pool,
+            und,
+            session_date,
+            chosen_exp,
+            start_utc,
+            end_utc,
+        )
         if not ts_spots:
             raise SessionNotFoundError(
                 f"No TimescaleDB snapshots for {und} {chosen_exp.isoformat()} "
@@ -1413,7 +1669,14 @@ class TimescaleDBAdapter(HeatmapAdapter):
                 f"(0..{len(ts_spots) - 1})"
             )
         snap_ts = ts_spots[idx][0]
-        return await self._build_snapshot_at(pool, und, session_date, chosen_exp, snap_ts)
+        return await self._build_snapshot_at(
+            pool,
+            und,
+            session_date,
+            chosen_exp,
+            snap_ts,
+            is_live=False,
+        )
 
     async def get_live_snapshot(
         self,
@@ -1422,7 +1685,17 @@ class TimescaleDBAdapter(HeatmapAdapter):
     ) -> ChainSnapshot:
         und = underlying.upper()
         cache_key = (und, expiration)
-        lock = self._live_locks.setdefault(cache_key, asyncio.Lock())
+        now = self._clock()
+        cached = self._live_cache.get(cache_key)
+        if (
+            self.live_cache_ttl > 0
+            and cached is not None
+            and (now - cached[0]) < self.live_cache_ttl
+        ):
+            self._live_cache.move_to_end(cache_key)
+            return cached[1]
+
+        lock = _lru_get_lock(self._live_locks, cache_key, _MAX_LIVE_CACHE)
         async with lock:
             now = self._clock()
             cached = self._live_cache.get(cache_key)
@@ -1431,57 +1704,74 @@ class TimescaleDBAdapter(HeatmapAdapter):
                 and cached is not None
                 and (now - cached[0]) < self.live_cache_ttl
             ):
+                self._live_cache.move_to_end(cache_key)
                 return cached[1]
 
             pool = await self._require_pool()
+            now_utc = dt.datetime.now(dt.timezone.utc)
+            cutoff_7d = now_utc - dt.timedelta(days=7)
+            cutoff_14d = now_utc - dt.timedelta(days=14)
             if expiration is not None:
-                snap_ts_raw = await pool.fetchval(
+                snap_ts_raw = await self._db_fetchval(
+                    pool,
                     """
                     SELECT MAX(snapshot_time)
                     FROM option_chain_snapshots
-                    WHERE underlying = $1 AND expiration = $2
+                    WHERE underlying = $1
+                      AND expiration = $2
+                      AND snapshot_time >= $3
                     """,
                     und,
                     expiration,
+                    cutoff_7d,
                 )
+                if snap_ts_raw is None:
+                    snap_ts_raw = await self._db_fetchval(
+                        pool,
+                        """
+                        SELECT MAX(snapshot_time)
+                        FROM option_chain_snapshots
+                        WHERE underlying = $1
+                          AND expiration = $2
+                          AND snapshot_time >= $3
+                        """,
+                        und,
+                        expiration,
+                        cutoff_14d,
+                    )
                 chosen_exp = expiration
             else:
                 today_et = dt.datetime.now(EASTERN).date()
-                recent_cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
-                row = await pool.fetchrow(
+                row = await self._db_fetchrow(
+                    pool,
                     """
                     SELECT snapshot_time, expiration
                     FROM option_chain_snapshots
-                    WHERE underlying = $1 AND expiration >= $2 AND snapshot_time >= $3
+                    WHERE underlying = $1
+                      AND expiration >= $2
+                      AND snapshot_time >= $3
                     ORDER BY snapshot_time DESC, expiration ASC
                     LIMIT 1
                     """,
                     und,
                     today_et,
-                    recent_cutoff,
+                    cutoff_7d,
                 )
                 if row is None:
-                    row = await pool.fetchrow(
+                    row = await self._db_fetchrow(
+                        pool,
                         """
                         SELECT snapshot_time, expiration
                         FROM option_chain_snapshots
-                        WHERE underlying = $1 AND expiration >= $2
+                        WHERE underlying = $1
+                          AND expiration >= $2
+                          AND snapshot_time >= $3
                         ORDER BY snapshot_time DESC, expiration ASC
                         LIMIT 1
                         """,
                         und,
                         today_et,
-                    )
-                if row is None:
-                    row = await pool.fetchrow(
-                        """
-                        SELECT snapshot_time, expiration
-                        FROM option_chain_snapshots
-                        WHERE underlying = $1
-                        ORDER BY snapshot_time DESC, expiration ASC
-                        LIMIT 1
-                        """,
-                        und,
+                        cutoff_14d,
                     )
                 if row is None:
                     raise AdapterUnavailableError(f"No TimescaleDB snapshots available for {und}")
@@ -1493,8 +1783,17 @@ class TimescaleDBAdapter(HeatmapAdapter):
 
             snap_ts = _ensure_utc(snap_ts_raw)
             session_date = snap_ts.astimezone(EASTERN).date()
-            snapshot = await self._build_snapshot_at(pool, und, session_date, chosen_exp, snap_ts)
-            self._live_cache[cache_key] = (self._clock(), snapshot)
+            snapshot = await self._build_snapshot_at(
+                pool,
+                und,
+                session_date,
+                chosen_exp,
+                snap_ts,
+                is_live=True,
+            )
+            if not snapshot.quotes:
+                raise AdapterUnavailableError("No usable PM-settled quotes in latest snapshot")
+            _lru_put(self._live_cache, cache_key, (self._clock(), snapshot), _MAX_LIVE_CACHE)
             return snapshot
 
 
@@ -1525,8 +1824,8 @@ class LiveGatewayAdapter(HeatmapAdapter):
         self._owns_client = client is None
         self.min_poll_seconds = max(0.0, float(min_poll_seconds))
         self._clock = clock
-        self._cache: dict[tuple[str, dt.date], tuple[float, ChainSnapshot]] = {}
-        self._locks: dict[tuple[str, dt.date], asyncio.Lock] = {}
+        self._cache: OrderedDict[tuple[str, dt.date], tuple[float, ChainSnapshot]] = OrderedDict()
+        self._locks: OrderedDict[tuple[str, dt.date], asyncio.Lock] = OrderedDict()
 
     def _now(self) -> float:
         return self._clock() if self._clock is not None else time.monotonic()
@@ -1545,11 +1844,7 @@ class LiveGatewayAdapter(HeatmapAdapter):
         return self._client
 
     def _lock_for(self, key: tuple[str, dt.date]) -> asyncio.Lock:
-        lock = self._locks.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._locks[key] = lock
-        return lock
+        return _lru_get_lock(self._locks, key, _MAX_LIVE_CACHE)
 
     async def close(self) -> None:
         if self._client is not None and self._owns_client:
@@ -1595,31 +1890,19 @@ class LiveGatewayAdapter(HeatmapAdapter):
 
         cached = self._cache.get(key)
         if cached is not None and (self._now() - cached[0]) < self.min_poll_seconds:
+            self._cache.move_to_end(key)
             return cached[1]
 
         async with self._lock_for(key):
             cached = self._cache.get(key)
             if cached is not None and (self._now() - cached[0]) < self.min_poll_seconds:
+                self._cache.move_to_end(key)
                 return cached[1]
 
             client = self._get_client()
             chain_symbol = _canonical_chain_symbol(und)
             resp = await client.get_option_chain(chain_symbol, exp)
             chain = resp.option_chain
-
-            spot = _finite_float(getattr(chain, "underlying_price", None))
-            if spot is None or spot <= 0:
-                spot_resp = await client.get_spot(chain_symbol)
-                spot = _safe_float(spot_resp.spot.price, 0.0)
-
-            vix: float | None = None
-            try:
-                vix_resp = await client.get_spot("$VIX")
-                vix_val = _finite_float(vix_resp.spot.price)
-                if vix_val is not None and vix_val > 0:
-                    vix = vix_val
-            except Exception:
-                vix = None
 
             raw_ts = getattr(chain, "event_timestamp", None) or getattr(
                 chain, "gateway_received_at", None
@@ -1628,6 +1911,33 @@ class LiveGatewayAdapter(HeatmapAdapter):
                 dt.timezone.utc
             )
             session_date = ts_utc.astimezone(EASTERN).date()
+
+            spot = _finite_float(getattr(chain, "underlying_price", None))
+            if spot is None or spot <= 0:
+                spot_resp = await client.get_spot(chain_symbol)
+                spot = _safe_float(spot_resp.spot.price, 0.0)
+
+            vix: float | None = None
+            vix_ts: dt.datetime | None = None
+            try:
+                vix_resp = await client.get_spot("$VIX")
+                vix_spot = vix_resp.spot
+                vix_val = _finite_float(vix_spot.price)
+                if vix_val is not None and vix_val > 0:
+                    vix = vix_val
+                    raw_vix_ts = getattr(vix_spot, "event_timestamp", None) or getattr(
+                        vix_spot,
+                        "gateway_received_at",
+                        None,
+                    )
+                    vix_ts = (
+                        _ensure_utc(raw_vix_ts)
+                        if isinstance(raw_vix_ts, dt.datetime)
+                        else ts_utc
+                    )
+            except Exception:
+                vix = None
+                vix_ts = None
 
             contract_rows: list[dict[str, Any]] = []
             for c in getattr(chain, "contracts", ()) or ():
@@ -1690,6 +2000,8 @@ class LiveGatewayAdapter(HeatmapAdapter):
                 for row in selected
                 if (q := _row_to_option_quote(row, und, exp, session_date)) is not None
             ]
+            if not quotes:
+                raise AdapterUnavailableError("No usable PM-settled quotes in latest snapshot")
             snapshot = ChainSnapshot(
                 source=self.name,
                 underlying=und,
@@ -1701,8 +2013,12 @@ class LiveGatewayAdapter(HeatmapAdapter):
                 open_spot=None,
                 quotes=quotes,
                 dte=max(0, (exp - session_date).days),
+                vix_timestamp=vix_ts,
+                iv_unit="percent",
+                available_greeks=frozenset({"delta", "gamma", "theta", "vega"}),
+                is_live=True,
             )
-            self._cache[key] = (self._now(), snapshot)
+            _lru_put(self._cache, key, (self._now(), snapshot), _MAX_LIVE_CACHE)
             return snapshot
 
 
@@ -1786,6 +2102,8 @@ async def build_default_registry(
     gateway_api_key: str | None = None,
     poll_interval: float = 5.0,
     prefer_source: str | None = None,
+    require_db: bool = False,
+    enable_subminute: bool = True,
 ) -> AdapterRegistry:
     """Auto-discover local caches and optional DB / live gateway adapters."""
     registry = AdapterRegistry()
@@ -1798,8 +2116,9 @@ async def build_default_registry(
     else:
         resolved_parquet = _REPO_ROOT / "data" / "research_cache" / "spx_0dte"
 
-    if (resolved_parquet / "sessions").is_dir() or (
-        parquet_dir is not None and resolved_parquet.is_dir()
+    if importlib.util.find_spec("pyarrow") is not None and (
+        (resolved_parquet / "sessions").is_dir()
+        or (parquet_dir is not None and resolved_parquet.is_dir())
     ):
         registry.register(ParquetResearchAdapter(root_dir=resolved_parquet))
 
@@ -1808,7 +2127,7 @@ async def build_default_registry(
         if subminute_dir is not None
         else (_REPO_ROOT / "data" / "spx-subminute")
     )
-    if resolved_subminute.is_dir():
+    if enable_subminute and resolved_subminute.is_dir():
         registry.register(SubminuteJournalAdapter(root_dir=resolved_subminute))
 
     resolved_dsn = _discover_db_dsn(db_dsn)
@@ -1816,6 +2135,8 @@ async def build_default_registry(
         db_adapter = await TimescaleDBAdapter.create(resolved_dsn)
         if db_adapter is not None:
             registry.register(db_adapter)
+        elif require_db:
+            registry.register(TimescaleDBAdapter(dsn=resolved_dsn))
 
     if gateway_url and gateway_api_key:
         registry.register(

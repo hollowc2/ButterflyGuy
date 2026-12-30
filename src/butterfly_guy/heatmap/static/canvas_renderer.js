@@ -118,18 +118,91 @@ export function getCell(surface, side, width, strike) {
 }
 
 /**
- * Scale a Thinkorswim order string to the desired butterfly quantity.
+ * Piecewise linear mapping from a price coordinate to a canvas axis position.
+ * Cell center for strikes[i] sits at startPx + (i + 0.5) * cellSize.
+ * Extrapolates cleanly at edges using the first/last adjacent strike step.
  */
-export function buildTosOrder(cell, qty = 1, expiration = "") {
-  if (!cell) return "";
-  const q = Math.max(1, Math.round(Number(qty) || 1));
-  if (cell.tos_order) {
-    return cell.tos_order.replace(/BUY\s+\+\d+\s+BUTTERFLY/i, `BUY +${q} BUTTERFLY`);
+export function strikeToAxisPos(price, strikes, startPx, cellSize) {
+  if (price === null || price === undefined || !Array.isArray(strikes) || !strikes.length) {
+    return null;
   }
-  const expPart = expiration ? ` ${expiration}` : "";
-  const side = cell.side || "CALL";
-  const debitStr = Number(cell.debit ?? 0).toFixed(2);
-  return `BUY +${q} BUTTERFLY SPX 100${expPart} ${formatStrike(cell.lower)}/${formatStrike(cell.center)}/${formatStrike(cell.upper)} ${side} @${debitStr} LMT`;
+  const p = Number(price);
+  if (!Number.isFinite(p)) return null;
+  const n = strikes.length;
+  if (n === 1) return startPx + 0.5 * cellSize;
+
+  const s0 = Number(strikes[0]);
+  const s1 = Number(strikes[1]);
+  if (p <= s0) {
+    const firstStep = s1 - s0;
+    const idxFrac = firstStep > 0 ? (p - s0) / firstStep : 0;
+    return startPx + (idxFrac + 0.5) * cellSize;
+  }
+
+  const sLast = Number(strikes[n - 1]);
+  const sPrev = Number(strikes[n - 2]);
+  if (p >= sLast) {
+    const lastStep = sLast - sPrev;
+    const idxFrac = lastStep > 0 ? n - 1 + (p - sLast) / lastStep : n - 1;
+    return startPx + (idxFrac + 0.5) * cellSize;
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    const lo = Number(strikes[i]);
+    const hi = Number(strikes[i + 1]);
+    if (p >= lo && p <= hi) {
+      const span = hi - lo;
+      const t = span > 0 ? (p - lo) / span : 0;
+      return startPx + (i + t + 0.5) * cellSize;
+    }
+  }
+  return startPx + 0.5 * cellSize;
+}
+
+/**
+ * Exact piecewise linear inverse of strikeToAxisPos.
+ */
+function axisPosToPrice(posPx, strikes, startPx, cellSize) {
+  if (!Array.isArray(strikes) || !strikes.length) return 0;
+  const n = strikes.length;
+  if (n === 1) return Number(strikes[0]);
+  const idxFrac = (posPx - startPx) / cellSize - 0.5;
+  if (idxFrac <= 0) {
+    const s0 = Number(strikes[0]);
+    const firstStep = Number(strikes[1]) - s0;
+    return s0 + idxFrac * firstStep;
+  }
+  if (idxFrac >= n - 1) {
+    const sLast = Number(strikes[n - 1]);
+    const lastStep = sLast - Number(strikes[n - 2]);
+    return sLast + (idxFrac - (n - 1)) * lastStep;
+  }
+  const i = Math.floor(idxFrac);
+  const t = idxFrac - i;
+  const lo = Number(strikes[i]);
+  const hi = Number(strikes[i + 1]);
+  return lo + t * (hi - lo);
+}
+
+/**
+ * Scale a Thinkorswim order string to the desired butterfly quantity.
+ * Preserves contract root (e.g. SPXW) and refuses non-actionable marks.
+ */
+export function buildTosOrder(cell, qty = 1, underlying = "SPX") {
+  if (!cell || cell.is_actionable === false || !cell.tos_order) return "";
+  const q = Math.max(1, Math.round(Number(qty) || 1));
+  let order = String(cell.tos_order).replace(
+    /BUY\s+\+\d+\s+BUTTERFLY/i,
+    `BUY +${q} BUTTERFLY`,
+  );
+  if (cell.root) {
+    order = order.replace(/(BUY\s+\+\d+\s+BUTTERFLY\s+)\S+/i, `$1${cell.root}`);
+  } else if (underlying) {
+    order = order.replace(/(BUY\s+\+\d+\s+BUTTERFLY\s+)(\S+)/i, (m, pfx, sym) =>
+      sym ? m : `${pfx}${underlying}`,
+    );
+  }
+  return order;
 }
 
 /**
@@ -145,38 +218,66 @@ export function flyPnlAtPrice(cell, price, qty = 1) {
 }
 
 /**
- * Compute exact combined Batman summary stats (max profit, max risk, net debit).
+ * Compute exact combined Batman summary stats (max profit, risk, net debit).
+ * Marks summary invalid (valid: false) if any pinned leg is unavailable or non-actionable.
  */
 export function computeBatmanSummary(callCell, putCell, qty = 1) {
   const q = Math.max(1, Math.round(Number(qty) || 1));
   if (!callCell && !putCell) return null;
 
-  const netDebitPer = (callCell ? Number(callCell.debit) : 0) + (putCell ? Number(putCell.debit) : 0);
+  const callInvalid = Boolean(
+    callCell && (callCell.available === false || callCell.is_actionable === false),
+  );
+  const putInvalid = Boolean(
+    putCell && (putCell.available === false || putCell.is_actionable === false),
+  );
+  if (callInvalid || putInvalid) {
+    return {
+      qty: q,
+      valid: false,
+      netDebitPer: null,
+      netDebitDollars: null,
+      maxProfit: null,
+      minPnl: null,
+      risk: null,
+      maxRisk: null,
+    };
+  }
+
+  const netDebitPer =
+    (callCell ? Number(callCell.debit) : 0) + (putCell ? Number(putCell.debit) : 0);
   const netDebitDollars = netDebitPer * 100 * q;
 
   // Critical prices where piecewise-linear P&L attains extrema
   const pts = [0, 1e6];
   if (callCell) {
-    pts.push(callCell.lower, callCell.center, callCell.upper);
+    pts.push(Number(callCell.lower), Number(callCell.center), Number(callCell.upper));
   }
   if (putCell) {
-    pts.push(putCell.lower, putCell.center, putCell.upper);
+    pts.push(Number(putCell.lower), Number(putCell.center), Number(putCell.upper));
   }
 
   let maxProfit = -Infinity;
-  let maxRisk = Infinity;
+  let minPnl = Infinity;
   for (const p of pts) {
-    const val = (callCell ? flyPnlAtPrice(callCell, p, q) : 0) + (putCell ? flyPnlAtPrice(putCell, p, q) : 0);
+    const val =
+      (callCell ? flyPnlAtPrice(callCell, p, q) : 0) +
+      (putCell ? flyPnlAtPrice(putCell, p, q) : 0);
     if (val > maxProfit) maxProfit = val;
-    if (val < maxRisk) maxRisk = val;
+    if (val < minPnl) minPnl = val;
   }
+
+  const risk = Math.max(0, -minPnl);
 
   return {
     qty: q,
+    valid: true,
     netDebitPer,
     netDebitDollars,
     maxProfit,
-    maxRisk,
+    minPnl,
+    risk,
+    maxRisk: risk,
   };
 }
 
@@ -611,9 +712,10 @@ export class HeatmapRenderer {
           }
 
           const { bg, fg } = colorForCell(cell, valueMode);
-          const dimmed = maskTenPct && !cell.is_ten_pct_rule;
+          const nonActionable = cell.is_actionable === false;
+          const dimmed = (maskTenPct && !cell.is_ten_pct_rule) || nonActionable;
 
-          ctx.globalAlpha = dimmed ? 0.22 : 1.0;
+          ctx.globalAlpha = nonActionable ? 0.36 : dimmed ? 0.22 : 1.0;
           ctx.fillStyle = bg;
           ctx.fillRect(x + 0.5, y + 0.5, Math.max(1, colW - 1), Math.max(1, rowH - 1));
 
@@ -655,9 +757,13 @@ export class HeatmapRenderer {
             Number(pinnedPut.center) === Number(strike);
 
           if (isPinnedCall || isPinnedPut) {
-            ctx.strokeStyle = isPinnedCall ? "#22d3ee" : "#e879f9";
+            const legObj = isPinnedCall ? pinnedCall : pinnedPut;
+            ctx.save();
+            ctx.strokeStyle = legObj.available === false ? "#f87171" : isPinnedCall ? "#22d3ee" : "#e879f9";
             ctx.lineWidth = 2.2;
+            if (legObj.available === false) ctx.setLineDash([4, 3]);
             ctx.strokeRect(x + 1.2, y + 1.2, colW - 2.4, rowH - 2.4);
+            ctx.restore();
           }
         }
       }
@@ -723,7 +829,6 @@ export class HeatmapRenderer {
         pinnedPut,
         qty,
         sigmaCols,
-        alignToStrikes: true,
       });
     }
 
@@ -958,9 +1063,10 @@ export class HeatmapRenderer {
           }
 
           const { bg, fg } = colorForCell(cell, valueMode);
-          const dimmed = maskTenPct && !cell.is_ten_pct_rule;
+          const nonActionable = cell.is_actionable === false;
+          const dimmed = (maskTenPct && !cell.is_ten_pct_rule) || nonActionable;
 
-          ctx.globalAlpha = dimmed ? 0.22 : 1.0;
+          ctx.globalAlpha = nonActionable ? 0.36 : dimmed ? 0.22 : 1.0;
           ctx.fillStyle = bg;
           ctx.fillRect(x + 0.5, y + 0.5, Math.max(1, colW - 1), Math.max(1, rowH - 1));
 
@@ -990,9 +1096,13 @@ export class HeatmapRenderer {
             Number(pinnedPut.center) === Number(strike);
 
           if (isPinnedCall || isPinnedPut) {
-            ctx.strokeStyle = isPinnedCall ? "#22d3ee" : "#e879f9";
+            const legObj = isPinnedCall ? pinnedCall : pinnedPut;
+            ctx.save();
+            ctx.strokeStyle = legObj.available === false ? "#f87171" : isPinnedCall ? "#22d3ee" : "#e879f9";
             ctx.lineWidth = 2;
+            if (legObj.available === false) ctx.setLineDash([4, 3]);
             ctx.strokeRect(x + 1.2, y + 1.2, colW - 2.4, rowH - 2.4);
+            ctx.restore();
           }
 
           if (
@@ -1053,15 +1163,15 @@ export class HeatmapRenderer {
         pinnedPut,
         qty,
         sigmaCols: this._computeSigmaColumns(surface, strikes, stripRect.x, stripRect.w / strikes.length),
-        alignToStrikes: false,
       });
     }
   }
 
   /**
-   * Draw Batman expiration payoff strip (X-aligned with strikes in Horizontal mode).
+   * Draw Batman expiration payoff strip using piecewise strike interpolation
+   * so price coordinates sit dead-center on cells even on sparse strike grids.
    */
-  _drawBatmanStrip(ctx, { rect, surface, strikes, colW, pinnedCall, pinnedPut, qty, sigmaCols, alignToStrikes }) {
+  _drawBatmanStrip(ctx, { rect, surface, strikes, colW, pinnedCall, pinnedPut, qty, sigmaCols }) {
     const { x, y, w, h } = rect;
     ctx.fillStyle = "#080c14";
     ctx.fillRect(x, y, w, h);
@@ -1069,17 +1179,8 @@ export class HeatmapRenderer {
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
 
-    const minStrike = Number(strikes[0]);
-    const maxStrike = Number(strikes[strikes.length - 1]);
-    const priceAtX = (px) => {
-      if (strikes.length < 2) return minStrike;
-      if (alignToStrikes) {
-        const idxFrac = (px - x) / colW - 0.5;
-        const step = (maxStrike - minStrike) / (strikes.length - 1);
-        return minStrike + idxFrac * step;
-      }
-      return minStrike + ((px - x) / w) * (maxStrike - minStrike);
-    };
+    const priceAtX = (px) => axisPosToPrice(px, strikes, x, colW);
+    const xAtPrice = (p) => strikeToAxisPos(p, strikes, x, colW);
 
     const summary = computeBatmanSummary(pinnedCall, pinnedPut, qty);
 
@@ -1092,7 +1193,7 @@ export class HeatmapRenderer {
     const padBot = 10;
     const plotH = Math.max(20, h - padTop - padBot);
 
-    if (!summary) {
+    if (!summary || !summary.valid) {
       const zeroY = y + padTop + plotH * 0.65;
       ctx.strokeStyle = "rgba(100, 116, 139, 0.35)";
       ctx.lineWidth = 1;
@@ -1104,9 +1205,7 @@ export class HeatmapRenderer {
       ctx.setLineDash([]);
 
       // Spot vertical line
-      const spotX = alignToStrikes
-        ? this._strikeToX(surface.spot, strikes, x, colW)
-        : x + ((surface.spot - minStrike) / Math.max(1, maxStrike - minStrike)) * w;
+      const spotX = xAtPrice(surface.spot);
       if (spotX !== null && spotX >= x && spotX <= x + w) {
         ctx.strokeStyle = "rgba(245, 158, 11, 0.7)";
         ctx.setLineDash([3, 3]);
@@ -1117,28 +1216,69 @@ export class HeatmapRenderer {
         ctx.setLineDash([]);
       }
 
-      ctx.fillStyle = "#64748b";
-      ctx.font = `600 10.5px ${SANS_FONT}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(
-        "Batman Payoff Strip — click a call & put fly to pin legs (One call, one put — same canvas)",
-        x + w / 2,
-        y + h / 2 - 2,
-      );
+      if (summary && !summary.valid) {
+        const clearW = 42;
+        const clearH = 15;
+        const clearX = x + w - clearW - 6;
+        const clearY = y + 3;
+        this.clearBtnRect = { x: clearX, y: clearY, w: clearW, h: clearH };
+        ctx.fillStyle = "rgba(239, 68, 68, 0.16)";
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.5)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(clearX, clearY, clearW, clearH, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#fca5a5";
+        ctx.font = `700 9px ${SANS_FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("Clear", clearX + clearW / 2, clearY + clearH / 2 + 0.5);
+
+        ctx.fillStyle = "#fcd34d";
+        ctx.font = `600 10.5px ${SANS_FONT}`;
+        ctx.textAlign = "center";
+        ctx.fillText(
+          "Pinned leg unavailable or non-actionable in current snapshot — Clear or re-pin",
+          x + w / 2,
+          y + h / 2 - 2,
+        );
+      } else {
+        ctx.fillStyle = "#64748b";
+        ctx.font = `600 10.5px ${SANS_FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(
+          "Batman Payoff Strip — click a call & put fly to pin legs (One call, one put — same canvas)",
+          x + w / 2,
+          y + h / 2 - 2,
+        );
+      }
       return;
     }
 
-    // Sample curves across pixel width
+    // Sample curves across pixel width plus exact piecewise vertices mapped via strikeToAxisPos
     const samples = clamp(Math.floor(w / 2), 120, 420);
+    const sampleXs = [];
+    for (let i = 0; i <= samples; i++) {
+      sampleXs.push(x + (i / samples) * w);
+    }
+    for (const leg of [pinnedCall, pinnedPut]) {
+      if (!leg) continue;
+      for (const vertexPrice of [leg.lower, leg.center, leg.upper]) {
+        const vx = xAtPrice(vertexPrice);
+        if (vx !== null && vx >= x && vx <= x + w) sampleXs.push(vx);
+      }
+    }
+    sampleXs.sort((a, b) => a - b);
+
     const callPts = [];
     const putPts = [];
     const netPts = [];
     let yMin = 0;
     let yMax = 1;
 
-    for (let i = 0; i <= samples; i++) {
-      const px = x + (i / samples) * w;
+    for (const px of sampleXs) {
       const p = priceAtX(px);
       const cp = pinnedCall ? flyPnlAtPrice(pinnedCall, p, qty) : 0;
       const pp = pinnedPut ? flyPnlAtPrice(pinnedPut, p, qty) : 0;
@@ -1222,9 +1362,7 @@ export class HeatmapRenderer {
     ctx.stroke();
 
     // Spot vertical dashed orange line
-    const spotX = alignToStrikes
-      ? this._strikeToX(surface.spot, strikes, x, colW)
-      : x + ((surface.spot - minStrike) / Math.max(1, maxStrike - minStrike)) * w;
+    const spotX = xAtPrice(surface.spot);
     if (spotX !== null && spotX >= x && spotX <= x + w) {
       ctx.save();
       ctx.strokeStyle = "#f59e0b";
@@ -1256,9 +1394,10 @@ export class HeatmapRenderer {
         `P ${formatStrike(pinnedPut.lower)}/${formatStrike(pinnedPut.center)}/${formatStrike(pinnedPut.upper)} x${qty} @${Number(pinnedPut.debit).toFixed(2)}`,
       );
     }
+    const riskStr = summary.risk > 0 ? `-$${Math.round(summary.risk)}` : "$0";
     parts.push(`Net $${Math.round(summary.netDebitDollars)}`);
     parts.push(`Max +$${Math.round(summary.maxProfit)}`);
-    parts.push(`Risk -$${Math.round(Math.abs(summary.maxRisk))}`);
+    parts.push(`Risk ${riskStr}`);
     const summaryText = parts.join("  ·  ");
 
     const clearW = 42;
@@ -1308,25 +1447,11 @@ export class HeatmapRenderer {
   }
 
   _strikeToX(price, strikes, gridX, colW) {
-    if (price === null || price === undefined || !strikes.length) return null;
-    const p = Number(price);
-    if (Number.isNaN(p)) return null;
-    const first = Number(strikes[0]);
-    const last = Number(strikes[strikes.length - 1]);
-    if (strikes.length === 1) return gridX + colW / 2;
-    const frac = (p - first) / (last - first);
-    return gridX + (frac * (strikes.length - 1) + 0.5) * colW;
+    return strikeToAxisPos(price, strikes, gridX, colW);
   }
 
   _strikeToY(price, strikes, gridY, rowH) {
-    if (price === null || price === undefined || !strikes.length) return null;
-    const p = Number(price);
-    if (Number.isNaN(p)) return null;
-    const first = Number(strikes[0]);
-    const last = Number(strikes[strikes.length - 1]);
-    if (strikes.length === 1) return gridY + rowH / 2;
-    const frac = (p - first) / (last - first);
-    return gridY + (frac * (strikes.length - 1) + 0.5) * rowH;
+    return strikeToAxisPos(price, strikes, gridY, rowH);
   }
 
   /**
@@ -1427,15 +1552,59 @@ export class ScrubberRenderer {
     }
   }
 
+  _getSessionMinutes(frames) {
+    let maxMin = 390;
+    if (Array.isArray(frames)) {
+      for (const f of frames) {
+        const m = Number(f?.minutes_from_open);
+        if (Number.isFinite(m) && m > maxMin) maxMin = m;
+      }
+    }
+    return maxMin;
+  }
+
+  _frameMinutes(frame, idx, frameCount, sessionMinutes) {
+    const m = Number(frame?.minutes_from_open);
+    if (Number.isFinite(m)) return m;
+    if (frameCount <= 1) return 0;
+    return (idx / (frameCount - 1)) * sessionMinutes;
+  }
+
   /**
-   * Convert a CSS x coordinate on the scrubber canvas to the nearest frame index.
+   * Convert a CSS x coordinate on the scrubber canvas to the nearest frame index
+   * using frame.minutes_from_open across [0, sessionMinutes].
    */
-  xToFrameIdx(canvasX, frameCount) {
-    if (!frameCount || frameCount <= 1) return 0;
+  xToFrameIdx(canvasX, timelineOrFrames) {
     const padX = 14;
     const usableW = Math.max(1, this.width - padX * 2);
     const frac = clamp((canvasX - padX) / usableW, 0, 1);
-    return Math.round(frac * (frameCount - 1));
+
+    if (typeof timelineOrFrames === "number") {
+      if (timelineOrFrames <= 1) return 0;
+      return Math.round(frac * (timelineOrFrames - 1));
+    }
+
+    const frames = Array.isArray(timelineOrFrames)
+      ? timelineOrFrames
+      : Array.isArray(timelineOrFrames?.frames)
+        ? timelineOrFrames.frames
+        : [];
+    if (frames.length <= 1) return 0;
+
+    const sessionMinutes = this._getSessionMinutes(frames);
+    const targetMin = frac * sessionMinutes;
+
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < frames.length; i++) {
+      const fm = this._frameMinutes(frames[i], i, frames.length, sessionMinutes);
+      const dist = Math.abs(fm - targetMin);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
   }
 
   render({ timeline, currentIdx = 0, isLive = false }) {
@@ -1455,7 +1624,10 @@ export class ScrubberRenderer {
     const trackBot = h - 15;
     const trackH = Math.max(10, trackBot - trackTop);
 
-    // Intraday session time markers (minutes from 9:30 ET open out of 390 min)
+    const frames = timeline?.frames || [];
+    const sessionMinutes = this._getSessionMinutes(frames);
+
+    // Intraday session time markers (minutes from 9:30 ET open across sessionMinutes)
     const markers = [
       { min: 0, label: "9:30", align: "left" },
       { min: 30, label: "10:00", align: "center" },
@@ -1467,7 +1639,7 @@ export class ScrubberRenderer {
     ctx.font = `600 9px ${MONO_FONT}`;
     ctx.textBaseline = "bottom";
     for (const m of markers) {
-      const mx = padX + (m.min / 390) * usableW;
+      const mx = padX + (m.min / sessionMinutes) * usableW;
       ctx.strokeStyle = "rgba(30, 38, 54, 0.9)";
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -1480,7 +1652,6 @@ export class ScrubberRenderer {
       ctx.fillText(m.label, mx, h - 2);
     }
 
-    const frames = timeline?.frames || [];
     if (!frames.length) {
       ctx.fillStyle = "#475569";
       ctx.textAlign = "center";
@@ -1511,7 +1682,10 @@ export class ScrubberRenderer {
     }
 
     const toY = (s) => trackTop + ((maxS - s) / (maxS - minS)) * trackH;
-    const toX = (idx) => (frames.length === 1 ? padX + usableW / 2 : padX + (idx / (frames.length - 1)) * usableW);
+    const toX = (idx) => {
+      const fm = this._frameMinutes(frames[idx], idx, frames.length, sessionMinutes);
+      return padX + clamp(fm / sessionMinutes, 0, 1) * usableW;
+    };
 
     // Open price reference line
     if (Number.isFinite(openSpot)) {

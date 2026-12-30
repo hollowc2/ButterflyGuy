@@ -36,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Directory of sub-minute JSONL.zst chain recordings",
     )
+    parser.add_argument(
+        "--no-subminute",
+        action="store_true",
+        help="Disable the sub-minute JSONL.zst replay adapter",
+    )
     parser.add_argument("--db-dsn", default=None, help="Read-only TimescaleDB/Postgres DSN")
     parser.add_argument(
         "--use-db",
@@ -107,6 +112,14 @@ async def _serve(args: argparse.Namespace, bg_config: AppConfig | None) -> None:
     elif args.use_db or db_dsn:
         prefer_source = "timescaledb"
 
+    env_disable_subminute = os.getenv("HEATMAP_DISABLE_SUBMINUTE", "").strip().lower() in {
+        "1",
+        "true",
+    }
+    disable_subminute = bool(args.no_subminute or env_disable_subminute)
+    require_db = bool(args.use_db or db_dsn)
+    required_sources: tuple[str, ...] = ("timescaledb",) if require_db else ()
+
     from butterfly_guy.heatmap.adapters import build_default_registry
 
     registry = await build_default_registry(
@@ -117,6 +130,8 @@ async def _serve(args: argparse.Namespace, bg_config: AppConfig | None) -> None:
         gateway_api_key=gateway_api_key,
         poll_interval=args.poll_interval,
         prefer_source=prefer_source,
+        enable_subminute=not disable_subminute,
+        require_db=require_db,
     )
 
     sources = registry.list_sources()
@@ -137,11 +152,18 @@ async def _serve(args: argparse.Namespace, bg_config: AppConfig | None) -> None:
         default_source=registry.default_name,
         sources=source_names,
         live_sources=live_names,
+        required_sources=list(required_sources),
+        subminute_enabled=not disable_subminute,
         auto_live=bool(args.live),
         overlay_config_loaded=bg_config is not None,
     )
 
-    app = create_app(registry, bg_config=bg_config, auto_live=bool(args.live))
+    app = create_app(
+        registry,
+        bg_config=bg_config,
+        auto_live=bool(args.live),
+        required_sources=required_sources,
+    )
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, host=args.host, port=args.port)

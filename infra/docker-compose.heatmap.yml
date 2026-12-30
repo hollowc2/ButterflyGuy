@@ -1,6 +1,10 @@
 # Standalone, read-only SPX Butterfly Fly-Surface Heatmap service.
 # Runs completely independently from butterfly_spx_app and butterfly_spx_live_app:
-# no Schwab tokens, no order/account code, read-only filesystem, loopback-only port.
+# - Uses a dedicated heatmap-only env file (DATABASE_PASSWORD for heatmap_ro only;
+#   NO Schwab API keys, account IDs, tokens, or Discord webhooks).
+# - Connects as read-only Postgres role `heatmap_ro` (SELECT only on approved views).
+# - Enforces CPU/RAM/PID ceilings so it cannot starve live or paper trading bots.
+# - Binds loopback only (127.0.0.1:8088); expose Tailnet-only via `tailscale serve`.
 networks:
   monitoring_net:
     external: true
@@ -23,17 +27,21 @@ services:
       - "8088"
       - --use-db
       - --live
-      - --subminute-dir
-      - /app/data/spx-subminute
+      - --no-subminute
     env_file:
-      - "${HEATMAP_ENV_FILE:-../.env}"
+      - "${HEATMAP_ENV_FILE:-../.env.heatmap}"
     environment:
       DATABASE__HOST: timescaledb
       DATABASE__PORT: "5432"
       DATABASE__NAME: butterfly_guy
-      DATABASE__USER: butterfly
-    volumes:
-      - "${HEATMAP_SUBMINUTE_DIR:-../data/spx-subminute}:/app/data/spx-subminute:ro"
+      DATABASE__USER: "${HEATMAP_DB_USER:-heatmap_ro}"
+      HEATMAP_DISABLE_SUBMINUTE: "1"
+    # Optional local sub-minute journal mount (disabled by default in production):
+    # volumes:
+    #   - "${HEATMAP_SUBMINUTE_DIR:-../data/spx-subminute}:/app/data/spx-subminute:ro"
+    cpus: "1.0"
+    mem_limit: "512m"
+    pids_limit: 64
     read_only: true
     tmpfs:
       - /tmp
@@ -50,7 +58,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/api/health', timeout=3).read()"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/api/ready', timeout=3).read()"
       interval: 30s
       timeout: 5s
       retries: 3

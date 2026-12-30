@@ -21,11 +21,19 @@ from butterfly_guy.data.schemas import OptionQuote
 from butterfly_guy.heatmap.models import DEFAULT_WIDTHS, ChainSnapshot
 from butterfly_guy.heatmap.surface import (
     MIN_T_YEARS,
+    _extract_occ_root,
     _time_to_expiry_years,
     compute_fly_surface,
     format_tos_order,
 )
-from butterfly_guy.quant_engine.black_scholes import bs_call_price, bs_put_price
+from butterfly_guy.quant_engine.black_scholes import (
+    bs_call_price,
+    bs_delta,
+    bs_gamma,
+    bs_put_price,
+    bs_theta,
+    bs_vega,
+)
 from butterfly_guy.strategy.butterfly_builder import vix_expected_move
 
 
@@ -482,3 +490,517 @@ def test_surface_performance_60_strikes_9_widths() -> None:
     assert len(payload.widths) == 9
     assert elapsed_ms < 250.0, f"compute_fly_surface took {elapsed_ms:.1f} ms (limit 250 ms)"
     json.dumps(payload.to_dict(), allow_nan=False)
+
+
+def test_occ_root_and_leg_symbols_preserved_on_cell_and_tos_order() -> None:
+    assert _extract_occ_root("SPXW  261230C07415000", "SPX") == "SPXW"
+    assert _extract_occ_root("SPX   261218C06050000", "SPXW") == "SPX"
+    assert _extract_occ_root("   ", "spx") == "SPX"
+    assert _extract_occ_root("12345", "spx") == "SPX"
+
+    exp = dt.date(2026, 12, 30)
+    quotes = [
+        OptionQuote(
+            symbol="SPXW  261230C05990000",
+            underlying="SPX",
+            expiration=exp,
+            strike=5990.0,
+            option_type="CALL",
+            bid=15.0,
+            ask=15.4,
+            mark=15.2,
+            iv=0.18,
+        ),
+        OptionQuote(
+            symbol="SPXW  261230C06000000",
+            underlying="SPX",
+            expiration=exp,
+            strike=6000.0,
+            option_type="CALL",
+            bid=9.0,
+            ask=9.4,
+            mark=9.2,
+            iv=0.18,
+        ),
+        OptionQuote(
+            symbol="SPXW  261230C06010000",
+            underlying="SPX",
+            expiration=exp,
+            strike=6010.0,
+            option_type="CALL",
+            bid=4.0,
+            ask=4.4,
+            mark=4.2,
+            iv=0.18,
+        ),
+    ]
+    payload = compute_fly_surface(
+        _snapshot(quotes, spot=6000.0, vix=16.0),
+        widths=(10,),
+        strike_range=20.0,
+        include_bg_overlay=False,
+    )
+    cell = payload.calls["10"]["6000"]
+    assert cell["root"] == "SPXW"
+    assert cell["lower_symbol"] == "SPXW  261230C05990000"
+    assert cell["center_symbol"] == "SPXW  261230C06000000"
+    assert cell["upper_symbol"] == "SPXW  261230C06010000"
+    assert cell["tos_order"] == "BUY +1 BUTTERFLY SPXW 100 30 DEC 26 5990/6000/6010 CALL @1.00 LMT"
+
+
+def test_mixed_occ_roots_fall_back_to_center_leg() -> None:
+    exp = dt.date(2026, 12, 30)
+    quotes = [
+        OptionQuote(
+            symbol="SPXW  261230C05990000",
+            underlying="SPX",
+            expiration=exp,
+            strike=5990.0,
+            option_type="CALL",
+            bid=15.0,
+            ask=15.4,
+            mark=15.2,
+            iv=0.18,
+        ),
+        OptionQuote(
+            symbol="SPX   261230C06000000",
+            underlying="SPX",
+            expiration=exp,
+            strike=6000.0,
+            option_type="CALL",
+            bid=9.0,
+            ask=9.4,
+            mark=9.2,
+            iv=0.18,
+        ),
+        OptionQuote(
+            symbol="SPXW  261230C06010000",
+            underlying="SPX",
+            expiration=exp,
+            strike=6010.0,
+            option_type="CALL",
+            bid=4.0,
+            ask=4.4,
+            mark=4.2,
+            iv=0.18,
+        ),
+    ]
+    payload = compute_fly_surface(
+        _snapshot(quotes, spot=6000.0, vix=16.0),
+        widths=(10,),
+        strike_range=20.0,
+        include_bg_overlay=False,
+    )
+    cell = payload.calls["10"]["6000"]
+    assert cell["root"] == "SPX"
+    assert cell["tos_order"].startswith("BUY +1 BUTTERFLY SPX 100 ")
+
+
+def test_explicit_iv_units_percent_and_decimal() -> None:
+    ts = dt.datetime(2026, 12, 30, 11, 0, tzinfo=EASTERN)
+    t_years = _time_to_expiry_years(ts, dt.date(2026, 12, 30))
+    strikes = [5990.0, 6000.0, 6010.0]
+
+    # iv_unit="percent": 2.5 -> 2.5% (0.025), 350.0 -> 350% (3.50)
+    quotes_low = _bs_chain_quotes(6000.0, strikes, 0.025, t_years, iv_value=2.5)
+    snap_low = ChainSnapshot(
+        source="test",
+        underlying="SPX",
+        session_date=dt.date(2026, 12, 30),
+        expiration=dt.date(2026, 12, 30),
+        timestamp=ts,
+        spot=6000.0,
+        vix=16.0,
+        quotes=quotes_low,
+        iv_unit="percent",
+    )
+    p_low = compute_fly_surface(snap_low, widths=(10,), strike_range=20.0, include_bg_overlay=False)
+    assert p_low.calls["10"]["6000"]["iv"] == pytest.approx(2.5, abs=0.01)
+
+    quotes_high = _bs_chain_quotes(6000.0, strikes, 3.5, t_years, iv_value=350.0)
+    snap_high = ChainSnapshot(
+        source="test",
+        underlying="SPX",
+        session_date=dt.date(2026, 12, 30),
+        expiration=dt.date(2026, 12, 30),
+        timestamp=ts,
+        spot=6000.0,
+        vix=16.0,
+        quotes=quotes_high,
+        iv_unit="percent",
+    )
+    p_high = compute_fly_surface(
+        snap_high, widths=(10,), strike_range=20.0, include_bg_overlay=False
+    )
+    assert p_high.calls["10"]["6000"]["iv"] == pytest.approx(350.0, abs=0.01)
+
+    # iv_unit="decimal": 3.5 stays 3.5 (350%)
+    quotes_dec_high = _bs_chain_quotes(6000.0, strikes, 3.5, t_years, iv_value=3.5)
+    snap_dec_high = ChainSnapshot(
+        source="test",
+        underlying="SPX",
+        session_date=dt.date(2026, 12, 30),
+        expiration=dt.date(2026, 12, 30),
+        timestamp=ts,
+        spot=6000.0,
+        vix=16.0,
+        quotes=quotes_dec_high,
+        iv_unit="decimal",
+    )
+    p_dec_high = compute_fly_surface(
+        snap_dec_high, widths=(10,), strike_range=20.0, include_bg_overlay=False
+    )
+    assert p_dec_high.calls["10"]["6000"]["iv"] == pytest.approx(350.0, abs=0.01)
+    assert p_dec_high.calls["10"]["6000"]["gamma"] == pytest.approx(
+        p_high.calls["10"]["6000"]["gamma"], abs=1e-6
+    )
+
+
+def test_implied_vol_skips_low_mark_quotes() -> None:
+    ts = dt.datetime(2026, 12, 30, 11, 0, tzinfo=EASTERN)
+    quotes = [
+        _make_quote(5990.0, "CALL", 0.02, 0.04, mark=0.03, iv=0.0),
+        _make_quote(6000.0, "CALL", 0.04, 0.06, mark=0.05, iv=0.0),
+        _make_quote(6010.0, "CALL", 0.01, 0.03, mark=0.02, iv=0.0),
+    ]
+    with patch(
+        "butterfly_guy.heatmap.surface.implied_vol",
+        wraps=__import__(
+            "butterfly_guy.quant_engine.black_scholes", fromlist=["implied_vol"]
+        ).implied_vol,
+    ) as mock_iv:
+        compute_fly_surface(
+            _snapshot(quotes, spot=6000.0, ts_et=ts),
+            widths=(10,),
+            strike_range=20.0,
+            include_bg_overlay=False,
+        )
+    called_strikes = {call.args[2] for call in mock_iv.call_args_list}
+    assert 5990.0 not in called_strikes
+    assert 6010.0 not in called_strikes
+    assert 6000.0 in called_strikes
+
+
+def test_partial_greeks_individual_backfill_explicit_and_auto() -> None:
+    ts = dt.datetime(2026, 12, 30, 11, 0, tzinfo=EASTERN)
+    t_years = _time_to_expiry_years(ts, dt.date(2026, 12, 30))
+    sigma = 0.20
+    r = 0.045
+    spot = 6000.0
+
+    quotes = [
+        _make_quote(5990.0, "CALL", 15.0, 15.4, mark=15.2, iv=sigma, delta=0.70),
+        _make_quote(6000.0, "CALL", 9.0, 9.4, mark=9.2, iv=sigma, delta=0.52),
+        _make_quote(6010.0, "CALL", 4.0, 4.4, mark=4.2, iv=sigma, delta=0.31),
+    ]
+
+    expected_gamma = (
+        bs_gamma(spot, 5990.0, t_years, r, sigma)
+        - 2.0 * bs_gamma(spot, 6000.0, t_years, r, sigma)
+        + bs_gamma(spot, 6010.0, t_years, r, sigma)
+    )
+    expected_theta = (
+        bs_theta(spot, 5990.0, t_years, r, sigma, "CALL")
+        - 2.0 * bs_theta(spot, 6000.0, t_years, r, sigma, "CALL")
+        + bs_theta(spot, 6010.0, t_years, r, sigma, "CALL")
+    )
+    expected_vega = (
+        bs_vega(spot, 5990.0, t_years, r, sigma)
+        - 2.0 * bs_vega(spot, 6000.0, t_years, r, sigma)
+        + bs_vega(spot, 6010.0, t_years, r, sigma)
+    )
+    expected_delta = 0.70 - 2.0 * 0.52 + 0.31
+
+    # Explicit available_greeks={"delta"}
+    snap_explicit = ChainSnapshot(
+        source="test",
+        underlying="SPX",
+        session_date=dt.date(2026, 12, 30),
+        expiration=dt.date(2026, 12, 30),
+        timestamp=ts,
+        spot=spot,
+        vix=16.0,
+        quotes=quotes,
+        available_greeks=frozenset({"delta"}),
+    )
+    c_exp = compute_fly_surface(
+        snap_explicit, widths=(10,), strike_range=20.0, include_bg_overlay=False, risk_free_rate=r
+    ).calls["10"]["6000"]
+    assert c_exp["delta"] == pytest.approx(expected_delta, abs=1e-6)
+    assert c_exp["gamma"] == pytest.approx(expected_gamma, abs=1e-6)
+    assert c_exp["gamma"] < 0.0
+    assert c_exp["theta"] == pytest.approx(expected_theta, abs=1e-6)
+    assert c_exp["theta"] > 0.0
+    assert c_exp["vega"] == pytest.approx(expected_vega, abs=1e-6)
+
+    # Auto-detect partial delta-only quotes (available_greeks=None)
+    snap_auto = ChainSnapshot(
+        source="test",
+        underlying="SPX",
+        session_date=dt.date(2026, 12, 30),
+        expiration=dt.date(2026, 12, 30),
+        timestamp=ts,
+        spot=spot,
+        vix=16.0,
+        quotes=quotes,
+        available_greeks=None,
+    )
+    c_auto = compute_fly_surface(
+        snap_auto, widths=(10,), strike_range=20.0, include_bg_overlay=False, risk_free_rate=r
+    ).calls["10"]["6000"]
+    assert c_auto["delta"] == pytest.approx(expected_delta, abs=1e-6)
+    assert c_auto["gamma"] == pytest.approx(expected_gamma, abs=1e-6)
+    assert c_auto["theta"] == pytest.approx(expected_theta, abs=1e-6)
+    assert c_auto["vega"] == pytest.approx(expected_vega, abs=1e-6)
+
+    # Ensure bs_delta isn't silently replacing explicitly provided delta
+    assert c_exp["delta"] != pytest.approx(
+        bs_delta(spot, 5990.0, t_years, r, sigma, "CALL")
+        - 2.0 * bs_delta(spot, 6000.0, t_years, r, sigma, "CALL")
+        + bs_delta(spot, 6010.0, t_years, r, sigma, "CALL"),
+        abs=1e-4,
+    )
+
+
+def test_non_economic_marks_mark_cell_non_actionable() -> None:
+    quotes = [
+        # Zero debit: 10 - 2*6 + 2 = 0
+        _make_quote(5990.0, "CALL", 9.9, 10.1, mark=10.0, iv=0.15),
+        _make_quote(6000.0, "CALL", 5.9, 6.1, mark=6.0, iv=0.15),
+        _make_quote(6010.0, "CALL", 1.9, 2.1, mark=2.0, iv=0.15),
+        # Negative debit at 6005: 8 - 2*6 + 3 = -1
+        _make_quote(5995.0, "CALL", 7.9, 8.1, mark=8.0, iv=0.15),
+        _make_quote(6005.0, "CALL", 5.9, 6.1, mark=6.0, iv=0.15),
+        _make_quote(6015.0, "CALL", 2.9, 3.1, mark=3.0, iv=0.15),
+        # Over-width debit at 6030 (width=10): 12 - 2*2 + 4 = 12 >= 10
+        _make_quote(6020.0, "CALL", 11.9, 12.1, mark=12.0, iv=0.15),
+        _make_quote(6030.0, "CALL", 1.9, 2.1, mark=2.0, iv=0.15),
+        _make_quote(6040.0, "CALL", 3.9, 4.1, mark=4.0, iv=0.15),
+    ]
+    payload = compute_fly_surface(
+        _snapshot(quotes, spot=6000.0, vix=16.0),
+        widths=(10,),
+        strike_range=50.0,
+        include_bg_overlay=False,
+    )
+
+    for key, expected_risk, expected_max_profit in (
+        ("6000", 0.0, 1000.0),
+        ("6005", 0.0, 1100.0),
+        ("6030", 1200.0, -200.0),
+    ):
+        cell = payload.calls["10"][key]
+        assert cell["is_actionable"] is False
+        assert cell["rr"] is None
+        assert cell["lower_be"] is None
+        assert cell["upper_be"] is None
+        assert cell["tos_order"] is None
+        assert cell["is_ten_pct_rule"] is False
+        assert cell["score"] == 1
+        assert cell["risk"] == pytest.approx(expected_risk, abs=1e-2)
+        assert cell["risk"] >= 0.0
+        assert cell["max_profit"] == pytest.approx(expected_max_profit, abs=1e-2)
+
+    json.dumps(payload.to_dict(), allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    ("is_live", "snap_et", "now_et", "expected_status", "expect_age"),
+    [
+        (
+            False,
+            dt.datetime(2026, 12, 30, 11, 0, tzinfo=EASTERN),
+            dt.datetime(2026, 12, 30, 15, 0, tzinfo=EASTERN),
+            "replay",
+            False,
+        ),
+        (
+            True,
+            dt.datetime(2026, 12, 30, 11, 0, tzinfo=EASTERN),
+            dt.datetime(2026, 12, 30, 11, 0, 45, tzinfo=EASTERN),
+            "live",
+            True,
+        ),
+        (
+            True,
+            dt.datetime(2026, 12, 30, 11, 0, tzinfo=EASTERN),
+            dt.datetime(2026, 12, 30, 11, 3, tzinfo=EASTERN),
+            "delayed",
+            True,
+        ),
+        (
+            True,
+            dt.datetime(2026, 12, 30, 11, 0, tzinfo=EASTERN),
+            dt.datetime(2026, 12, 30, 11, 6, tzinfo=EASTERN),
+            "stale",
+            True,
+        ),
+        (
+            True,
+            dt.datetime(2026, 12, 30, 16, 0, tzinfo=EASTERN),
+            dt.datetime(2026, 12, 30, 20, 0, tzinfo=EASTERN),
+            "closed",
+            True,
+        ),
+        (
+            True,
+            dt.datetime(2026, 12, 30, 16, 0, tzinfo=EASTERN),
+            dt.datetime(2026, 12, 31, 18, 0, tzinfo=EASTERN),
+            "stale",
+            True,
+        ),
+    ],
+)
+def test_freshness_statuses_deterministic(
+    is_live: bool,
+    snap_et: dt.datetime,
+    now_et: dt.datetime,
+    expected_status: str,
+    expect_age: bool,
+) -> None:
+    quotes = [
+        _make_quote(5990.0, "CALL", 15.0, 15.4, mark=15.2, iv=0.18),
+        _make_quote(6000.0, "CALL", 9.0, 9.4, mark=9.2, iv=0.18),
+        _make_quote(6010.0, "CALL", 4.0, 4.4, mark=4.2, iv=0.18),
+    ]
+    vix_ts = snap_et - dt.timedelta(seconds=30)
+    snap = ChainSnapshot(
+        source="live" if is_live else "test",
+        underlying="SPX",
+        session_date=snap_et.date(),
+        expiration=snap_et.date(),
+        timestamp=snap_et,
+        vix_timestamp=vix_ts,
+        spot=6000.0,
+        vix=16.0,
+        quotes=quotes,
+        is_live=is_live,
+    )
+    payload = compute_fly_surface(
+        snap,
+        widths=(10,),
+        strike_range=20.0,
+        include_bg_overlay=False,
+        now_utc=now_et.astimezone(dt.timezone.utc),
+    )
+    assert payload.freshness_status == expected_status
+    assert payload.is_live_mode is is_live
+    assert payload.vix_timestamp == vix_ts.astimezone(dt.timezone.utc).isoformat()
+    assert payload.vix_age_seconds == pytest.approx(30.0)
+    if expect_age:
+        assert payload.chain_age_seconds == pytest.approx((now_et - snap_et).total_seconds())
+    else:
+        assert payload.chain_age_seconds is None
+
+
+def test_overlay_suppressed_on_stale_chain_and_stale_vix_and_sanitizes_errors() -> None:
+    cfg = AppConfig(
+        strategy=StrategySettings(
+            underlying="SPX",
+            wing_widths=[10],
+            vix_width_buckets=[VixWidthBucket(vix_max=9999.0, widths=[10])],
+            spot_range=100,
+            min_debit=0.10,
+            rr_min=5.0,
+            rr_max=15.0,
+            rr_target=9.0,
+            max_cost_per_width={10: 1.50},
+        ),
+        entry=EntrySettings(strike_selection_method="VIX", center_tolerance=25.0),
+    )
+    quotes = [
+        _make_quote(6000.0, "CALL", 10.9, 11.1, mark=11.0, iv=0.16),
+        _make_quote(6010.0, "CALL", 5.9, 6.1, mark=6.0, iv=0.16),
+        _make_quote(6020.0, "CALL", 1.9, 2.1, mark=2.0, iv=0.16),
+    ]
+    ts = dt.datetime(2026, 12, 30, 11, 0, tzinfo=EASTERN)
+
+    # Stale chain suppresses overlay without calling select_entry_candidate.
+    stale_snap = ChainSnapshot(
+        source="live",
+        underlying="SPX",
+        session_date=ts.date(),
+        expiration=ts.date(),
+        timestamp=ts,
+        spot=6000.0,
+        vix=16.0,
+        quotes=quotes,
+        is_live=True,
+    )
+    with patch("butterfly_guy.heatmap.surface.select_entry_candidate") as mock_sel:
+        stale_payload = compute_fly_surface(
+            stale_snap,
+            widths=(10,),
+            strike_range=30.0,
+            include_bg_overlay=True,
+            bg_config=cfg,
+            now_utc=(ts + dt.timedelta(minutes=10)).astimezone(dt.timezone.utc),
+        )
+    mock_sel.assert_not_called()
+    assert stale_payload.butterfly_guy_overlay["suppressed_reason"] == "stale_chain"
+    assert stale_payload.butterfly_guy_overlay["call_pick"] is None
+    assert stale_payload.butterfly_guy_overlay["put_pick"] is None
+
+    # Stale VIX suppresses overlay without calling select_entry_candidate.
+    stale_vix_snap = ChainSnapshot(
+        source="live",
+        underlying="SPX",
+        session_date=ts.date(),
+        expiration=ts.date(),
+        timestamp=ts,
+        vix_timestamp=ts - dt.timedelta(seconds=1801),
+        spot=6000.0,
+        vix=16.0,
+        quotes=quotes,
+        is_live=True,
+    )
+    with patch("butterfly_guy.heatmap.surface.select_entry_candidate") as mock_sel:
+        stale_vix_payload = compute_fly_surface(
+            stale_vix_snap,
+            widths=(10,),
+            strike_range=30.0,
+            include_bg_overlay=True,
+            bg_config=cfg,
+            now_utc=(ts + dt.timedelta(seconds=10)).astimezone(dt.timezone.utc),
+        )
+    mock_sel.assert_not_called()
+    assert stale_vix_payload.butterfly_guy_overlay["suppressed_reason"] == "stale_vix"
+    assert stale_vix_payload.butterfly_guy_overlay["picks"] == {"CALL": None, "PUT": None}
+
+    # Missing VIX suppresses overlay.
+    missing_vix_snap = _snapshot(quotes, spot=6000.0, vix=None, ts_et=ts)
+    with patch("butterfly_guy.heatmap.surface.select_entry_candidate") as mock_sel:
+        missing_vix_payload = compute_fly_surface(
+            missing_vix_snap,
+            widths=(10,),
+            strike_range=30.0,
+            include_bg_overlay=True,
+            bg_config=cfg,
+        )
+    mock_sel.assert_not_called()
+    assert missing_vix_payload.butterfly_guy_overlay["suppressed_reason"] == "missing_vix"
+
+    # Exception text is sanitized to "selection_unavailable" and logged without leaking.
+    fresh_snap = _snapshot(quotes, spot=6000.0, vix=16.0, ts_et=ts)
+    with (
+        patch(
+            "butterfly_guy.heatmap.surface.select_entry_candidate",
+            side_effect=RuntimeError("SECRET_TOKEN=super-secret-value"),
+        ),
+        patch("butterfly_guy.heatmap.surface.log.warning") as mock_warn,
+    ):
+        err_payload = compute_fly_surface(
+            fresh_snap,
+            widths=(10,),
+            strike_range=30.0,
+            include_bg_overlay=True,
+            bg_config=cfg,
+        )
+    errors = err_payload.butterfly_guy_overlay["errors"]
+    assert errors == {"CALL": "selection_unavailable", "PUT": "selection_unavailable"}
+    assert "super-secret-value" not in json.dumps(err_payload.to_dict())
+    assert mock_warn.call_count == 2
+    for call in mock_warn.call_args_list:
+        assert call.args == ("bg_overlay_selection_failed",)
+        assert call.kwargs["error_type"] == "RuntimeError"
+        assert "super-secret-value" not in repr(call)

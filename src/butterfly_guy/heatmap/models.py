@@ -93,12 +93,21 @@ class ChainSnapshot:
     open_spot: float | None = None
     quotes: list[OptionQuote] = field(default_factory=list)
     dte: int | None = None
+    vix_timestamp: dt.datetime | None = None
+    iv_unit: Literal["percent", "decimal", "auto"] = "auto"
+    available_greeks: frozenset[str] | None = None
+    is_live: bool = False
 
     def __post_init__(self) -> None:
         if self.timestamp.tzinfo is None:
             self.timestamp = self.timestamp.replace(tzinfo=dt.timezone.utc)
         else:
             self.timestamp = self.timestamp.astimezone(dt.timezone.utc)
+        if self.vix_timestamp is not None:
+            if self.vix_timestamp.tzinfo is None:
+                self.vix_timestamp = self.vix_timestamp.replace(tzinfo=dt.timezone.utc)
+            else:
+                self.vix_timestamp = self.vix_timestamp.astimezone(dt.timezone.utc)
         if self.dte is None:
             self.dte = max(0, (self.expiration - self.session_date).days)
 
@@ -171,8 +180,8 @@ class FlyCell:
     max_profit: float
     risk: float
     rr: float | None
-    lower_be: float
-    upper_be: float
+    lower_be: float | None
+    upper_be: float | None
     delta: float
     gamma: float
     theta: float
@@ -182,7 +191,12 @@ class FlyCell:
     mispricing_z: float | None
     is_ten_pct_rule: bool
     is_bg_pick: bool
-    tos_order: str
+    tos_order: str | None
+    is_actionable: bool = True
+    root: str = "SPX"
+    lower_symbol: str = ""
+    center_symbol: str = ""
+    upper_symbol: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return sanitize_json(asdict(self))
@@ -214,6 +228,11 @@ class FlySurfacePayload:
     calls: dict[str, dict[str, dict[str, Any]]]
     puts: dict[str, dict[str, dict[str, Any]]]
     butterfly_guy_overlay: dict[str, Any]
+    vix_timestamp: str | None = None
+    chain_age_seconds: float | None = None
+    vix_age_seconds: float | None = None
+    freshness_status: Literal["live", "delayed", "stale", "closed", "replay"] = "replay"
+    is_live_mode: bool = False
     value_modes: list[dict[str, str]] = field(
         default_factory=lambda: [dict(m) for m in VALUE_MODES]
     )

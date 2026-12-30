@@ -36,6 +36,7 @@ class FakeAdapter:
         fail_sessions: Exception | None = None,
         fail_timeline: Exception | None = None,
         fail_snapshot: Exception | None = None,
+        ping_result: bool | Exception | None = None,
     ) -> None:
         self.name = name
         self.label = label or name.title()
@@ -44,7 +45,13 @@ class FakeAdapter:
         self.fail_sessions = fail_sessions
         self.fail_timeline = fail_timeline
         self.fail_snapshot = fail_snapshot
+        self.ping_result = ping_result
         self.last_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def ping(self) -> bool:
+        if isinstance(self.ping_result, Exception):
+            raise self.ping_result
+        return True if self.ping_result is None else self.ping_result
 
     async def list_sessions(self, underlying: str = "SPX") -> list[SessionSummary]:
         self.last_calls.append(("list_sessions", {"underlying": underlying}))
@@ -256,6 +263,7 @@ async def test_health_and_sources_and_cleanup() -> None:
             "default_source": "parquet",
             "sources": ["parquet", "gateway"],
             "live_sources": ["gateway"],
+            "required_sources": [],
             "auto_live": False,
         }
 
@@ -346,9 +354,9 @@ async def test_surface_sanitizes_non_finite_and_validates_query() -> None:
             "/api/surface?date=2026-06-03&widths=",
             "/api/surface?date=2026-06-03&widths=0,10",
             "/api/surface?date=2026-06-03&widths=201",
-            "/api/surface?date=2026-06-03&widths=" + ",".join(str(i) for i in range(1, 22)),
-            "/api/surface?date=2026-06-03&strike_range=5",
-            "/api/surface?date=2026-06-03&strike_range=501",
+            "/api/surface?date=2026-06-03&widths=" + ",".join(str(i) for i in range(1, 12)),
+            "/api/surface?date=2026-06-03&strike_range=24",
+            "/api/surface?date=2026-06-03&strike_range=201",
             "/api/surface?date=2026-06-03&strike_range=nan",
             "/api/surface?date=2026-06-03&include_bg_overlay=maybe",
         ]
@@ -390,13 +398,22 @@ async def test_live_surface_and_error_mapping() -> None:
         assert body["widths"] == [15, 25]
 
     live_fail = FakeRegistry(
-        [FakeAdapter("gateway", supports_live=True, fail_live=TimeoutError("upstream timed out"))]
+        [
+            FakeAdapter(
+                "gateway",
+                supports_live=True,
+                fail_live=TimeoutError("secret upstream host 10.0.0.1 timed out"),
+            )
+        ]
     )
     app_fail = server.create_app(live_fail, surface_fn=_fake_surface_fn)
     async with TestClient(TestServer(app_fail)) as client:
         resp = await client.get("/api/live/surface")
         assert resp.status == 503
-        assert "error" in await resp.json()
+        body = await resp.json()
+        assert body["error"] == "Live market data is temporarily unavailable"
+        assert isinstance(body.get("request_id"), str) and len(body["request_id"]) == 8
+        assert "10.0.0.1" not in json.dumps(body)
 
     live_not_impl = FakeRegistry(
         [FakeAdapter("gateway", supports_live=True, fail_live=NotImplementedError("disabled"))]
@@ -405,7 +422,24 @@ async def test_live_surface_and_error_mapping() -> None:
     async with TestClient(TestServer(app_not_impl)) as client:
         resp = await client.get("/api/live/surface")
         assert resp.status == 503
-        assert "error" in await resp.json()
+        body = await resp.json()
+        assert body["error"] == "Live market data is temporarily unavailable"
+        assert isinstance(body.get("request_id"), str) and len(body["request_id"]) == 8
+        assert "disabled" not in json.dumps(body)
+
+    from butterfly_guy.heatmap.adapters import AdapterUnavailableError
+
+    adapter_down = FakeRegistry(
+        [FakeAdapter("parquet", fail_sessions=AdapterUnavailableError("db-pw-leak"))]
+    )
+    app_down = server.create_app(adapter_down, surface_fn=_fake_surface_fn)
+    async with TestClient(TestServer(app_down)) as client:
+        resp = await client.get("/api/sessions")
+        assert resp.status == 503
+        body = await resp.json()
+        assert body["error"] == "Live market data is temporarily unavailable"
+        assert isinstance(body.get("request_id"), str) and len(body["request_id"]) == 8
+        assert "db-pw-leak" not in json.dumps(body)
 
     crash_registry = FakeRegistry([FakeAdapter("parquet", fail_sessions=RuntimeError("secret!"))])
     app_crash = server.create_app(crash_registry, surface_fn=_fake_surface_fn)
@@ -413,7 +447,9 @@ async def test_live_surface_and_error_mapping() -> None:
         resp = await client.get("/api/sessions")
         assert resp.status == 500
         body = await resp.json()
-        assert body == {"error": "Internal server error"}
+        assert body["error"] == "Internal server error"
+        assert isinstance(body.get("request_id"), str) and len(body["request_id"]) == 8
+        assert "secret!" not in json.dumps(body)
 
 
 async def test_monkeypatch_compute_fly_surface_and_unknown_api_route(
@@ -492,6 +528,7 @@ def test_cli_parser_and_script_import() -> None:
     assert args.poll_interval == 5.0
     assert args.use_db is False
     assert args.live is False
+    assert args.no_subminute is False
 
     parsed = build_parser().parse_args(
         [
@@ -503,6 +540,7 @@ def test_cli_parser_and_script_import() -> None:
             "https://gw.local",
             "--use-db",
             "--live",
+            "--no-subminute",
         ]
     )
     assert parsed.host == "0.0.0.0"
@@ -510,10 +548,134 @@ def test_cli_parser_and_script_import() -> None:
     assert parsed.gateway_url == "https://gw.local"
     assert parsed.use_db is True
     assert parsed.live is True
+    assert parsed.no_subminute is True
 
     from butterfly_guy.scripts import run_heatmap
 
     assert callable(run_heatmap.main)
+
+
+async def test_ready_endpoint() -> None:
+    empty_app = server.create_app(FakeRegistry([]), surface_fn=_fake_surface_fn)
+    async with TestClient(TestServer(empty_app)) as client:
+        resp = await client.get("/api/ready")
+        assert resp.status == 503
+        body = await resp.json()
+        assert body["ready"] is False
+        assert "no_sources_registered" in body["unhealthy"]
+
+    ok_registry = FakeRegistry([FakeAdapter("timescaledb", ping_result=True)])
+    ok_app = server.create_app(
+        ok_registry,
+        surface_fn=_fake_surface_fn,
+        required_sources=("timescaledb",),
+    )
+    async with TestClient(TestServer(ok_app)) as client:
+        resp = await client.get("/api/ready")
+        assert resp.status == 200
+        assert await resp.json() == {
+            "ready": True,
+            "sources": ["timescaledb"],
+            "required_sources": ["timescaledb"],
+        }
+        health = await (await client.get("/api/health")).json()
+        assert health["required_sources"] == ["timescaledb"]
+
+    missing_app = server.create_app(
+        FakeRegistry([FakeAdapter("parquet")]),
+        surface_fn=_fake_surface_fn,
+        required_sources=("timescaledb",),
+    )
+    async with TestClient(TestServer(missing_app)) as client:
+        resp = await client.get("/api/ready")
+        assert resp.status == 503
+        body = await resp.json()
+        assert body == {
+            "ready": False,
+            "unhealthy": ["timescaledb"],
+            "sources": ["parquet"],
+        }
+
+    bad_ping_app = server.create_app(
+        FakeRegistry([FakeAdapter("timescaledb", ping_result=False)]),
+        surface_fn=_fake_surface_fn,
+        required_sources=("timescaledb",),
+    )
+    async with TestClient(TestServer(bad_ping_app)) as client:
+        resp = await client.get("/api/ready")
+        assert resp.status == 503
+        assert (await resp.json())["unhealthy"] == ["timescaledb"]
+
+    err_ping_app = server.create_app(
+        FakeRegistry([FakeAdapter("timescaledb", ping_result=RuntimeError("conn refused"))]),
+        surface_fn=_fake_surface_fn,
+        required_sources=("timescaledb",),
+    )
+    async with TestClient(TestServer(err_ping_app)) as client:
+        resp = await client.get("/api/ready")
+        assert resp.status == 503
+        assert (await resp.json())["unhealthy"] == ["timescaledb"]
+
+
+async def test_surface_and_live_surface_caching() -> None:
+    calls = 0
+
+    def counting_surface(snapshot: ChainSnapshot, **kwargs: Any) -> FlySurfacePayload:
+        nonlocal calls
+        calls += 1
+        return _fake_surface_fn(snapshot, **kwargs)
+
+    parquet = FakeAdapter("parquet")
+    gateway = FakeAdapter("gateway", supports_live=True)
+    app = server.create_app(
+        FakeRegistry([parquet, gateway]),
+        surface_fn=counting_surface,
+        live_cache_ttl=60.0,
+    )
+    async with TestClient(TestServer(app)) as client:
+        r1 = await client.get("/api/surface?date=2026-06-03&idx=0&widths=20,10,20&strike_range=100")
+        r2 = await client.get("/api/surface?date=2026-06-03&idx=0&widths=10,20&strike_range=100")
+        assert r1.status == 200 and r2.status == 200
+        assert await r1.read() == await r2.read()
+        assert calls == 1
+        assert len(parquet.last_calls) == 1
+
+        l1 = await client.get("/api/live/surface?widths=15,25&strike_range=100")
+        l2 = await client.get("/api/live/surface?widths=25,15,25&strike_range=100")
+        assert l1.status == 200 and l2.status == 200
+        assert await l1.read() == await l2.read()
+        assert calls == 2
+        assert len(gateway.last_calls) == 1
+
+
+async def test_unsupported_underlying_rejected() -> None:
+    registry = FakeRegistry(
+        [
+            FakeAdapter("parquet"),
+            FakeAdapter("gateway", supports_live=True),
+        ]
+    )
+    app = server.create_app(registry, surface_fn=_fake_surface_fn)
+    async with TestClient(TestServer(app)) as client:
+        for url in (
+            "/api/sessions?underlying=NDX",
+            "/api/session/2026-06-03/timeline?underlying=NDX",
+            "/api/surface?date=2026-06-03&underlying=NDX",
+            "/api/live/surface?underlying=NDX",
+        ):
+            resp = await client.get(url)
+            assert resp.status == 400, f"Expected 400 for {url}, got {resp.status}"
+            assert await resp.json() == {"error": "Unsupported underlying"}
+
+    app_multi = server.create_app(
+        registry,
+        surface_fn=_fake_surface_fn,
+        allowed_underlyings=("SPX", "NDX"),
+    )
+    async with TestClient(TestServer(app_multi)) as client:
+        ok = await client.get("/api/sessions?underlying=ndx")
+        assert ok.status == 200
+        assert (await ok.json())["underlying"] == "NDX"
 
 
 async def test_real_adapter_registry_live_sources_compat() -> None:

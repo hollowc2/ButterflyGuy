@@ -83,13 +83,15 @@ const state = {
   source: "",
   sessions: [],
   sessionDate: "",
-  expiration: "",
+  replayExpiration: "",
+  liveExpiration: "",
   timeline: null,
   surface: null,
   frameIdx: 0,
   isLive: false,
   playing: false,
   speed: 5,
+  requestGen: 0,
 
   // View & control settings
   template: "default",
@@ -102,7 +104,9 @@ const state = {
   valueMode: "debit",
   strikeRange: 150,
 
-  // Pinned Batman legs (store { side, width, center, cell })
+  // Contract-bound pinned Batman legs:
+  // { source, expiration, root, side, width, center, lower, upper,
+  //   lower_symbol, center_symbol, upper_symbol, debit, tos_order, is_actionable, available }
   pinnedCall: null,
   pinnedPut: null,
   hovered: null,
@@ -112,6 +116,7 @@ const state = {
 
 let surfaceAbort = null;
 let timelineAbort = null;
+let sessionsAbort = null;
 let playTimer = null;
 let liveTimer = null;
 let isScrubbing = false;
@@ -174,6 +179,7 @@ const el = {
   bmNet: document.getElementById("bm-net"),
   bmMax: document.getElementById("bm-max"),
   bmRisk: document.getElementById("bm-risk"),
+  bmUnavailNote: document.getElementById("bm-unavail-note"),
   bmCopyBtn: document.getElementById("bm-copy-btn"),
   bmClearBtn: document.getElementById("bm-clear-btn"),
 
@@ -319,6 +325,166 @@ function getLiveSource() {
   return state.sources.find((s) => s.supports_live) || null;
 }
 
+function nextRequestGen() {
+  state.requestGen += 1;
+  return state.requestGen;
+}
+
+function formatAge(seconds) {
+  if (seconds === null || seconds === undefined) return "";
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s < 0) return "";
+  if (s < 60) return `${Math.round(s)}s ago`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const rem = Math.round(s % 60);
+    return `${m}m ${rem}s ago`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${h}h ${m}m ago`;
+}
+
+function formatSuppressedReason(reason) {
+  if (!reason) return "";
+  if (reason === "stale_chain") return "stale chain";
+  if (reason === "stale_vix") return "stale VIX";
+  if (reason === "missing_vix") return "missing VIX";
+  return String(reason).replaceAll("_", " ");
+}
+
+function getFreshnessMeta(surface) {
+  if (!surface) {
+    if (state.isLive) {
+      return {
+        status: "delayed",
+        text: "DELAYED",
+        cls: "mode-delayed",
+        label: "Connecting",
+        ageText: "",
+      };
+    }
+    return {
+      status: "replay",
+      text: "REPLAY",
+      cls: "mode-replay",
+      label: "Replay",
+      ageText: "",
+    };
+  }
+
+  const status = surface.freshness_status || (state.isLive ? "delayed" : "replay");
+  const ageText = formatAge(surface.chain_age_seconds);
+  switch (status) {
+    case "live":
+      return { status, text: "LIVE", cls: "mode-live", label: "Live", ageText };
+    case "delayed":
+      return { status, text: "DELAYED", cls: "mode-delayed", label: "Delayed", ageText };
+    case "stale":
+      return { status, text: "STALE", cls: "mode-stale", label: "Stale", ageText };
+    case "closed":
+      return {
+        status,
+        text: "CLOSED",
+        cls: "mode-closed",
+        label: "Market closed · last session",
+        ageText,
+      };
+    case "replay":
+    default:
+      return { status: "replay", text: "REPLAY", cls: "mode-replay", label: "Replay", ageText: "" };
+  }
+}
+
+function createPinFromCell(cell, surface) {
+  return {
+    source: surface?.source || state.source,
+    expiration: surface?.expiration || (state.isLive ? state.liveExpiration : state.replayExpiration),
+    root: cell.root || surface?.underlying || "SPX",
+    side: cell.side,
+    width: Number(cell.width),
+    center: Number(cell.center),
+    lower: Number(cell.lower),
+    upper: Number(cell.upper),
+    lower_symbol: cell.lower_symbol || "",
+    center_symbol: cell.center_symbol || "",
+    upper_symbol: cell.upper_symbol || "",
+    debit: Number(cell.debit),
+    tos_order: cell.tos_order || "",
+    is_actionable: cell.is_actionable !== false,
+    available: true,
+  };
+}
+
+function symbolChanged(a, b) {
+  return Boolean(a && b && a !== b);
+}
+
+function reconcilePinsWithSurface(surface) {
+  if (!surface) return;
+  let clearedCount = 0;
+
+  const reconcileOne = (pin, side) => {
+    if (!pin) return null;
+    if (pin.source !== surface.source || pin.expiration !== surface.expiration) {
+      clearedCount += 1;
+      return null;
+    }
+    const cell = getCell(surface, side, pin.width, pin.center);
+    const unavailable =
+      !cell ||
+      symbolChanged(pin.lower_symbol, cell.lower_symbol) ||
+      symbolChanged(pin.center_symbol, cell.center_symbol) ||
+      symbolChanged(pin.upper_symbol, cell.upper_symbol) ||
+      cell.is_actionable === false;
+    if (unavailable) {
+      return {
+        ...pin,
+        is_actionable: cell ? cell.is_actionable !== false : pin.is_actionable,
+        available: false,
+      };
+    }
+    return {
+      ...pin,
+      root: cell.root || pin.root,
+      lower_symbol: cell.lower_symbol || pin.lower_symbol,
+      center_symbol: cell.center_symbol || pin.center_symbol,
+      upper_symbol: cell.upper_symbol || pin.upper_symbol,
+      debit: Number(cell.debit),
+      tos_order: cell.tos_order || "",
+      is_actionable: true,
+      available: true,
+    };
+  };
+
+  state.pinnedCall = reconcileOne(state.pinnedCall, "CALL");
+  state.pinnedPut = reconcileOne(state.pinnedPut, "PUT");
+
+  if (clearedCount > 0) {
+    showToast("Cleared pinned leg(s) after source or expiration change.");
+  }
+}
+
+function syncLiveExpirationSelect(surface) {
+  if (!surface?.expiration) return;
+  const expVal = surface.expiration;
+  const expLabel = surface.expiration_label || expVal;
+  let found = false;
+  for (const opt of el.expirationSelect.options) {
+    if (opt.value === expVal) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    const opt = document.createElement("option");
+    opt.value = expVal;
+    opt.textContent = expLabel;
+    el.expirationSelect.appendChild(opt);
+  }
+  el.expirationSelect.value = expVal;
+}
+
 /* ---------- Rendering ---------- */
 
 function renderLegend() {
@@ -344,50 +510,67 @@ function renderLegend() {
 function renderBatmanSidebar() {
   el.batmanQtyTag.textContent = `x${state.qty}`;
   if (state.pinnedCall) {
-    el.batmanCallDesc.textContent = `${fmtStrike(state.pinnedCall.lower)}/${fmtStrike(state.pinnedCall.center)}/${fmtStrike(state.pinnedCall.upper)} @${Number(state.pinnedCall.debit).toFixed(2)}`;
+    const unavail = state.pinnedCall.available === false || state.pinnedCall.is_actionable === false;
+    el.batmanCallDesc.textContent = `${fmtStrike(state.pinnedCall.lower)}/${fmtStrike(state.pinnedCall.center)}/${fmtStrike(state.pinnedCall.upper)} @${Number(state.pinnedCall.debit).toFixed(2)}${unavail ? " (N/A)" : ""}`;
+    el.batmanCallDesc.classList.toggle("leg-unavailable", unavail);
   } else {
     el.batmanCallDesc.textContent = "Click a call fly";
+    el.batmanCallDesc.classList.remove("leg-unavailable");
   }
   if (state.pinnedPut) {
-    el.batmanPutDesc.textContent = `${fmtStrike(state.pinnedPut.lower)}/${fmtStrike(state.pinnedPut.center)}/${fmtStrike(state.pinnedPut.upper)} @${Number(state.pinnedPut.debit).toFixed(2)}`;
+    const unavail = state.pinnedPut.available === false || state.pinnedPut.is_actionable === false;
+    el.batmanPutDesc.textContent = `${fmtStrike(state.pinnedPut.lower)}/${fmtStrike(state.pinnedPut.center)}/${fmtStrike(state.pinnedPut.upper)} @${Number(state.pinnedPut.debit).toFixed(2)}${unavail ? " (N/A)" : ""}`;
+    el.batmanPutDesc.classList.toggle("leg-unavailable", unavail);
   } else {
     el.batmanPutDesc.textContent = "Click a put fly";
+    el.batmanPutDesc.classList.remove("leg-unavailable");
   }
 
+  const hasPins = Boolean(state.pinnedCall || state.pinnedPut);
   const summary = computeBatmanSummary(state.pinnedCall, state.pinnedPut, state.qty);
-  if (summary) {
+  const callCanCopy =
+    !state.pinnedCall ||
+    (state.pinnedCall.available !== false &&
+      state.pinnedCall.is_actionable !== false &&
+      Boolean(buildTosOrder(state.pinnedCall, state.qty, state.pinnedCall.root)));
+  const putCanCopy =
+    !state.pinnedPut ||
+    (state.pinnedPut.available !== false &&
+      state.pinnedPut.is_actionable !== false &&
+      Boolean(buildTosOrder(state.pinnedPut, state.qty, state.pinnedPut.root)));
+
+  if (summary && summary.valid) {
     el.batmanStats.hidden = false;
+    el.bmUnavailNote.hidden = true;
     el.bmNet.textContent = `$${Math.round(summary.netDebitDollars).toLocaleString("en-US")}`;
     el.bmMax.textContent = `+$${Math.round(summary.maxProfit).toLocaleString("en-US")}`;
-    el.bmRisk.textContent = `-$${Math.round(Math.abs(summary.maxRisk)).toLocaleString("en-US")}`;
-    el.bmCopyBtn.disabled = false;
+    el.bmRisk.textContent =
+      summary.risk > 0 ? `-$${Math.round(summary.risk).toLocaleString("en-US")}` : "$0";
+    el.bmCopyBtn.disabled = !(callCanCopy && putCanCopy);
+    el.bmClearBtn.disabled = false;
+  } else if (hasPins) {
+    el.batmanStats.hidden = true;
+    el.bmUnavailNote.hidden = false;
+    el.bmUnavailNote.textContent =
+      "Pinned leg unavailable or non-economic in this snapshot. Combined P&L and copy disabled.";
+    el.bmCopyBtn.disabled = true;
     el.bmClearBtn.disabled = false;
   } else {
     el.batmanStats.hidden = true;
+    el.bmUnavailNote.hidden = true;
     el.bmCopyBtn.disabled = true;
     el.bmClearBtn.disabled = true;
-  }
-}
-
-function refreshPinnedLegQuotes() {
-  if (!state.surface) return;
-  if (state.pinnedCall) {
-    const fresh = getCell(state.surface, "CALL", state.pinnedCall.width, state.pinnedCall.center);
-    if (fresh) state.pinnedCall = fresh;
-  }
-  if (state.pinnedPut) {
-    const fresh = getCell(state.surface, "PUT", state.pinnedPut.width, state.pinnedPut.center);
-    if (fresh) state.pinnedPut = fresh;
   }
 }
 
 function renderHeader() {
   const s = state.surface;
   const srcObj = getSourceObj(state.source);
+  const fresh = getFreshnessMeta(s);
 
   el.sourcePill.textContent = `Source: ${srcObj?.label || state.source || "—"}`;
-  el.modeBadge.className = `mode-badge ${state.isLive ? "mode-live" : "mode-replay"}`;
-  el.modeBadgeText.textContent = state.isLive ? "LIVE" : "REPLAY";
+  el.modeBadge.className = `mode-badge ${fresh.cls}`;
+  el.modeBadgeText.textContent = fresh.text;
 
   el.backToLiveBtn.classList.toggle("is-live", state.isLive);
   el.backToLiveBtn.textContent = state.isLive ? "Live Active" : "Back to live";
@@ -410,18 +593,32 @@ function renderHeader() {
 
     el.clockDisplay.textContent = formatClock12(s.time_et);
     const niceDate = formatNiceDate(s.session_date);
-    el.sessionSubtitle.textContent = `${state.isLive ? "Live" : "Replay"} · ${niceDate}${s.expiration_label ? ` · ${s.expiration_label}` : ""}`;
+    const suppressedRaw = s.butterfly_guy_overlay?.suppressed_reason;
+    const suppressedLabel = suppressedRaw ? formatSuppressedReason(suppressedRaw) : "";
+    const agePart = fresh.ageText ? ` · ${fresh.ageText}` : "";
+    const expPart = s.expiration_label ? ` · ${s.expiration_label}` : "";
+    const pausedPart = suppressedLabel ? ` · BG pick paused: ${suppressedLabel}` : "";
+    el.sessionSubtitle.textContent =
+      fresh.status === "closed"
+        ? `${fresh.label} · ${niceDate}${expPart}${pausedPart}`
+        : `${fresh.label}${agePart} · ${niceDate}${expPart}${pausedPart}`;
 
     el.headerSpot.textContent = fmtPrice(spot, 2);
     el.headerSpotChange.textContent = chg === null ? "" : `${fmtSigned(chg, 2)} from open`;
     el.headerSpotChange.className = `spot-change ${chgCls}`;
 
     const regime = s.butterfly_guy_overlay?.vix_regime;
-    if (regime && state.bgOverlay) {
+    if (suppressedLabel && state.bgOverlay) {
       el.vixRegimePill.hidden = false;
+      el.vixRegimePill.classList.add("is-suppressed");
+      el.vixRegimePill.textContent = `BG pick paused: ${suppressedLabel}`;
+    } else if (regime && state.bgOverlay) {
+      el.vixRegimePill.hidden = false;
+      el.vixRegimePill.classList.remove("is-suppressed");
       el.vixRegimePill.textContent = `VIX: ${regime}`;
     } else {
       el.vixRegimePill.hidden = true;
+      el.vixRegimePill.classList.remove("is-suppressed");
     }
 
     el.toolbarEm.textContent =
@@ -436,6 +633,7 @@ function renderHeader() {
     el.headerSpot.textContent = "—";
     el.headerSpotChange.textContent = "";
     el.vixRegimePill.hidden = true;
+    el.vixRegimePill.classList.remove("is-suppressed");
     el.toolbarEm.textContent = "1σ —";
     el.toolbarAtm.textContent = "ATM —";
   }
@@ -568,6 +766,9 @@ function updateHoverCard(hit, clientX, clientY) {
     c.mispricing_z !== null && c.mispricing_z !== undefined
       ? `${c.mispricing_z > 0 ? "+" : ""}${Number(c.mispricing_z).toFixed(2)}σ`
       : "—";
+  const loBeStr = c.lower_be == null ? "—" : fmtStrike(c.lower_be);
+  const hiBeStr = c.upper_be == null ? "—" : fmtStrike(c.upper_be);
+  const nonEconomic = c.is_actionable === false || !c.tos_order;
 
   el.hoverCard.innerHTML = `
     <div class="hc-top">
@@ -596,14 +797,19 @@ function updateHoverCard(hit, clientX, clientY) {
       <div class="hc-stat-row"><span>% Width</span><strong>${Number(c.pct_width).toFixed(2)}%</strong></div>
       <div class="hc-stat-row"><span>Spread</span><strong>$${Number(c.spread).toFixed(2)}</strong></div>
       <div class="hc-stat-row"><span>Z-Score</span><strong>${zStr}</strong></div>
+      <div class="hc-stat-row"><span>Lower BE</span><strong>${loBeStr}</strong></div>
+      <div class="hc-stat-row"><span>Upper BE</span><strong>${hiBeStr}</strong></div>
     </div>
     <div class="hc-value-row">
       <span class="hc-value-label">${escapeHtml(hero.label)}</span>
       <span class="hc-value-num">${escapeHtml(hero.val)}</span>
     </div>
     <div class="hc-footer">
-      <span>Click copies ToS &amp; pins leg</span>
-      <span>Shift+Click unpins</span>
+      ${
+        nonEconomic
+          ? '<span class="hc-footer-warn">Non-economic mark (copy disabled)</span>'
+          : "<span>Click copies ToS &amp; pins leg</span><span>Shift+Click unpins</span>"
+      }
     </div>
   `;
 
@@ -630,8 +836,11 @@ function updateHoverCard(hit, clientX, clientY) {
 /* ---------- Data Loading ---------- */
 
 async function loadSources() {
+  const gen = nextRequestGen();
   try {
     const data = await fetchJson("./api/sources");
+    if (gen !== state.requestGen) return;
+
     state.sources = Array.isArray(data.sources) ? data.sources : [];
     el.sourceSelect.innerHTML = "";
     for (const s of state.sources) {
@@ -654,20 +863,30 @@ async function loadSources() {
       showOverlay("No data sources available.");
     }
   } catch (err) {
+    if (gen !== state.requestGen) return;
     showOverlay(`Failed to load sources: ${err.message}`);
   }
 }
 
-async function loadSessions(sourceName) {
+async function loadSessions(sourceName, { autoPlay = false } = {}) {
+  const gen = nextRequestGen();
+  if (sessionsAbort) sessionsAbort.abort();
+  sessionsAbort = new AbortController();
+  const signal = sessionsAbort.signal;
+
   stopPlayback();
   stopLivePolling();
   state.isLive = false;
   showOverlay("Loading sessions…");
+  renderHeader();
 
   try {
     const data = await fetchJson(
       `./api/sessions?source=${encodeURIComponent(sourceName)}&underlying=SPX`,
+      signal,
     );
+    if (gen !== state.requestGen) return;
+
     state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
     el.dateSelect.innerHTML = "";
     for (const s of state.sessions) {
@@ -680,11 +899,15 @@ async function loadSessions(sourceName) {
 
     if (!state.sessions.length) {
       state.sessionDate = "";
+      state.replayExpiration = "";
       state.timeline = null;
       state.surface = null;
       renderAll();
       const srcObj = getSourceObj(sourceName);
       if (srcObj?.supports_live) {
+        if (autoPlay) {
+          showToast("Replay requires a historical source with recorded sessions.", "warn");
+        }
         enterLiveMode();
       } else {
         showOverlay("No recorded sessions found for this source.");
@@ -697,14 +920,17 @@ async function loadSessions(sourceName) {
       cur.session_date > best.session_date ? cur : best,
     );
     state.sessionDate = latest.session_date;
+    state.replayExpiration = "";
     el.dateSelect.value = latest.session_date;
-    await loadTimeline(latest.session_date);
+    await loadTimeline(latest.session_date, "", { autoPlay, gen });
   } catch (err) {
+    if (err.name === "AbortError" || gen !== state.requestGen) return;
     showOverlay(`Failed to load sessions: ${err.message}`);
   }
 }
 
-async function loadTimeline(sessionDate, expiration = "") {
+async function loadTimeline(sessionDate, expiration = "", { autoPlay = false, gen = null } = {}) {
+  const reqGen = gen ?? nextRequestGen();
   if (timelineAbort) timelineAbort.abort();
   timelineAbort = new AbortController();
   const signal = timelineAbort.signal;
@@ -725,9 +951,11 @@ async function loadTimeline(sessionDate, expiration = "") {
       `./api/session/${encodeURIComponent(sessionDate)}/timeline?${params.toString()}`,
       signal,
     );
+    if (reqGen !== state.requestGen) return;
+
     state.timeline = tl;
     state.sessionDate = tl.session_date || sessionDate;
-    state.expiration = tl.expiration || expiration;
+    state.replayExpiration = tl.expiration || expiration;
 
     // Populate expiration selector
     el.expirationSelect.innerHTML = "";
@@ -738,27 +966,36 @@ async function loadTimeline(sessionDate, expiration = "") {
       opt.textContent = e.label || e.expiration;
       el.expirationSelect.appendChild(opt);
     }
-    if (state.expiration) el.expirationSelect.value = state.expiration;
+    if (state.replayExpiration) el.expirationSelect.value = state.replayExpiration;
 
-    // Land near first frame (or 15 min in if available? Start at frame 0 or keep idx within bounds)
     const count = tl.frames?.length || 0;
     state.frameIdx = count > 0 ? Math.min(state.frameIdx, count - 1) : 0;
-    await loadSurface(state.frameIdx);
+    const loaded = await loadSurface(state.frameIdx, { gen: reqGen });
+    if (reqGen !== state.requestGen) return;
+    if (autoPlay && loaded && count > 1) {
+      if (state.frameIdx >= count - 1) state.frameIdx = 0;
+      state.playing = true;
+      renderHeader();
+      scheduleNextFrame();
+    }
   } catch (err) {
-    if (err.name === "AbortError") return;
+    if (err.name === "AbortError" || reqGen !== state.requestGen) return;
     showOverlay(`Failed to load timeline: ${err.message}`);
   }
 }
 
-async function loadSurface(idx, { quiet = false } = {}) {
+async function loadSurface(idx, { quiet = false, gen = null, isPlayback = false } = {}) {
   if (state.isLive) {
-    return loadLiveSurface({ quiet });
+    return loadLiveSurface({ quiet, gen });
   }
-  if (!state.sessionDate || !state.source) return;
+  if (!state.sessionDate || !state.source) return false;
 
-  if (surfaceAbort) surfaceAbort.abort();
-  surfaceAbort = new AbortController();
-  const signal = surfaceAbort.signal;
+  const reqGen = gen ?? state.requestGen;
+  if (!isPlayback) {
+    if (surfaceAbort) surfaceAbort.abort();
+    surfaceAbort = new AbortController();
+  }
+  const signal = !isPlayback && surfaceAbort ? surfaceAbort.signal : undefined;
 
   if (!quiet && !state.surface) showOverlay("Computing fly surface…");
 
@@ -771,22 +1008,26 @@ async function loadSurface(idx, { quiet = false } = {}) {
     strike_range: String(state.strikeRange),
     include_bg_overlay: "1",
   });
-  if (state.expiration) params.set("expiration", state.expiration);
+  if (state.replayExpiration) params.set("expiration", state.replayExpiration);
 
   try {
     const payload = await fetchJson(`./api/surface?${params.toString()}`, signal);
+    if (reqGen !== state.requestGen) return false;
     state.surface = payload;
     state.frameIdx = idx;
-    refreshPinnedLegQuotes();
+    reconcilePinsWithSurface(payload);
     showOverlay(null);
     renderAll();
+    return true;
   } catch (err) {
-    if (err.name === "AbortError") return;
+    if (err.name === "AbortError" || reqGen !== state.requestGen) return false;
     showOverlay(`Surface error: ${err.message}`);
+    return false;
   }
 }
 
-async function loadLiveSurface({ quiet = false } = {}) {
+async function loadLiveSurface({ quiet = false, gen = null } = {}) {
+  const reqGen = gen ?? state.requestGen;
   if (surfaceAbort) surfaceAbort.abort();
   surfaceAbort = new AbortController();
   const signal = surfaceAbort.signal;
@@ -794,7 +1035,7 @@ async function loadLiveSurface({ quiet = false } = {}) {
   const liveSrc = getLiveSource();
   if (!liveSrc) {
     showOverlay("No live source available.");
-    return;
+    return false;
   }
 
   if (!quiet && !state.surface) showOverlay("Fetching live SPX chain…");
@@ -806,18 +1047,22 @@ async function loadLiveSurface({ quiet = false } = {}) {
     strike_range: String(state.strikeRange),
     include_bg_overlay: "1",
   });
-  if (state.expiration) params.set("expiration", state.expiration);
+  if (state.liveExpiration) params.set("expiration", state.liveExpiration);
 
   try {
     const payload = await fetchJson(`./api/live/surface?${params.toString()}`, signal);
+    if (reqGen !== state.requestGen) return false;
     state.surface = payload;
-    refreshPinnedLegQuotes();
+    syncLiveExpirationSelect(payload);
+    reconcilePinsWithSurface(payload);
     showOverlay(null);
     renderAll();
+    return true;
   } catch (err) {
-    if (err.name === "AbortError") return;
+    if (err.name === "AbortError" || reqGen !== state.requestGen) return false;
     showToast(`Live fetch error: ${err.message}`, "warn");
     if (!state.surface) showOverlay(`Live fetch error: ${err.message}`);
+    return false;
   }
 }
 
@@ -829,18 +1074,23 @@ function enterLiveMode() {
     showToast("Live polling requires a live-capable data source (none configured).", "warn");
     return;
   }
+  const gen = nextRequestGen();
+  if (sessionsAbort) sessionsAbort.abort();
+  if (timelineAbort) timelineAbort.abort();
   stopPlayback();
+
   if (state.source !== liveSrc.name) {
     state.source = liveSrc.name;
     el.sourceSelect.value = liveSrc.name;
   }
   state.isLive = true;
+  state.liveExpiration = "";
   renderHeader();
-  loadLiveSurface();
+  loadLiveSurface({ gen });
   stopLivePolling();
   liveTimer = setInterval(() => {
     if (state.isLive && !document.hidden) {
-      loadLiveSurface({ quiet: true });
+      loadLiveSurface({ quiet: true, gen: state.requestGen });
     }
   }, 5000);
 }
@@ -852,29 +1102,62 @@ function stopLivePolling() {
   }
 }
 
-function togglePlayback() {
+async function togglePlayback() {
   if (state.isLive) {
+    const total = state.timeline?.frames?.length || 0;
+    if (!total) {
+      if (state.source === "live_gateway") {
+        showToast(
+          "Replay requires a historical source (switch Source away from Live Gateway).",
+          "warn",
+        );
+        return;
+      }
+      await loadSessions(state.source, { autoPlay: true });
+      return;
+    }
+    nextRequestGen();
     state.isLive = false;
     stopLivePolling();
+    if (state.frameIdx >= total - 1) state.frameIdx = 0;
+    state.playing = true;
+    renderHeader();
+    loadSurface(state.frameIdx, { quiet: true });
+    scheduleNextFrame();
+    return;
   }
+
   const total = state.timeline?.frames?.length || 0;
-  if (!total) return;
+  if (!total) {
+    if (state.source === "live_gateway") {
+      showToast(
+        "Replay requires a historical source (switch Source away from Live Gateway).",
+        "warn",
+      );
+      return;
+    }
+    await loadSessions(state.source, { autoPlay: true });
+    return;
+  }
 
   if (state.playing) {
     stopPlayback();
   } else {
     if (state.frameIdx >= total - 1) state.frameIdx = 0;
     state.playing = true;
-    startPlayTimer();
+    scheduleNextFrame();
   }
   renderHeader();
 }
 
-function startPlayTimer() {
+function scheduleNextFrame() {
   stopPlayTimer();
+  if (!state.playing || state.isLive) return;
   const intervalMs = Math.max(80, Math.round(1000 / Math.max(1, state.speed)));
-  playTimer = setInterval(() => {
-    if (!state.playing) return;
+  const gen = state.requestGen;
+  playTimer = setTimeout(async () => {
+    playTimer = null;
+    if (!state.playing || state.isLive || gen !== state.requestGen) return;
     const total = state.timeline?.frames?.length || 0;
     if (!total || state.frameIdx >= total - 1) {
       stopPlayback();
@@ -883,14 +1166,20 @@ function startPlayTimer() {
     }
     const step = state.speed >= 25 ? 2 : 1;
     const nextIdx = Math.min(total - 1, state.frameIdx + step);
-    state.frameIdx = nextIdx;
-    loadSurface(nextIdx, { quiet: true });
+    await loadSurface(nextIdx, { quiet: true, gen, isPlayback: true });
+    if (!state.playing || state.isLive || gen !== state.requestGen) return;
+    if (state.frameIdx >= total - 1) {
+      stopPlayback();
+      renderHeader();
+      return;
+    }
+    scheduleNextFrame();
   }, intervalMs);
 }
 
 function stopPlayTimer() {
   if (playTimer) {
-    clearInterval(playTimer);
+    clearTimeout(playTimer);
     playTimer = null;
   }
 }
@@ -904,6 +1193,7 @@ function seekToFrame(idx) {
   const total = state.timeline?.frames?.length || 0;
   if (!total) return;
   if (state.isLive) {
+    nextRequestGen();
     state.isLive = false;
     stopLivePolling();
   }
@@ -956,8 +1246,19 @@ function clearBatman() {
 
 async function copyBatmanCombined() {
   const lines = [];
-  if (state.pinnedCall) lines.push(buildTosOrder(state.pinnedCall, state.qty, state.expiration));
-  if (state.pinnedPut) lines.push(buildTosOrder(state.pinnedPut, state.qty, state.expiration));
+  for (const pin of [state.pinnedCall, state.pinnedPut]) {
+    if (!pin) continue;
+    if (pin.available === false || pin.is_actionable === false) {
+      showToast("Non-economic or unavailable leg — order copy disabled", "warn");
+      return;
+    }
+    const tos = buildTosOrder(pin, state.qty, pin.root || state.surface?.underlying || "SPX");
+    if (!tos) {
+      showToast("Non-economic mark — order copy disabled", "warn");
+      return;
+    }
+    lines.push(tos);
+  }
   if (!lines.length) return;
   const text = lines.join("\n");
   const ok = await copyText(text);
@@ -984,13 +1285,20 @@ function bindEvents() {
 
   el.sourceSelect.addEventListener("change", () => {
     state.source = el.sourceSelect.value;
+    state.replayExpiration = "";
+    state.liveExpiration = "";
     state.pinnedCall = null;
     state.pinnedPut = null;
     loadSessions(state.source);
   });
 
   el.dateSelect.addEventListener("change", () => {
+    if (state.isLive) {
+      state.isLive = false;
+      stopLivePolling();
+    }
     state.sessionDate = el.dateSelect.value;
+    state.replayExpiration = "";
     state.frameIdx = 0;
     state.pinnedCall = null;
     state.pinnedPut = null;
@@ -998,17 +1306,20 @@ function bindEvents() {
   });
 
   el.expirationSelect.addEventListener("change", () => {
-    state.expiration = el.expirationSelect.value;
+    const selectedExp = el.expirationSelect.value;
     if (state.isLive) {
-      loadLiveSurface();
+      const gen = nextRequestGen();
+      state.liveExpiration = selectedExp;
+      loadLiveSurface({ gen });
     } else {
-      loadTimeline(state.sessionDate, state.expiration);
+      state.replayExpiration = selectedExp;
+      loadTimeline(state.sessionDate, state.replayExpiration);
     }
   });
 
   el.speedSelect.addEventListener("change", () => {
     state.speed = Number(el.speedSelect.value) || 5;
-    if (state.playing) startPlayTimer();
+    if (state.playing) scheduleNextFrame();
   });
 
   el.jumpHighBtn.addEventListener("click", () => {
@@ -1035,13 +1346,13 @@ function bindEvents() {
     seekToFrame(state.frameIdx + 1);
   });
 
-  // Scrubber mouse drag & click seeking
+  // Scrubber mouse drag & click seeking (timestamp-based via minutes_from_open)
   const scrubAtEvent = (ev) => {
     const total = state.timeline?.frames?.length || 0;
     if (!total) return;
     const rect = el.scrubberCanvas.getBoundingClientRect();
     const x = ev.clientX - rect.left;
-    const idx = scrubber.xToFrameIdx(x, total);
+    const idx = scrubber.xToFrameIdx(x, state.timeline);
     seekToFrame(idx);
   };
 
@@ -1170,15 +1481,25 @@ function bindEvents() {
         return;
       }
 
-      // Pin leg for Batman builder
+      if (c.is_actionable === false || !c.tos_order) {
+        showToast("Non-economic mark — order copy disabled", "warn");
+        return;
+      }
+
+      // Pin contract-bound leg for Batman builder
+      const pin = createPinFromCell(c, state.surface);
       if (c.side === "CALL") {
-        state.pinnedCall = c;
+        state.pinnedCall = pin;
       } else {
-        state.pinnedPut = c;
+        state.pinnedPut = pin;
       }
       renderAll();
 
-      const tos = buildTosOrder(c, state.qty, state.expiration);
+      const tos = buildTosOrder(c, state.qty, c.root || state.surface?.underlying || "SPX");
+      if (!tos) {
+        showToast("Non-economic mark — order copy disabled", "warn");
+        return;
+      }
       const ok = await copyText(tos);
       showToast(ok ? `Copied: ${tos}` : tos, ok ? "success" : "warn");
     }

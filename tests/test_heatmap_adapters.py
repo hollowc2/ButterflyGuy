@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import importlib.util
 import json
 import math
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -289,6 +292,13 @@ def test_parquet_adapter_sessions_timeline_and_snapshot(tmp_path: Path) -> None:
     ]
     assert snap.quotes[0].iv == pytest.approx(22.5)
     assert snap.quotes[0].symbol == "SPXW  260928C06010000"
+    assert snap.iv_unit == "percent"
+    assert snap.available_greeks == frozenset({"delta"})
+    assert snap.is_live is False
+    assert snap.vix_timestamp == dt.datetime.fromtimestamp(
+        (ts0 - 60_000_000) / 1_000_000,
+        tz=dt.timezone.utc,
+    )
 
     with pytest.raises(IndexError):
         asyncio.run(adapter.get_snapshot(s2, -1))
@@ -405,6 +415,10 @@ def test_subminute_adapter_sessions_timeline_and_snapshot(tmp_path: Path) -> Non
     assert snap.quotes[0].symbol == "SPXW  261228P07100000"
     assert snap.quotes[0].bid_size == 100
     assert snap.quotes[0].volume == 50
+    assert snap.iv_unit == "percent"
+    assert snap.available_greeks == frozenset()
+    assert snap.vix_timestamp == snap.timestamp
+    assert snap.is_live is False
 
     with pytest.raises(IndexError):
         asyncio.run(adapter.get_snapshot(dt.date(2026, 12, 28), 2))
@@ -414,17 +428,132 @@ def test_subminute_adapter_sessions_timeline_and_snapshot(tmp_path: Path) -> Non
         )
 
 
+def test_subminute_cold_load_coalescing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_subminute_session(
+        tmp_path,
+        "2026-12-28",
+        records=[
+            {
+                "receipt_ts": "2026-12-28T15:00:00+00:00",
+                "spot": 7400.0,
+                "vix": 16.0,
+                "quotes": [
+                    {
+                        "symbol": "SPXW  261228C07400000",
+                        "strike": 7400.0,
+                        "option_type": "CALL",
+                        "bid": 5.0,
+                        "ask": 5.5,
+                        "mark": 5.25,
+                    }
+                ],
+            }
+        ],
+        manifest={"session_key": "2026-12-28", "tick_count": 1},
+    )
+
+    adapter = SubminuteJournalAdapter(root_dir=tmp_path, cache_size=2)
+    orig_load = adapter._load_session_sync
+    calls = 0
+    call_lock = threading.Lock()
+
+    def _counting_load(session_date: dt.date) -> Any:
+        nonlocal calls
+        with call_lock:
+            calls += 1
+        time.sleep(0.05)
+        return orig_load(session_date)
+
+    monkeypatch.setattr(adapter, "_load_session_sync", _counting_load)
+
+    async def _run() -> tuple[Any, Any, Any]:
+        d = dt.date(2026, 12, 28)
+        return await asyncio.gather(
+            adapter.get_timeline(d),
+            adapter.get_snapshot(d, 0),
+            adapter.get_snapshot(d, 0),
+        )
+
+    tl, s1, s2 = asyncio.run(_run())
+    assert calls == 1
+    assert len(tl.frames) == 1
+    assert s1.iv_unit == "percent"
+    assert s1.available_greeks == frozenset()
+    assert s2.spot == 7400.0
+
+
+def test_parquet_daily_vix_fallback_has_no_vix_timestamp(tmp_path: Path) -> None:
+    session = dt.date(2026, 9, 28)
+    ts0 = _utc_us(2026, 9, 28, 13, 35)
+    _write_parquet_session(
+        tmp_path,
+        session,
+        rows=[
+            {
+                "ts_us": ts0,
+                "strike": 6000.0,
+                "spot": 6000.0,
+                "C_bid": 10.0,
+                "C_ask": 11.0,
+                "C_mark": 10.5,
+                "C_iv": 18.0,
+                "C_delta": 0.5,
+                "P_bid": 9.0,
+                "P_ask": 10.0,
+                "P_mark": 9.5,
+                "P_iv": 19.0,
+                "P_delta": -0.5,
+            }
+        ],
+    )
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "date": dt.datetime(2026, 9, 28, 0, 0),
+                    "underlying": "$VIX",
+                    "open": 18.0,
+                    "high": 18.5,
+                    "low": 17.5,
+                    "close": 18.2,
+                }
+            ]
+        ),
+        tmp_path / "daily_bars.parquet",
+    )
+    adapter = ParquetResearchAdapter(root_dir=tmp_path)
+    snap = asyncio.run(adapter.get_snapshot(session, 0))
+    assert snap.vix == pytest.approx(18.2)
+    assert snap.vix_timestamp is None
+    assert snap.iv_unit == "percent"
+    assert snap.available_greeks == frozenset({"delta"})
+
+
 # ---------------------------------------------------------------------------
 # TimescaleDBAdapter tests (mock asyncpg pool)
 # ---------------------------------------------------------------------------
 
 
 class _FakePool:
-    def __init__(self, *, empty_recent_live: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        empty_recent_live: bool = False,
+        stale_vix: bool = False,
+        empty_pm_quotes: bool = False,
+        fail_ping: bool = False,
+    ) -> None:
         self.closed = False
         self.empty_recent_live = empty_recent_live
+        self.stale_vix = stale_vix
+        self.empty_pm_quotes = empty_pm_quotes
+        self.fail_ping = fail_ping
         self.sessions_queries = 0
+        self.exp_queries = 0
+        self.timeline_queries = 0
         self.live_row_queries: list[str] = []
+        self.live_val_queries: list[tuple[str, tuple[Any, ...]]] = []
+        self.vix_row_queries: list[str] = []
         self.t0 = dt.datetime(2026, 12, 18, 14, 30, tzinfo=dt.timezone.utc)
         self.t1 = dt.datetime(2026, 12, 18, 14, 45, tzinfo=dt.timezone.utc)
         self.exp0 = dt.date(2026, 12, 18)
@@ -442,11 +571,13 @@ class _FakePool:
                 {"session_date": dt.date(2026, 12, 18), "expiration": self.exp2, "frame_count": 2},
             ]
         if "GROUP BY expiration" in query:
+            self.exp_queries += 1
             return [
                 {"expiration": self.exp0, "frame_count": 2},
                 {"expiration": self.exp2, "frame_count": 2},
             ]
         if "GROUP BY snapshot_time" in query:
+            self.timeline_queries += 1
             return [
                 {"snapshot_time": self.t0, "spot_price": 6050.0},
                 {"snapshot_time": self.t1, "spot_price": 6065.0},
@@ -459,6 +590,22 @@ class _FakePool:
         if "FROM option_chain_snapshots" in query and "snapshot_time = $3" in query:
             snap_ts = args[2]
             exp = args[1]
+            if self.empty_pm_quotes:
+                return [
+                    {
+                        "snapshot_time": snap_ts,
+                        "expiration": exp,
+                        "strike": 6050.0,
+                        "option_type": "CALL",
+                        "bid": 10.0,
+                        "ask": 5.0,  # crossed -> filtered out, yielding 0 usable quotes
+                        "mark": 7.5,
+                        "iv": 15.0,
+                        "delta": 0.5,
+                        "symbol": f"SPXW  {exp:%y%m%d}C06050000",
+                        "spot_price": 6050.0,
+                    }
+                ]
             return [
                 {
                     "snapshot_time": snap_ts,
@@ -490,18 +637,26 @@ class _FakePool:
         raise AssertionError(f"Unexpected fetch query: {query}")
 
     async def fetchval(self, query: str, *args: Any) -> Any:
+        if query.strip() == "SELECT 1":
+            if self.fail_ping:
+                raise RuntimeError("db down")
+            return 1
         if "FROM daily_bars" in query:
             return 6042.0
-        if "FROM spot_prices" in query:
-            return 14.8
         if "MAX(snapshot_time)" in query:
+            self.live_val_queries.append((query, args))
             return self.t1
         raise AssertionError(f"Unexpected fetchval query: {query}")
 
     async def fetchrow(self, query: str, *args: Any) -> dict[str, Any] | None:
+        if "FROM spot_prices" in query:
+            self.vix_row_queries.append(query)
+            if self.stale_vix:
+                return {"price": 19.9, "ts": args[1] - dt.timedelta(minutes=45)}
+            return {"price": 14.8, "ts": args[1] - dt.timedelta(minutes=2)}
         if "FROM option_chain_snapshots" in query:
             self.live_row_queries.append(query)
-            if self.empty_recent_live and "snapshot_time >= $3" in query:
+            if self.empty_recent_live and len(self.live_row_queries) == 1:
                 return None
             return {"snapshot_time": self.t1, "expiration": self.exp0}
         raise AssertionError(f"Unexpected fetchrow query: {query}")
@@ -532,21 +687,29 @@ def test_timescaledb_adapter_multidte_vix_pm_filter_and_live() -> None:
     assert snap.quotes[0].symbol == "SPXW  261218C06050000"
     assert snap.quotes[0].mark == 10.25
     assert snap.vix == 14.8
+    assert snap.vix_timestamp == pool.t0 - dt.timedelta(minutes=2)
+    assert snap.iv_unit == "percent"
+    assert snap.available_greeks == frozenset({"delta", "gamma", "theta", "vega"})
+    assert snap.is_live is False
 
     live = asyncio.run(adapter.get_live_snapshot("SPX"))
     assert live.timestamp == pool.t1
     assert live.expiration == pool.exp0
+    assert live.is_live is True
+    assert live.iv_unit == "percent"
+    assert live.available_greeks == frozenset({"delta", "gamma", "theta", "vega"})
     assert len(live.quotes) == 1
     assert live.quotes[0].symbol == "SPXW  261218C06050000"
     assert len(pool.live_row_queries) == 1
     assert "snapshot_time >= $3" in pool.live_row_queries[0]
 
-    # When recent 7-day chunk has no rows, falls back cleanly.
+    # When recent 7-day chunk has no rows, falls back to bounded 14-day window.
     fallback_pool = _FakePool(empty_recent_live=True)
     fallback_adapter = TimescaleDBAdapter(pool=fallback_pool)
     live_fb = asyncio.run(fallback_adapter.get_live_snapshot("SPX"))
     assert live_fb.timestamp == fallback_pool.t1
     assert len(fallback_pool.live_row_queries) == 2
+    assert all("snapshot_time >= $3" in q for q in fallback_pool.live_row_queries)
 
     with pytest.raises(IndexError):
         asyncio.run(adapter.get_snapshot(dt.date(2026, 12, 18), 5))
@@ -554,6 +717,83 @@ def test_timescaledb_adapter_multidte_vix_pm_filter_and_live() -> None:
     # Injected pool must not be closed by adapter.close().
     asyncio.run(adapter.close())
     assert pool.closed is False
+
+
+def test_timescaledb_scrub_reuses_cached_exp_and_timeline() -> None:
+    pool = _FakePool()
+    adapter = TimescaleDBAdapter(pool=pool)
+    s_date = dt.date(2026, 12, 18)
+
+    s0 = asyncio.run(adapter.get_snapshot(s_date, 0))
+    s1 = asyncio.run(adapter.get_snapshot(s_date, 1))
+    assert s0.timestamp == pool.t0
+    assert s1.timestamp == pool.t1
+    assert pool.exp_queries == 1
+    assert pool.timeline_queries == 1
+
+
+def test_timescaledb_explicit_expiration_live_lookup_is_bounded() -> None:
+    pool = _FakePool()
+    adapter = TimescaleDBAdapter(pool=pool)
+    exp = dt.date(2026, 12, 18)
+
+    snap = asyncio.run(adapter.get_live_snapshot("SPX", expiration=exp))
+    assert snap.is_live is True
+    assert len(pool.live_val_queries) == 1
+    query, args = pool.live_val_queries[0]
+    assert "snapshot_time >= $3" in query
+    assert len(args) == 3 and isinstance(args[2], dt.datetime)
+
+
+def test_timescaledb_stale_vix_returns_none_and_empty_pm_raises() -> None:
+    stale_pool = _FakePool(stale_vix=True)
+    stale_adapter = TimescaleDBAdapter(pool=stale_pool)
+    vix, vix_ts = asyncio.run(stale_adapter._fetch_latest_vix_before(stale_pool, stale_pool.t1))
+    assert (vix, vix_ts) == (None, None)
+    assert "ts >= $3" in stale_pool.vix_row_queries[0]
+
+    empty_pool = _FakePool(empty_pm_quotes=True)
+    empty_adapter = TimescaleDBAdapter(pool=empty_pool)
+    with pytest.raises(AdapterUnavailableError, match="PM-settled"):
+        asyncio.run(empty_adapter.get_live_snapshot("SPX"))
+    assert len(empty_adapter._live_cache) == 0
+
+
+def test_timescaledb_ping_and_live_cache_eviction() -> None:
+    ok_adapter = TimescaleDBAdapter(pool=_FakePool())
+    assert asyncio.run(ok_adapter.ping()) is True
+
+    bad_adapter = TimescaleDBAdapter(pool=_FakePool(fail_ping=True))
+    assert asyncio.run(bad_adapter.ping()) is False
+
+    evict_pool = _FakePool()
+    evict_adapter = TimescaleDBAdapter(pool=evict_pool, live_cache_ttl=60.0)
+    base_exp = dt.date(2026, 12, 1)
+    for offset in range(20):
+        asyncio.run(
+            evict_adapter.get_live_snapshot("SPX", expiration=base_exp + dt.timedelta(days=offset))
+        )
+    assert len(evict_adapter._live_cache) == 16
+    assert len(evict_adapter._live_locks) == 16
+    assert ("SPX", base_exp) not in evict_adapter._live_cache
+    assert ("SPX", base_exp + dt.timedelta(days=19)) in evict_adapter._live_cache
+
+
+def test_timescaledb_admission_cap_raises_when_saturated() -> None:
+    pool = _FakePool()
+    adapter = TimescaleDBAdapter(pool=pool)
+
+    async def _run() -> None:
+        for _ in range(4):
+            await adapter._admission_sem.acquire()
+        try:
+            with pytest.raises(AdapterUnavailableError, match="Database busy"):
+                await adapter.list_sessions("SPX")
+        finally:
+            for _ in range(4):
+                adapter._admission_sem.release()
+
+    asyncio.run(_run())
 
 
 def test_timescaledb_live_snapshot_ttl_cache_and_concurrency() -> None:
@@ -667,6 +907,10 @@ def test_live_gateway_adapter_ttl_cache_and_concurrency() -> None:
     assert s1.spot == 6000.0
     assert s2.spot == 6000.0
     assert s1.vix == 17.4
+    assert s1.is_live is True
+    assert s1.iv_unit == "percent"
+    assert s1.available_greeks == frozenset({"delta", "gamma", "theta", "vega"})
+    assert s1.vix_timestamp == s1.timestamp
     assert len(s1.quotes) == 1
     assert s1.quotes[0].symbol == "SPXW  261230C06000000"
 
@@ -759,3 +1003,45 @@ def test_adapter_registry_selection_and_sources(tmp_path: Path) -> None:
     )
     assert preferred.default_name == "subminute"
     asyncio.run(preferred.close_all())
+
+
+def test_build_default_registry_gates_and_require_db(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pq_dir = tmp_path / "pq"
+    (pq_dir / "sessions").mkdir(parents=True)
+    sm_dir = tmp_path / "sm"
+    sm_dir.mkdir(parents=True)
+
+    # Gate Parquet on pyarrow availability and Subminute on enable_subminute.
+    orig_find_spec = importlib.util.find_spec
+
+    def _no_pyarrow(name: str, package: str | None = None) -> Any:
+        if name == "pyarrow":
+            return None
+        return orig_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", _no_pyarrow)
+
+    async def _fake_create_fail(dsn: str, **kwargs: Any) -> TimescaleDBAdapter | None:
+        return None
+
+    monkeypatch.setattr(TimescaleDBAdapter, "create", _fake_create_fail)
+
+    reg = asyncio.run(
+        build_default_registry(
+            parquet_dir=pq_dir,
+            subminute_dir=sm_dir,
+            db_dsn="postgresql://user:pass@localhost:5432/db",
+            enable_subminute=False,
+            require_db=True,
+        )
+    )
+    names = [s["name"] for s in reg.list_sources()]
+    assert names == ["timescaledb"]
+    db = reg.get("timescaledb")
+    assert isinstance(db, TimescaleDBAdapter)
+    assert db._pool is None
+    assert asyncio.run(db.ping()) is False
+    asyncio.run(reg.close_all())

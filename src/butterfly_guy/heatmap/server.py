@@ -8,6 +8,9 @@ import json
 import math
 import mimetypes
 import re
+import time
+import uuid
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -15,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from butterfly_guy.core.logging import get_logger
+from butterfly_guy.core.time_utils import EASTERN
 from butterfly_guy.heatmap.models import (
     DEFAULT_WIDTHS,
     ChainSnapshot,
@@ -43,12 +47,23 @@ def _resolve_static_dir() -> Path:
         if (candidate / "index.html").is_file():
             return candidate.resolve()
     return STATIC_DIR.resolve()
-MAX_WIDTHS = 20
+
+
+MAX_WIDTHS = 10
 MIN_WIDTH = 1
 MAX_WIDTH = 200
-MIN_STRIKE_RANGE = 10.0
-MAX_STRIKE_RANGE = 500.0
+MIN_STRIKE_RANGE = 25.0
+MAX_STRIKE_RANGE = 200.0
 DEFAULT_STRIKE_RANGE = 150.0
+DEFAULT_ALLOWED_UNDERLYINGS: tuple[str, ...] = ("SPX",)
+COMPUTE_CONCURRENCY = 2
+COMPUTE_WAIT_TIMEOUT = 0.5
+SURFACE_CACHE_MAX = 64
+SURFACE_CACHE_TTL_HISTORICAL = 600.0
+SURFACE_CACHE_TTL_TODAY = 4.0
+LIVE_CACHE_MAX = 16
+LIVE_CACHE_TTL = 4.0
+_LIVE_UNAVAILABLE_MSG = "Live market data is temporarily unavailable"
 _UNDERLYING_RE = re.compile(r"^[A-Z0-9.$^-]{1,12}$")
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -68,6 +83,59 @@ SurfaceFn = Callable[..., FlySurfacePayload]
 
 class _ValidationError(ValueError):
     """Raised when HTTP query or path parameters fail validation."""
+
+
+def _new_request_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+def _compute_and_serialize(
+    fn: SurfaceFn,
+    snapshot: ChainSnapshot,
+    *,
+    widths: tuple[int, ...],
+    strike_range: float,
+    include_bg_overlay: bool,
+    bg_config: AppConfig | None,
+) -> bytes:
+    payload = fn(
+        snapshot,
+        widths=widths,
+        strike_range=strike_range,
+        include_bg_overlay=include_bg_overlay,
+        bg_config=bg_config,
+    )
+    return json.dumps(sanitize_json(payload.to_dict()), allow_nan=False).encode("utf-8")
+
+
+def _cache_get(
+    cache: OrderedDict[tuple[Any, ...], tuple[float, bytes]],
+    key: tuple[Any, ...],
+    ttl: float,
+    now: float,
+) -> bytes | None:
+    entry = cache.get(key)
+    if entry is None:
+        return None
+    cached_at, body = entry
+    if now - cached_at > ttl:
+        cache.pop(key, None)
+        return None
+    cache.move_to_end(key)
+    return body
+
+
+def _cache_put(
+    cache: OrderedDict[tuple[Any, ...], tuple[float, bytes]],
+    key: tuple[Any, ...],
+    body: bytes,
+    now: float,
+    max_entries: int,
+) -> None:
+    cache[key] = (now, body)
+    cache.move_to_end(key)
+    while len(cache) > max_entries:
+        cache.popitem(last=False)
 
 
 def compute_fly_surface(
@@ -115,10 +183,16 @@ def _parse_iso_date(raw: str | None, *, name: str, required: bool = False) -> dt
     return parsed
 
 
-def _parse_underlying(raw: str | None) -> str:
+def _parse_underlying(
+    raw: str | None,
+    *,
+    allowed: frozenset[str] | None = None,
+) -> str:
     value = (raw or "SPX").strip().upper()
     if not _UNDERLYING_RE.match(value):
         raise _ValidationError(f"Invalid underlying symbol: {raw!r}")
+    if allowed is not None and value not in allowed:
+        raise _ValidationError("Unsupported underlying")
     return value
 
 
@@ -202,7 +276,7 @@ def _guess_content_type(path: Path) -> str:
     return guessed or "application/octet-stream"
 
 
-def _classify_adapter_error(exc: Exception) -> tuple[int, str] | None:
+def _classify_adapter_error(exc: Exception) -> tuple[int, str, bool] | None:
     try:
         from butterfly_guy.heatmap.adapters import (
             AdapterUnavailableError,
@@ -211,9 +285,9 @@ def _classify_adapter_error(exc: Exception) -> tuple[int, str] | None:
     except ImportError:
         return None
     if isinstance(exc, SessionNotFoundError):
-        return 404, str(exc) or "Session not found"
+        return 404, str(exc) or "Session not found", False
     if isinstance(exc, AdapterUnavailableError):
-        return 503, str(exc) or "Data source unavailable"
+        return 503, _LIVE_UNAVAILABLE_MSG, True
     return None
 
 
@@ -239,17 +313,47 @@ async def _error_middleware(
             status=400,
         )
     except NotImplementedError as exc:
+        request_id = _new_request_id()
+        logger.warning(
+            "heatmap_not_implemented",
+            path=request.path,
+            method=request.method,
+            request_id=request_id,
+            error=str(exc),
+        )
         return _json_response(
-            {"error": str(exc) or "Operation not supported"},
+            {"error": _LIVE_UNAVAILABLE_MSG, "request_id": request_id},
             status=503,
         )
     except Exception as exc:
         classified = _classify_adapter_error(exc)
         if classified is not None:
-            status, message = classified
+            status, message, sanitize = classified
+            if sanitize:
+                request_id = _new_request_id()
+                logger.warning(
+                    "heatmap_adapter_unavailable",
+                    path=request.path,
+                    method=request.method,
+                    request_id=request_id,
+                    error=str(exc),
+                )
+                return _json_response(
+                    {"error": message, "request_id": request_id},
+                    status=status,
+                )
             return _json_response({"error": message}, status=status)
-        logger.exception("heatmap_request_error", path=request.path, method=request.method)
-        return _json_response({"error": "Internal server error"}, status=500)
+        request_id = _new_request_id()
+        logger.exception(
+            "heatmap_request_error",
+            path=request.path,
+            method=request.method,
+            request_id=request_id,
+        )
+        return _json_response(
+            {"error": "Internal server error", "request_id": request_id},
+            status=500,
+        )
 
 
 def create_app(
@@ -258,13 +362,69 @@ def create_app(
     bg_config: AppConfig | None = None,
     surface_fn: SurfaceFn | None = None,
     auto_live: bool = False,
+    allowed_underlyings: tuple[str, ...] = DEFAULT_ALLOWED_UNDERLYINGS,
+    required_sources: tuple[str, ...] = (),
+    live_cache_ttl: float = LIVE_CACHE_TTL,
 ) -> web.Application:
     """Create the read-only aiohttp web application for the Fly-Surface Heatmap."""
     static_root = _resolve_static_dir()
+    allowed_set = frozenset(u.strip().upper() for u in allowed_underlyings if u and u.strip())
+    normalized_required = tuple(
+        dict.fromkeys(name.strip() for name in required_sources if name and name.strip())
+    )
+    compute_sem = asyncio.Semaphore(COMPUTE_CONCURRENCY)
+    surface_cache: OrderedDict[tuple[Any, ...], tuple[float, bytes]] = OrderedDict()
+    live_cache: OrderedDict[tuple[Any, ...], tuple[float, bytes]] = OrderedDict()
+    key_locks: dict[tuple[Any, ...], asyncio.Lock] = {}
+    key_waiters: dict[tuple[Any, ...], int] = {}
     app = web.Application(middlewares=[_error_middleware])
 
     def _get_surface_fn() -> SurfaceFn:
         return surface_fn if surface_fn is not None else compute_fly_surface
+
+    async def _run_compute(
+        snapshot: ChainSnapshot,
+        *,
+        widths: tuple[int, ...],
+        strike_range: float,
+        include_bg_overlay: bool,
+    ) -> bytes | None:
+        try:
+            await asyncio.wait_for(compute_sem.acquire(), timeout=COMPUTE_WAIT_TIMEOUT)
+        except TimeoutError:
+            return None
+        try:
+            return await asyncio.to_thread(
+                _compute_and_serialize,
+                _get_surface_fn(),
+                snapshot,
+                widths=widths,
+                strike_range=strike_range,
+                include_bg_overlay=include_bg_overlay,
+                bg_config=bg_config,
+            )
+        finally:
+            compute_sem.release()
+
+    async def _with_key_lock(
+        key: tuple[Any, ...],
+        fn: Callable[[], Any],
+    ) -> Any:
+        lock = key_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            key_locks[key] = lock
+        key_waiters[key] = key_waiters.get(key, 0) + 1
+        try:
+            async with lock:
+                return await fn()
+        finally:
+            remaining = key_waiters.get(key, 1) - 1
+            if remaining <= 0:
+                key_waiters.pop(key, None)
+                key_locks.pop(key, None)
+            else:
+                key_waiters[key] = remaining
 
     async def handle_index(request: web.Request) -> web.Response:
         del request
@@ -309,7 +469,49 @@ def create_app(
                 "default_source": registry.default_name,
                 "sources": [s["name"] for s in sources],
                 "live_sources": _live_source_names(),
+                "required_sources": list(normalized_required),
                 "auto_live": bool(auto_live),
+            }
+        )
+
+    async def handle_ready(request: web.Request) -> web.Response:
+        del request
+        source_names = [s["name"] for s in registry.list_sources()]
+        unhealthy: list[str] = []
+        if not source_names:
+            unhealthy.append("no_sources_registered")
+        for req_name in normalized_required:
+            if req_name not in source_names:
+                unhealthy.append(req_name)
+                continue
+            try:
+                adapter = registry.get(req_name)
+                ping = getattr(adapter, "ping", None)
+                if callable(ping):
+                    ok = await ping()
+                    if not ok:
+                        unhealthy.append(req_name)
+            except Exception as exc:
+                logger.warning(
+                    "heatmap_ready_ping_failed",
+                    source=req_name,
+                    error=str(exc),
+                )
+                unhealthy.append(req_name)
+        if unhealthy:
+            return _json_response(
+                {
+                    "ready": False,
+                    "unhealthy": unhealthy,
+                    "sources": source_names,
+                },
+                status=503,
+            )
+        return _json_response(
+            {
+                "ready": True,
+                "sources": source_names,
+                "required_sources": list(normalized_required),
             }
         )
 
@@ -325,7 +527,7 @@ def create_app(
 
     async def handle_sessions(request: web.Request) -> web.Response:
         source = _parse_source(request.query.get("source"))
-        underlying = _parse_underlying(request.query.get("underlying"))
+        underlying = _parse_underlying(request.query.get("underlying"), allowed=allowed_set)
         adapter = registry.get(source)
         sessions = await adapter.list_sessions(underlying=underlying)
         return _json_response(
@@ -340,7 +542,7 @@ def create_app(
         session_date = _parse_iso_date(request.match_info["date"], name="date", required=True)
         assert session_date is not None
         source = _parse_source(request.query.get("source"))
-        underlying = _parse_underlying(request.query.get("underlying"))
+        underlying = _parse_underlying(request.query.get("underlying"), allowed=allowed_set)
         expiration = _parse_iso_date(request.query.get("expiration"), name="expiration")
         adapter = registry.get(source)
         timeline = await adapter.get_timeline(
@@ -355,7 +557,7 @@ def create_app(
         assert session_date is not None
         source = _parse_source(request.query.get("source"))
         idx = _parse_non_negative_int(request.query.get("idx"), name="idx", default=0)
-        underlying = _parse_underlying(request.query.get("underlying"))
+        underlying = _parse_underlying(request.query.get("underlying"), allowed=allowed_set)
         expiration = _parse_iso_date(request.query.get("expiration"), name="expiration")
         widths = _parse_widths(request.query.get("widths"))
         strike_range = _parse_strike_range(request.query.get("strike_range"))
@@ -365,25 +567,53 @@ def create_app(
             default=True,
         )
         adapter = registry.get(source)
-        snapshot = await adapter.get_snapshot(
+        today_et = dt.datetime.now(EASTERN).date()
+        ttl = (
+            SURFACE_CACHE_TTL_TODAY
+            if session_date >= today_et
+            else SURFACE_CACHE_TTL_HISTORICAL
+        )
+        cache_key = (
+            "surface",
+            adapter.name,
+            underlying,
             session_date,
+            expiration,
             idx,
-            underlying=underlying,
-            expiration=expiration,
+            tuple(widths),
+            strike_range,
+            include_bg_overlay,
         )
-        payload = await asyncio.to_thread(
-            _get_surface_fn(),
-            snapshot,
-            widths=widths,
-            strike_range=strike_range,
-            include_bg_overlay=include_bg_overlay,
-            bg_config=bg_config,
-        )
-        return _json_response(payload.to_dict())
+        cached = _cache_get(surface_cache, cache_key, ttl, time.monotonic())
+        if cached is not None:
+            return web.Response(body=cached, content_type="application/json")
+
+        async def _produce() -> web.Response:
+            hit = _cache_get(surface_cache, cache_key, ttl, time.monotonic())
+            if hit is not None:
+                return web.Response(body=hit, content_type="application/json")
+            snapshot = await adapter.get_snapshot(
+                session_date,
+                idx,
+                underlying=underlying,
+                expiration=expiration,
+            )
+            body = await _run_compute(
+                snapshot,
+                widths=widths,
+                strike_range=strike_range,
+                include_bg_overlay=include_bg_overlay,
+            )
+            if body is None:
+                return _json_response({"error": "Server busy; retry shortly"}, status=503)
+            _cache_put(surface_cache, cache_key, body, time.monotonic(), SURFACE_CACHE_MAX)
+            return web.Response(body=body, content_type="application/json")
+
+        return await _with_key_lock(cache_key, _produce)
 
     async def handle_live_surface(request: web.Request) -> web.Response:
         source = _parse_source(request.query.get("source"))
-        underlying = _parse_underlying(request.query.get("underlying"))
+        underlying = _parse_underlying(request.query.get("underlying"), allowed=allowed_set)
         expiration = _parse_iso_date(request.query.get("expiration"), name="expiration")
         widths = _parse_widths(request.query.get("widths"))
         strike_range = _parse_strike_range(request.query.get("strike_range"))
@@ -408,27 +638,53 @@ def create_app(
                 )
             adapter = registry.get(live_names[0])
 
-        try:
-            snapshot = await adapter.get_live_snapshot(
-                underlying=underlying,
-                expiration=expiration,
-            )
-        except (OSError, TimeoutError) as exc:
-            logger.warning("heatmap_live_upstream_error", source=adapter.name, error=str(exc))
-            return _json_response(
-                {"error": f"Live upstream failed: {exc}"},
-                status=503,
-            )
-
-        payload = await asyncio.to_thread(
-            _get_surface_fn(),
-            snapshot,
-            widths=widths,
-            strike_range=strike_range,
-            include_bg_overlay=include_bg_overlay,
-            bg_config=bg_config,
+        cache_key = (
+            "live",
+            adapter.name,
+            underlying,
+            expiration,
+            tuple(widths),
+            strike_range,
+            include_bg_overlay,
         )
-        return _json_response(payload.to_dict())
+        cached = _cache_get(live_cache, cache_key, live_cache_ttl, time.monotonic())
+        if cached is not None:
+            return web.Response(body=cached, content_type="application/json")
+
+        async def _produce() -> web.Response:
+            hit = _cache_get(live_cache, cache_key, live_cache_ttl, time.monotonic())
+            if hit is not None:
+                return web.Response(body=hit, content_type="application/json")
+            try:
+                snapshot = await adapter.get_live_snapshot(
+                    underlying=underlying,
+                    expiration=expiration,
+                )
+            except (OSError, TimeoutError) as exc:
+                request_id = _new_request_id()
+                logger.warning(
+                    "heatmap_live_upstream_error",
+                    source=adapter.name,
+                    request_id=request_id,
+                    error=str(exc),
+                )
+                return _json_response(
+                    {"error": _LIVE_UNAVAILABLE_MSG, "request_id": request_id},
+                    status=503,
+                )
+
+            body = await _run_compute(
+                snapshot,
+                widths=widths,
+                strike_range=strike_range,
+                include_bg_overlay=include_bg_overlay,
+            )
+            if body is None:
+                return _json_response({"error": "Server busy; retry shortly"}, status=503)
+            _cache_put(live_cache, cache_key, body, time.monotonic(), LIVE_CACHE_MAX)
+            return web.Response(body=body, content_type="application/json")
+
+        return await _with_key_lock(cache_key, _produce)
 
     async def _on_cleanup(_app: web.Application) -> None:
         await registry.close_all()
@@ -437,6 +693,7 @@ def create_app(
     app.router.add_get("/", handle_index)
     app.router.add_get("/static/{filename:.+}", handle_static)
     app.router.add_get("/api/health", handle_health)
+    app.router.add_get("/api/ready", handle_ready)
     app.router.add_get("/api/sources", handle_sources)
     app.router.add_get("/api/sessions", handle_sessions)
     app.router.add_get("/api/session/{date}/timeline", handle_timeline)

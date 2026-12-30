@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import os
+import re
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,7 +14,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from butterfly_guy.core.config import AppConfig, load_config
-from butterfly_guy.core.time_utils import EASTERN, market_close_time
+from butterfly_guy.core.logging import get_logger
+from butterfly_guy.core.time_utils import EASTERN, MARKET_OPEN, market_close_time
 from butterfly_guy.data.schemas import OptionQuote
 from butterfly_guy.heatmap.models import (
     DEFAULT_WIDTHS,
@@ -39,10 +41,19 @@ MIN_T_YEARS = 1.0 / (365.0 * 24.0 * 60.0)  # ~1 minute clamp for EOD snapshots
 _TRADING_DAYS_PER_YEAR = 252.0
 _MAD_SCALE = 1.4826
 _DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[3] / "configs" / "config.yaml"
+_OCC_ROOT_RE = re.compile(r"^([A-Za-z]+)")
+_NON_ECON_EPS = 1e-6
+_LIVE_MAX_AGE_SECONDS = 90.0
+_DELAYED_MAX_AGE_SECONDS = 300.0
+_CLOSED_MAX_AGE_SECONDS = 18.0 * 3600.0
+_STALE_VIX_MAX_AGE_SECONDS = 1800.0
+
+log = get_logger(__name__)
 
 
 @dataclass(slots=True)
 class _NormalizedLeg:
+    symbol: str
     strike: float
     bid: float
     ask: float
@@ -76,6 +87,32 @@ def _finite_float(value: Any) -> float | None:
 def _safe_float(value: Any, default: float = 0.0) -> float:
     num = _finite_float(value)
     return num if num is not None else default
+
+
+def _extract_occ_root(symbol: str, fallback: str) -> str:
+    """Extract the leading ASCII alphabetic OCC root symbol."""
+    match = _OCC_ROOT_RE.match((symbol or "").strip())
+    if match:
+        return match.group(1).upper()
+    return fallback.strip().upper()
+
+
+def _resolve_cell_root(
+    lower_symbol: str,
+    center_symbol: str,
+    upper_symbol: str,
+    fallback: str,
+) -> str:
+    roots = {
+        _extract_occ_root(sym, "")
+        for sym in (lower_symbol, center_symbol, upper_symbol)
+    }
+    if len(roots) == 1:
+        sole = next(iter(roots))
+        if sole:
+            return sole
+        return fallback.strip().upper()
+    return _extract_occ_root(center_symbol, fallback)
 
 
 def format_tos_order(
@@ -112,25 +149,76 @@ def _time_to_expiry_years(timestamp: dt.datetime, expiration: dt.date) -> float:
     return max(MIN_T_YEARS, seconds / (365.0 * 24.0 * 3600.0))
 
 
-def _normalize_iv(raw_iv: Any) -> float | None:
+def _normalize_iv(
+    raw_iv: Any,
+    iv_unit: Literal["percent", "decimal", "auto"] = "auto",
+) -> float | None:
     iv = _finite_float(raw_iv)
     if iv is None or iv <= 0.0:
         return None
+    if iv_unit == "percent":
+        return iv / 100.0
+    if iv_unit == "decimal":
+        return iv
     if iv > 3.0:
         return iv / 100.0
     return iv
 
 
-def _has_usable_greeks(quote: OptionQuote) -> bool:
-    vals = (
-        _finite_float(quote.delta),
-        _finite_float(quote.gamma),
-        _finite_float(quote.theta),
-        _finite_float(quote.vega),
+def _resolve_leg_greeks(
+    quote: OptionQuote,
+    *,
+    available_greeks: frozenset[str] | None,
+    spot: float,
+    strike: float,
+    t_years: float,
+    risk_free_rate: float,
+    sigma: float | None,
+    side: Literal["CALL", "PUT"],
+    in_compute_range: bool,
+) -> tuple[float, float, float, float]:
+    q_delta = _finite_float(quote.delta)
+    q_gamma = _finite_float(quote.gamma)
+    q_theta = _finite_float(quote.theta)
+    q_vega = _finite_float(quote.vega)
+    can_bs = in_compute_range and sigma is not None and spot > 0.0 and strike > 0.0
+
+    def _calc(name: str) -> float:
+        if not can_bs:
+            return 0.0
+        assert sigma is not None
+        if name == "delta":
+            return _safe_float(bs_delta(spot, strike, t_years, risk_free_rate, sigma, side))
+        if name == "gamma":
+            return _safe_float(bs_gamma(spot, strike, t_years, risk_free_rate, sigma))
+        if name == "theta":
+            return _safe_float(bs_theta(spot, strike, t_years, risk_free_rate, sigma, side))
+        return _safe_float(bs_vega(spot, strike, t_years, risk_free_rate, sigma))
+
+    if available_greeks is not None:
+        return (
+            q_delta if ("delta" in available_greeks and q_delta is not None) else _calc("delta"),
+            q_gamma if ("gamma" in available_greeks and q_gamma is not None) else _calc("gamma"),
+            q_theta if ("theta" in available_greeks and q_theta is not None) else _calc("theta"),
+            q_vega if ("vega" in available_greeks and q_vega is not None) else _calc("vega"),
+        )
+
+    all_finite = None not in (q_delta, q_gamma, q_theta, q_vega)
+    has_second_order = any(v is not None and v != 0.0 for v in (q_gamma, q_theta, q_vega))
+    if all_finite and has_second_order:
+        return (
+            float(q_delta),  # type: ignore[arg-type]
+            float(q_gamma),  # type: ignore[arg-type]
+            float(q_theta),  # type: ignore[arg-type]
+            float(q_vega),  # type: ignore[arg-type]
+        )
+
+    return (
+        q_delta if (q_delta is not None and q_delta != 0.0) else _calc("delta"),
+        q_gamma if (q_gamma is not None and q_gamma != 0.0) else _calc("gamma"),
+        q_theta if (q_theta is not None and q_theta != 0.0) else _calc("theta"),
+        q_vega if (q_vega is not None and q_vega != 0.0) else _calc("vega"),
     )
-    if any(v is None for v in vals):
-        return False
-    return any(v != 0.0 for v in vals)
 
 
 def _normalize_legs(
@@ -140,6 +228,8 @@ def _normalize_legs(
     t_years: float,
     risk_free_rate: float,
     active_radius: float,
+    iv_unit: Literal["percent", "decimal", "auto"] = "auto",
+    available_greeks: frozenset[str] | None = None,
 ) -> tuple[dict[float, _NormalizedLeg], dict[float, _NormalizedLeg]]:
     calls: dict[float, _NormalizedLeg] = {}
     puts: dict[float, _NormalizedLeg] = {}
@@ -164,28 +254,28 @@ def _normalize_legs(
             elif mark is None or mark < 0.0:
                 mark = 0.0
 
-        sigma = _normalize_iv(q.iv)
+        sigma = _normalize_iv(q.iv, iv_unit)
         in_compute_range = abs(strike - spot) <= active_radius + 1e-4
 
-        if sigma is None and in_compute_range and mark > 0.0 and spot > 0.0 and strike > 0.0:
+        if sigma is None and in_compute_range and mark >= 0.05 and spot > 0.0 and strike > 0.0:
             solved = implied_vol(mark, spot, strike, t_years, risk_free_rate, side)
             if solved is not None and math.isfinite(solved) and solved > 0.0:
                 sigma = float(solved)
 
-        if _has_usable_greeks(q):
-            delta = float(q.delta)
-            gamma = float(q.gamma)
-            theta = float(q.theta)
-            vega = float(q.vega)
-        elif in_compute_range and sigma is not None and spot > 0.0 and strike > 0.0:
-            delta = _safe_float(bs_delta(spot, strike, t_years, risk_free_rate, sigma, side))
-            gamma = _safe_float(bs_gamma(spot, strike, t_years, risk_free_rate, sigma))
-            theta = _safe_float(bs_theta(spot, strike, t_years, risk_free_rate, sigma, side))
-            vega = _safe_float(bs_vega(spot, strike, t_years, risk_free_rate, sigma))
-        else:
-            delta = gamma = theta = vega = 0.0
+        delta, gamma, theta, vega = _resolve_leg_greeks(
+            q,
+            available_greeks=available_greeks,
+            spot=spot,
+            strike=strike,
+            t_years=t_years,
+            risk_free_rate=risk_free_rate,
+            sigma=sigma,
+            side=side,
+            in_compute_range=in_compute_range,
+        )
 
         leg = _NormalizedLeg(
+            symbol=q.symbol or "",
             strike=strike,
             bid=bid,
             ask=ask,
@@ -321,11 +411,59 @@ def _describe_vix_regime(vix: float, buckets: Sequence[Any]) -> str:
     return f"VIX >= {ordered[-1].vix_max:g}"
 
 
+def _compute_freshness(
+    snapshot: ChainSnapshot,
+    ref_now: dt.datetime,
+) -> tuple[
+    float | None,
+    float | None,
+    Literal["live", "delayed", "stale", "closed", "replay"],
+]:
+    vix_age_seconds = (
+        round(max(0.0, (snapshot.timestamp - snapshot.vix_timestamp).total_seconds()), 1)
+        if snapshot.vix_timestamp is not None
+        else None
+    )
+    if not snapshot.is_live:
+        return None, vix_age_seconds, "replay"
+
+    chain_age_seconds = round(max(0.0, (ref_now - snapshot.timestamp).total_seconds()), 1)
+    now_et = ref_now.astimezone(EASTERN)
+    today_et = now_et.date()
+
+    try:
+        raw_close = market_close_time(today_et)
+        if isinstance(raw_close, dt.datetime):
+            close_time = (
+                raw_close.astimezone(EASTERN).time() if raw_close.tzinfo else raw_close.time()
+            )
+        else:
+            close_time = raw_close
+    except Exception:
+        close_time = dt.time(16, 0)
+
+    is_market_hours = now_et.weekday() < 5 and MARKET_OPEN <= now_et.time() <= close_time
+    if not is_market_hours or snapshot.session_date < today_et:
+        status: Literal["live", "delayed", "stale", "closed", "replay"] = (
+            "closed" if chain_age_seconds <= _CLOSED_MAX_AGE_SECONDS else "stale"
+        )
+    elif chain_age_seconds <= _LIVE_MAX_AGE_SECONDS:
+        status = "live"
+    elif chain_age_seconds <= _DELAYED_MAX_AGE_SECONDS:
+        status = "delayed"
+    else:
+        status = "stale"
+
+    return chain_age_seconds, vix_age_seconds, status
+
+
 def _build_bg_overlay(
     *,
     snapshot: ChainSnapshot,
     cfg: AppConfig | None,
     cells_by_side: dict[Literal["CALL", "PUT"], dict[str, dict[str, FlyCell]]],
+    freshness_status: Literal["live", "delayed", "stale", "closed", "replay"],
+    vix_age_seconds: float | None,
 ) -> dict[str, Any]:
     overlay: dict[str, Any] = {
         "enabled": True,
@@ -341,6 +479,18 @@ def _build_bg_overlay(
         return overlay
 
     vix = _finite_float(snapshot.vix)
+    suppressed_reason: str | None = None
+    if freshness_status == "stale":
+        suppressed_reason = "stale_chain"
+    elif vix is None:
+        suppressed_reason = "missing_vix"
+    elif vix_age_seconds is not None and vix_age_seconds > _STALE_VIX_MAX_AGE_SECONDS:
+        suppressed_reason = "stale_vix"
+
+    if suppressed_reason is not None:
+        overlay["suppressed_reason"] = suppressed_reason
+        return overlay
+
     buckets = cfg.strategy.vix_width_buckets
     if vix is not None and vix > 0.0 and buckets:
         try:
@@ -382,7 +532,8 @@ def _build_bg_overlay(
             overlay["picks"][side] = summary
             overlay["call_pick" if side == "CALL" else "put_pick"] = summary
         except Exception as exc:
-            errors[side] = str(exc)
+            log.warning("bg_overlay_selection_failed", side=side, error_type=type(exc).__name__)
+            errors[side] = "selection_unavailable"
 
     if errors:
         overlay["errors"] = errors
@@ -422,8 +573,18 @@ def compute_fly_surface(
     include_bg_overlay: bool = True,
     bg_config: AppConfig | None = None,
     risk_free_rate: float = 0.045,
+    now_utc: dt.datetime | None = None,
 ) -> FlySurfacePayload:
     """Compute the full (side, width, center) butterfly surface for a snapshot."""
+    if now_utc is None:
+        ref_now = dt.datetime.now(dt.timezone.utc)
+    elif now_utc.tzinfo is None:
+        ref_now = now_utc.replace(tzinfo=dt.timezone.utc)
+    else:
+        ref_now = now_utc.astimezone(dt.timezone.utc)
+
+    chain_age_seconds, vix_age_seconds, freshness_status = _compute_freshness(snapshot, ref_now)
+
     spot = _safe_float(snapshot.spot, 0.0)
     vix = _finite_float(snapshot.vix)
     open_spot = _finite_float(snapshot.open_spot)
@@ -439,6 +600,8 @@ def compute_fly_surface(
         t_years=t_years,
         risk_free_rate=risk_free_rate,
         active_radius=active_radius,
+        iv_unit=snapshot.iv_unit,
+        available_greeks=snapshot.available_greeks,
     )
 
     all_strikes = sorted(set(calls_by_strike.keys()) | set(puts_by_strike.keys()))
@@ -492,10 +655,36 @@ def compute_fly_surface(
                 spread = max(0.0, ask - bid)
                 pct_width = (debit / width) * 100.0
                 max_profit = (width - debit) * 100.0
-                risk = debit * 100.0
-                rr_raw = (width - debit) / debit if debit > 0.001 else None
-                lower_be = lower + debit
-                upper_be = upper - debit
+                is_actionable = (debit > _NON_ECON_EPS) and (debit < width - _NON_ECON_EPS)
+                root = _resolve_cell_root(
+                    lower_leg.symbol,
+                    center_leg.symbol,
+                    upper_leg.symbol,
+                    snapshot.underlying,
+                )
+
+                if is_actionable:
+                    risk = debit * 100.0
+                    rr_raw = (width - debit) / debit if debit > 0.001 else None
+                    lower_be: float | None = lower + debit
+                    upper_be: float | None = upper - debit
+                    is_ten_pct = 0.0 < debit <= 0.10 * width + 1e-9
+                    tos_order: str | None = format_tos_order(
+                        root,
+                        snapshot.expiration,
+                        lower,
+                        center,
+                        upper,
+                        side,
+                        debit,
+                    )
+                else:
+                    risk = 0.0 if debit <= _NON_ECON_EPS else debit * 100.0
+                    rr_raw = None
+                    lower_be = None
+                    upper_be = None
+                    is_ten_pct = False
+                    tos_order = None
 
                 delta = lower_leg.delta - 2.0 * center_leg.delta + upper_leg.delta
                 gamma = lower_leg.gamma - 2.0 * center_leg.gamma + upper_leg.gamma
@@ -506,7 +695,6 @@ def compute_fly_surface(
                     if center_leg.sigma is not None and center_leg.sigma > 0.0
                     else None
                 )
-                is_ten_pct = 0.0 < debit <= 0.10 * width + 1e-9
 
                 cell = FlyCell(
                     side=side,
@@ -533,32 +721,32 @@ def compute_fly_surface(
                     mispricing_z=None,
                     is_ten_pct_rule=is_ten_pct,
                     is_bg_pick=False,
-                    tos_order=format_tos_order(
-                        snapshot.underlying,
-                        snapshot.expiration,
-                        lower,
-                        center,
-                        upper,
-                        side,
-                        debit,
-                    ),
+                    tos_order=tos_order,
+                    is_actionable=is_actionable,
+                    root=root,
+                    lower_symbol=lower_leg.symbol,
+                    center_symbol=center_leg.symbol,
+                    upper_symbol=upper_leg.symbol,
                 )
                 row_cells.append(cell)
 
             _apply_mispricing_z(row_cells)
 
             for cell in row_cells:
-                cell.score = _compute_convexity_score(
-                    side=side,
-                    center=cell.center,
-                    spot=spot,
-                    width=width,
-                    debit=cell.debit,
-                    spread=cell.spread,
-                    rr=cell.rr,
-                    expected_move_1s=expected_move_1s,
-                    mispricing_z=cell.mispricing_z,
-                )
+                if cell.is_actionable:
+                    cell.score = _compute_convexity_score(
+                        side=side,
+                        center=cell.center,
+                        spot=spot,
+                        width=width,
+                        debit=cell.debit,
+                        spread=cell.spread,
+                        rr=cell.rr,
+                        expected_move_1s=expected_move_1s,
+                        mispricing_z=cell.mispricing_z,
+                    )
+                else:
+                    cell.score = 1
                 cell.debit = round(cell.debit, 4)
                 cell.ask = round(cell.ask, 4)
                 cell.bid = round(cell.bid, 4)
@@ -567,8 +755,8 @@ def compute_fly_surface(
                 cell.max_profit = round(cell.max_profit, 2)
                 cell.risk = round(cell.risk, 2)
                 cell.rr = round(cell.rr, 2) if cell.rr is not None else None
-                cell.lower_be = round(cell.lower_be, 2)
-                cell.upper_be = round(cell.upper_be, 2)
+                cell.lower_be = round(cell.lower_be, 2) if cell.lower_be is not None else None
+                cell.upper_be = round(cell.upper_be, 2) if cell.upper_be is not None else None
                 cell.delta = round(cell.delta, 6)
                 cell.gamma = round(cell.gamma, 6)
                 cell.theta = round(cell.theta, 6)
@@ -581,6 +769,8 @@ def compute_fly_surface(
             snapshot=snapshot,
             cfg=cfg,
             cells_by_side=cells_by_side,
+            freshness_status=freshness_status,
+            vix_age_seconds=vix_age_seconds,
         )
     else:
         overlay = {
@@ -634,4 +824,11 @@ def compute_fly_surface(
         calls=calls_dict,
         puts=puts_dict,
         butterfly_guy_overlay=overlay,
+        vix_timestamp=(
+            snapshot.vix_timestamp.isoformat() if snapshot.vix_timestamp is not None else None
+        ),
+        chain_age_seconds=chain_age_seconds,
+        vix_age_seconds=vix_age_seconds,
+        freshness_status=freshness_status,
+        is_live_mode=bool(snapshot.is_live),
     )
