@@ -831,4 +831,6 @@ def compute_fly_surface(
         vix_age_seconds=vix_age_seconds,
         freshness_status=freshness_status,
         is_live_mode=bool(snapshot.is_live),
+        t_years=round(t_years, 8),
+        risk_free_rate=round(float(risk_free_rate), 6),
     )

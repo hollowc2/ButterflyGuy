@@ -6,12 +6,19 @@ import {
   ScrubberRenderer,
   buildTosOrder,
   computeBatmanSummary,
+  flyCurrentPnlAtPrice,
   flyPnlAtPrice,
   getCell,
 } from "./canvas_renderer.js";
 
 const DEFAULT_WIDTHS = "10,15,20,25,30,35,40,45,50";
 const VALUE_MODE_KEYS = ["debit", "pct_width", "rr", "score", "mispricing", "spread"];
+const ALIGNMENT_KEYS = ["standard", "mirror_50", "mirror_10"];
+const ALIGNMENT_LABELS = {
+  standard: "Standard (10→50 / 10→50)",
+  mirror_50: "50↔50 (wide inside)",
+  mirror_10: "10↔10 (narrow inside)",
+};
 const MODE_META = {
   debit: {
     label: "Long/Debit",
@@ -97,6 +104,8 @@ const state = {
   template: "default",
   side: "both",
   view: "horizontal",
+  widthAlignment: "standard",
+  showCurrentCurve: true,
   batmanEnabled: false,
   qty: 1,
   bgOverlay: true,
@@ -104,11 +113,15 @@ const state = {
   valueMode: "debit",
   strikeRange: 150,
 
-  // Contract-bound pinned Batman legs:
+  // Contract-bound pinned Batman / Replay legs:
   // { source, expiration, root, side, width, center, lower, upper,
-  //   lower_symbol, center_symbol, upper_symbol, debit, tos_order, is_actionable, available }
+  //   lower_symbol, center_symbol, upper_symbol, debit, entryDebit, entryBid, entryAsk,
+  //   entrySpot, entryTimeEt, entryTimestamp, entryFrameIdx, entryMinutesFromOpen,
+  //   currentDebit, currentBid, currentAsk, currentSpread, currentDelta, currentGamma,
+  //   currentTheta, currentVega, currentIv, iv, tos_order, is_actionable, available }
   pinnedCall: null,
   pinnedPut: null,
+  pnlHistory: [],
   hovered: null,
   hoverClientX: 0,
   hoverClientY: 0,
@@ -163,8 +176,10 @@ const el = {
   templateSelect: document.getElementById("template-select"),
   sideControl: document.getElementById("side-control"),
   viewControl: document.getElementById("view-control"),
+  alignmentControl: document.getElementById("alignment-control"),
   batmanToggle: document.getElementById("batman-toggle"),
   qtySelect: document.getElementById("qty-select"),
+  currentCurveToggle: document.getElementById("current-curve-toggle"),
   bgOverlayToggle: document.getElementById("bg-overlay-toggle"),
   tenPctMaskToggle: document.getElementById("ten-pct-mask-toggle"),
   valueModeSelect: document.getElementById("value-mode-select"),
@@ -172,6 +187,28 @@ const el = {
   strikeRangeSlider: document.getElementById("strike-range-slider"),
   strikeRangeVal: document.getElementById("strike-range-val"),
   legendBox: document.getElementById("legend-box"),
+
+  replayPerfGroup: document.getElementById("replay-perf-group"),
+  rpStatusPill: document.getElementById("rp-status-pill"),
+  rpQtyTag: document.getElementById("rp-qty-tag"),
+  rpEmpty: document.getElementById("rp-empty"),
+  rpBody: document.getElementById("rp-body"),
+  rpEntryMeta: document.getElementById("rp-entry-meta"),
+  rpPnlDollars: document.getElementById("rp-pnl-dollars"),
+  rpPnlPct: document.getElementById("rp-pnl-pct"),
+  rpMarkSub: document.getElementById("rp-mark-sub"),
+  rpSparkline: document.getElementById("rp-sparkline"),
+  rpLegs: document.getElementById("rp-legs"),
+  rpPeak: document.getElementById("rp-peak"),
+  rpDd: document.getElementById("rp-dd"),
+  rpLiq: document.getElementById("rp-liq"),
+  rpPctMax: document.getElementById("rp-pct-max"),
+  rpSpotChg: document.getElementById("rp-spot-chg"),
+  rpToCenter: document.getElementById("rp-to-center"),
+  rpGreeks: document.getElementById("rp-greeks"),
+  rpNote: document.getElementById("rp-note"),
+  rpResetEntryBtn: document.getElementById("rp-reset-entry-btn"),
+  rpClearBtn: document.getElementById("rp-clear-btn"),
 
   batmanQtyTag: document.getElementById("batman-qty-tag"),
   batmanCallDesc: document.getElementById("batman-call-desc"),
@@ -398,6 +435,10 @@ function getFreshnessMeta(surface) {
 }
 
 function createPinFromCell(cell, surface) {
+  const frameMin = state.isLive
+    ? null
+    : Number(state.timeline?.frames?.[state.frameIdx]?.minutes_from_open ?? 0);
+  const entryDebit = Number(cell.debit);
   return {
     source: surface?.source || state.source,
     expiration: surface?.expiration || (state.isLive ? state.liveExpiration : state.replayExpiration),
@@ -410,7 +451,25 @@ function createPinFromCell(cell, surface) {
     lower_symbol: cell.lower_symbol || "",
     center_symbol: cell.center_symbol || "",
     upper_symbol: cell.upper_symbol || "",
-    debit: Number(cell.debit),
+    debit: entryDebit,
+    entryDebit,
+    entryBid: Number(cell.bid ?? 0),
+    entryAsk: Number(cell.ask ?? 0),
+    entrySpot: Number(surface?.spot),
+    entryTimeEt: surface?.time_et || "",
+    entryTimestamp: surface?.timestamp || "",
+    entryFrameIdx: state.isLive ? null : state.frameIdx,
+    entryMinutesFromOpen: Number.isFinite(frameMin) ? frameMin : null,
+    currentDebit: entryDebit,
+    currentBid: Number(cell.bid ?? 0),
+    currentAsk: Number(cell.ask ?? 0),
+    currentSpread: Number(cell.spread ?? 0),
+    currentDelta: Number(cell.delta ?? 0),
+    currentGamma: Number(cell.gamma ?? 0),
+    currentTheta: Number(cell.theta ?? 0),
+    currentVega: Number(cell.vega ?? 0),
+    currentIv: cell.iv ?? null,
+    iv: cell.iv ?? null,
     tos_order: cell.tos_order || "",
     is_actionable: cell.is_actionable !== false,
     available: true,
@@ -419,6 +478,53 @@ function createPinFromCell(cell, surface) {
 
 function symbolChanged(a, b) {
   return Boolean(a && b && a !== b);
+}
+
+function getPositionEntryFrameIdx() {
+  const legs = [state.pinnedCall, state.pinnedPut].filter(Boolean);
+  const idxs = legs
+    .map((l) => l.entryFrameIdx)
+    .filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+    .map(Number);
+  return idxs.length ? Math.max(...idxs) : null;
+}
+
+function recordReplayHistoryPoint(surface) {
+  if (state.isLive || !surface) return;
+  const legs = [state.pinnedCall, state.pinnedPut].filter(Boolean);
+  if (!legs.length) return;
+  if (legs.some((l) => l.available === false)) return;
+
+  const entryFrameIdx = getPositionEntryFrameIdx();
+  if (entryFrameIdx !== null && state.frameIdx < entryFrameIdx) return;
+
+  const legPnl = (leg) => {
+    if (!leg) return 0;
+    const basis = Number(leg.entryDebit ?? leg.debit);
+    const cur = Number(leg.currentDebit ?? leg.debit);
+    if (!Number.isFinite(basis) || !Number.isFinite(cur)) return 0;
+    return (cur - basis) * 100;
+  };
+
+  const callPerUnitPnl = legPnl(state.pinnedCall);
+  const putPerUnitPnl = legPnl(state.pinnedPut);
+  const point = {
+    idx: state.frameIdx,
+    time_et: surface.time_et || "",
+    minutes_from_open: Number(state.timeline?.frames?.[state.frameIdx]?.minutes_from_open ?? 0),
+    spot: Number(surface.spot),
+    perUnitPnl: callPerUnitPnl + putPerUnitPnl,
+    callPerUnitPnl,
+    putPerUnitPnl,
+  };
+
+  const existing = state.pnlHistory.findIndex((p) => p.idx === point.idx);
+  if (existing >= 0) {
+    state.pnlHistory[existing] = point;
+  } else {
+    state.pnlHistory.push(point);
+    state.pnlHistory.sort((a, b) => a.idx - b.idx);
+  }
 }
 
 function reconcilePinsWithSurface(surface) {
@@ -432,12 +538,45 @@ function reconcilePinsWithSurface(surface) {
       return null;
     }
     const cell = getCell(surface, side, pin.width, pin.center);
-    const unavailable =
+    const quoteMissing =
       !cell ||
       symbolChanged(pin.lower_symbol, cell.lower_symbol) ||
       symbolChanged(pin.center_symbol, cell.center_symbol) ||
-      symbolChanged(pin.upper_symbol, cell.upper_symbol) ||
-      cell.is_actionable === false;
+      symbolChanged(pin.upper_symbol, cell.upper_symbol);
+
+    if (!state.isLive) {
+      if (quoteMissing) {
+        return {
+          ...pin,
+          available: false,
+        };
+      }
+      const lockedEntryDebit = Number(pin.entryDebit ?? pin.debit);
+      return {
+        ...pin,
+        root: cell.root || pin.root,
+        lower_symbol: cell.lower_symbol || pin.lower_symbol,
+        center_symbol: cell.center_symbol || pin.center_symbol,
+        upper_symbol: cell.upper_symbol || pin.upper_symbol,
+        debit: lockedEntryDebit,
+        entryDebit: lockedEntryDebit,
+        currentDebit: Number(cell.debit),
+        currentBid: Number(cell.bid ?? 0),
+        currentAsk: Number(cell.ask ?? 0),
+        currentSpread: Number(cell.spread ?? 0),
+        currentDelta: Number(cell.delta ?? 0),
+        currentGamma: Number(cell.gamma ?? 0),
+        currentTheta: Number(cell.theta ?? 0),
+        currentVega: Number(cell.vega ?? 0),
+        currentIv: cell.iv ?? pin.currentIv ?? null,
+        iv: cell.iv ?? pin.iv ?? null,
+        tos_order: cell.tos_order || "",
+        is_actionable: cell.is_actionable !== false,
+        available: true,
+      };
+    }
+
+    const unavailable = quoteMissing || cell.is_actionable === false;
     if (unavailable) {
       return {
         ...pin,
@@ -445,13 +584,25 @@ function reconcilePinsWithSurface(surface) {
         available: false,
       };
     }
+    const liveDebit = Number(cell.debit);
     return {
       ...pin,
       root: cell.root || pin.root,
       lower_symbol: cell.lower_symbol || pin.lower_symbol,
       center_symbol: cell.center_symbol || pin.center_symbol,
       upper_symbol: cell.upper_symbol || pin.upper_symbol,
-      debit: Number(cell.debit),
+      debit: liveDebit,
+      entryDebit: liveDebit,
+      currentDebit: liveDebit,
+      currentBid: Number(cell.bid ?? 0),
+      currentAsk: Number(cell.ask ?? 0),
+      currentSpread: Number(cell.spread ?? 0),
+      currentDelta: Number(cell.delta ?? 0),
+      currentGamma: Number(cell.gamma ?? 0),
+      currentTheta: Number(cell.theta ?? 0),
+      currentVega: Number(cell.vega ?? 0),
+      currentIv: cell.iv ?? null,
+      iv: cell.iv ?? null,
       tos_order: cell.tos_order || "",
       is_actionable: true,
       available: true,
@@ -462,7 +613,10 @@ function reconcilePinsWithSurface(surface) {
   state.pinnedPut = reconcileOne(state.pinnedPut, "PUT");
 
   if (clearedCount > 0) {
+    state.pnlHistory = [];
     showToast("Cleared pinned leg(s) after source or expiration change.");
+  } else if (!state.isLive) {
+    recordReplayHistoryPoint(surface);
   }
 }
 
@@ -508,19 +662,296 @@ function renderLegend() {
   }
 }
 
+function formatSignedDollars(v) {
+  if (v === null || v === undefined || !Number.isFinite(Number(v))) return "—";
+  const n = Math.round(Number(v));
+  if (n > 0) return `+$${n.toLocaleString("en-US")}`;
+  if (n < 0) return `-$${Math.abs(n).toLocaleString("en-US")}`;
+  return "$0";
+}
+
+function formatElapsedMinutes(mins) {
+  const m = Math.round(Number(mins));
+  if (!Number.isFinite(m)) return "";
+  if (m < 0) return "Pre-entry";
+  if (m < 60) return `+${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem > 0 ? `+${h}h ${rem}m` : `+${h}h`;
+}
+
+function buildReplaySparklineSvg(history, currentIdx, qty = 1) {
+  const W = 220;
+  const H = 44;
+  const padX = 6;
+  const padY = 5;
+  const plotW = W - padX * 2;
+  const plotH = H - padY * 2;
+
+  if (!Array.isArray(history) || history.length === 0) {
+    return `<line x1="${padX}" y1="${H / 2}" x2="${W - padX}" y2="${H / 2}" stroke="rgba(148,163,184,0.3)" stroke-width="1" stroke-dasharray="3 3"/>`;
+  }
+
+  if (history.length < 2) {
+    const val = (history[0].perUnitPnl || 0) * qty;
+    const dotColor = val >= 0 ? "#34d399" : "#f87171";
+    return `
+      <line x1="${padX}" y1="${H / 2}" x2="${W - padX}" y2="${H / 2}" stroke="rgba(148,163,184,0.35)" stroke-width="1" stroke-dasharray="3 3"/>
+      <circle cx="${padX + 6}" cy="${H / 2}" r="3" fill="${dotColor}" stroke="#f8fafc" stroke-width="1"/>
+      <text x="${W / 2 + 6}" y="${H / 2 + 3}" text-anchor="middle" fill="#64748b" font-size="9" font-family="ui-monospace, monospace">Step or play to chart P&amp;L</text>
+    `;
+  }
+
+  const minIdx = history[0].idx;
+  const maxIdx = history[history.length - 1].idx;
+  const idxSpan = Math.max(1, maxIdx - minIdx);
+  const toX = (idx) => padX + ((idx - minIdx) / idxSpan) * plotW;
+
+  const vals = history.map((p) => (p.perUnitPnl || 0) * qty);
+  let minY = Math.min(0, ...vals);
+  let maxY = Math.max(0, ...vals);
+  if (maxY - minY < 10) {
+    minY -= 25;
+    maxY += 25;
+  } else {
+    const pad = (maxY - minY) * 0.14;
+    minY -= pad;
+    maxY += pad;
+  }
+  const toY = (v) => padY + ((maxY - v) / (maxY - minY)) * plotH;
+  const zeroY = toY(0);
+
+  const pts = history.map((p, i) => `${toX(p.idx).toFixed(1)},${toY(vals[i]).toFixed(1)}`).join(" ");
+  const polyPts = `${toX(history[0].idx).toFixed(1)},${zeroY.toFixed(1)} ${pts} ${toX(history[history.length - 1].idx).toFixed(1)},${zeroY.toFixed(1)}`;
+  const curPointIdx = history.findIndex((p) => p.idx === currentIdx);
+  const dotHtml =
+    curPointIdx >= 0
+      ? `<circle cx="${toX(history[curPointIdx].idx).toFixed(1)}" cy="${toY(vals[curPointIdx]).toFixed(1)}" r="3.2" fill="${vals[curPointIdx] >= 0 ? "#34d399" : "#f87171"}" stroke="#f8fafc" stroke-width="1.2"/>`
+      : "";
+
+  return `
+    <defs>
+      <clipPath id="rp-clip-pos"><rect x="0" y="0" width="${W}" height="${zeroY.toFixed(1)}"/></clipPath>
+      <clipPath id="rp-clip-neg"><rect x="0" y="${zeroY.toFixed(1)}" width="${W}" height="${(H - zeroY).toFixed(1)}"/></clipPath>
+    </defs>
+    <polygon points="${polyPts}" fill="rgba(16, 185, 129, 0.28)" clip-path="url(#rp-clip-pos)"/>
+    <polygon points="${polyPts}" fill="rgba(239, 68, 68, 0.28)" clip-path="url(#rp-clip-neg)"/>
+    <line x1="${padX}" y1="${zeroY.toFixed(1)}" x2="${W - padX}" y2="${zeroY.toFixed(1)}" stroke="rgba(148,163,184,0.45)" stroke-width="1" stroke-dasharray="3 3"/>
+    <polyline points="${pts}" fill="none" stroke="#e2e8f0" stroke-width="1.5" stroke-linejoin="round"/>
+    ${dotHtml}
+  `;
+}
+
+function renderReplayPerf() {
+  el.replayPerfGroup.hidden = state.isLive;
+  if (state.isLive) return;
+
+  el.rpQtyTag.textContent = `x${state.qty}`;
+  const legs = [state.pinnedCall, state.pinnedPut].filter(Boolean);
+  if (!legs.length) {
+    el.rpStatusPill.textContent = "IDLE";
+    el.rpStatusPill.className = "rp-status-pill";
+    el.rpEmpty.hidden = false;
+    el.rpBody.hidden = true;
+    return;
+  }
+
+  el.rpEmpty.hidden = true;
+  el.rpBody.hidden = false;
+
+  const entryFrameIdx = getPositionEntryFrameIdx();
+  const isPreEntry = entryFrameIdx !== null && state.frameIdx < entryFrameIdx;
+  const isOutOfRange = legs.some((l) => l.available === false);
+
+  if (isOutOfRange) {
+    el.rpStatusPill.textContent = "MISSING";
+    el.rpStatusPill.className = "rp-status-pill is-warn";
+  } else if (isPreEntry) {
+    el.rpStatusPill.textContent = "PRE-ENTRY";
+    el.rpStatusPill.className = "rp-status-pill is-pre";
+  } else {
+    el.rpStatusPill.textContent = "TRACKING";
+    el.rpStatusPill.className = "rp-status-pill is-tracking";
+  }
+
+  // Anchor meta from latest entry leg
+  const anchorLeg =
+    legs.reduce((best, cur) =>
+      (cur.entryFrameIdx ?? -1) >= (best.entryFrameIdx ?? -1) ? cur : best,
+    ) || legs[0];
+  const curMin = Number(state.timeline?.frames?.[state.frameIdx]?.minutes_from_open);
+  const entryMin = Number(anchorLeg.entryMinutesFromOpen);
+  const elapsedText = isPreEntry
+    ? "Pre-entry"
+    : Number.isFinite(curMin) && Number.isFinite(entryMin)
+      ? formatElapsedMinutes(curMin - entryMin)
+      : "";
+  const entryClock = anchorLeg.entryTimeEt ? anchorLeg.entryTimeEt.slice(0, 5) : "--:--";
+  const entrySpotTxt = Number.isFinite(Number(anchorLeg.entrySpot))
+    ? fmtPrice(anchorLeg.entrySpot, 1)
+    : "—";
+  el.rpEntryMeta.textContent = `Entry ${entryClock} ET · SPX ${entrySpotTxt}${elapsedText ? ` · ${elapsedText}` : ""}`;
+
+  const summary = computeBatmanSummary(state.pinnedCall, state.pinnedPut, state.qty, {
+    isReplay: true,
+  });
+
+  if (summary && summary.valid && summary.currentPnlDollars !== null) {
+    const pnl = summary.currentPnlDollars;
+    el.rpPnlDollars.textContent = formatSignedDollars(pnl);
+    el.rpPnlDollars.className = `rp-pnl-val ${pnl > 0 ? "txt-green" : pnl < 0 ? "txt-red" : ""}`;
+
+    const pctTxt =
+      summary.currentPnlPct !== null
+        ? `${summary.currentPnlPct >= 0 ? "+" : ""}${summary.currentPnlPct.toFixed(1)}%`
+        : "—";
+    el.rpPnlPct.textContent = pctTxt;
+    el.rpPnlPct.className = `rp-pnl-pct ${pnl > 0 ? "is-pos" : pnl < 0 ? "is-neg" : ""}`;
+
+    const bidPart =
+      summary.currentBidPer !== null ? ` · Bid $${summary.currentBidPer.toFixed(2)}` : "";
+    el.rpMarkSub.textContent = `Entry $${summary.netDebitPer.toFixed(2)} → Now $${summary.currentDebitPer.toFixed(2)}${bidPart}`;
+  } else {
+    el.rpPnlDollars.textContent = "—";
+    el.rpPnlDollars.className = "rp-pnl-val";
+    el.rpPnlPct.textContent = "—";
+    el.rpPnlPct.className = "rp-pnl-pct";
+    el.rpMarkSub.textContent = "Quote unavailable at current frame";
+  }
+
+  el.rpSparkline.innerHTML = buildReplaySparklineSvg(state.pnlHistory, state.frameIdx, state.qty);
+
+  // Per-leg rows
+  el.rpLegs.innerHTML = legs
+    .map((leg) => {
+      const isCall = leg.side === "CALL";
+      const badgeCls = isCall ? "leg-call" : "leg-put";
+      const badgeTxt = isCall ? "C" : "P";
+      const basis = Number(leg.entryDebit ?? leg.debit);
+      const cur = Number(leg.currentDebit ?? leg.debit);
+      const legPnl =
+        leg.available !== false && Number.isFinite(basis) && Number.isFinite(cur)
+          ? (cur - basis) * 100 * state.qty
+          : null;
+      const pnlCls = legPnl === null ? "" : legPnl > 0 ? "txt-green" : legPnl < 0 ? "txt-red" : "";
+      return `
+        <div class="rp-leg-row">
+          <span class="rp-leg-left">
+            <span class="leg-badge ${badgeCls}">${badgeTxt}</span>
+            <span>${fmtStrike(leg.lower)}/${fmtStrike(leg.center)}/${fmtStrike(leg.upper)} (${basis.toFixed(2)}→${leg.available === false ? "N/A" : cur.toFixed(2)})</span>
+          </span>
+          <span class="rp-leg-pnl ${pnlCls}">${formatSignedDollars(legPnl)}</span>
+        </div>
+      `;
+    })
+    .join("");
+
+  // Stats grid
+  const histVals = state.pnlHistory.map((p) => (p.perUnitPnl || 0) * state.qty);
+  if (histVals.length) {
+    const peak = Math.max(...histVals);
+    let runningPeak = histVals[0];
+    let maxDd = 0;
+    for (const v of histVals) {
+      if (v > runningPeak) runningPeak = v;
+      const dd = runningPeak - v;
+      if (dd > maxDd) maxDd = dd;
+    }
+    el.rpPeak.textContent = formatSignedDollars(peak);
+    el.rpPeak.className = peak > 0 ? "txt-green" : peak < 0 ? "txt-red" : "";
+    el.rpDd.textContent = maxDd > 0 ? `-$${Math.round(maxDd).toLocaleString("en-US")}` : "$0";
+    el.rpDd.className = maxDd > 0 ? "txt-red" : "";
+  } else {
+    el.rpPeak.textContent = "—";
+    el.rpPeak.className = "";
+    el.rpDd.textContent = "—";
+    el.rpDd.className = "";
+  }
+
+  if (summary && summary.valid && summary.liqPnlDollars !== null) {
+    el.rpLiq.textContent = formatSignedDollars(summary.liqPnlDollars);
+    el.rpLiq.className =
+      summary.liqPnlDollars > 0 ? "txt-green" : summary.liqPnlDollars < 0 ? "txt-red" : "";
+  } else {
+    el.rpLiq.textContent = "—";
+    el.rpLiq.className = "";
+  }
+
+  if (summary && summary.valid && summary.currentPnlDollars !== null && summary.maxProfit > 0) {
+    const pctMax = (summary.currentPnlDollars / summary.maxProfit) * 100;
+    el.rpPctMax.textContent = `${pctMax >= 0 ? "+" : ""}${pctMax.toFixed(1)}%`;
+    el.rpPctMax.className = pctMax > 0 ? "txt-green" : pctMax < 0 ? "txt-red" : "";
+  } else {
+    el.rpPctMax.textContent = "—";
+    el.rpPctMax.className = "";
+  }
+
+  const curSpot = Number(state.surface?.spot);
+  const entrySpot = Number(anchorLeg.entrySpot);
+  if (Number.isFinite(curSpot) && Number.isFinite(entrySpot)) {
+    const ds = curSpot - entrySpot;
+    el.rpSpotChg.textContent = fmtSigned(ds, 1);
+    el.rpSpotChg.className = ds >= 0 ? "txt-green" : "txt-red";
+  } else {
+    el.rpSpotChg.textContent = "—";
+    el.rpSpotChg.className = "";
+  }
+
+  if (Number.isFinite(curSpot) && legs.length) {
+    const nearest = legs.reduce((best, cur) =>
+      Math.abs(curSpot - Number(cur.center)) < Math.abs(curSpot - Number(best.center)) ? cur : best,
+    );
+    el.rpToCenter.textContent = fmtSigned(curSpot - Number(nearest.center), 1);
+  } else {
+    el.rpToCenter.textContent = "—";
+  }
+
+  const netDelta = legs.reduce((acc, l) => acc + Number(l.currentDelta ?? 0), 0) * state.qty;
+  const netGamma = legs.reduce((acc, l) => acc + Number(l.currentGamma ?? 0), 0) * state.qty;
+  const netTheta = legs.reduce((acc, l) => acc + Number(l.currentTheta ?? 0), 0) * state.qty;
+  const netVega = legs.reduce((acc, l) => acc + Number(l.currentVega ?? 0), 0) * state.qty;
+  el.rpGreeks.innerHTML = `
+    <span>Δ ${netDelta.toFixed(2)}</span>
+    <span>Γ ${netGamma.toFixed(3)}</span>
+    <span>Θ ${netTheta.toFixed(2)}</span>
+    <span>ν ${netVega.toFixed(2)}</span>
+  `;
+
+  if (isOutOfRange) {
+    el.rpNote.hidden = false;
+    el.rpNote.textContent =
+      "One or more pinned legs are outside the current strike range or missing quotes at this frame.";
+  } else if (isPreEntry) {
+    el.rpNote.hidden = false;
+    el.rpNote.textContent =
+      "Viewing a frame before your entry time. Scrub forward or click Mark @ Now to re-anchor.";
+  } else {
+    el.rpNote.hidden = true;
+  }
+
+  el.rpResetEntryBtn.disabled = isOutOfRange || !state.surface;
+}
+
 function renderBatmanSidebar() {
   el.batmanQtyTag.textContent = `x${state.qty}`;
+  const isReplay = !state.isLive;
   if (state.pinnedCall) {
-    const unavail = state.pinnedCall.available === false || state.pinnedCall.is_actionable === false;
-    el.batmanCallDesc.textContent = `${fmtStrike(state.pinnedCall.lower)}/${fmtStrike(state.pinnedCall.center)}/${fmtStrike(state.pinnedCall.upper)} @${Number(state.pinnedCall.debit).toFixed(2)}${unavail ? " (N/A)" : ""}`;
+    const unavail =
+      state.pinnedCall.available === false ||
+      (!isReplay && state.pinnedCall.is_actionable === false);
+    const basis = Number(state.pinnedCall.entryDebit ?? state.pinnedCall.debit);
+    el.batmanCallDesc.textContent = `${fmtStrike(state.pinnedCall.lower)}/${fmtStrike(state.pinnedCall.center)}/${fmtStrike(state.pinnedCall.upper)} @${basis.toFixed(2)}${unavail ? " (N/A)" : ""}`;
     el.batmanCallDesc.classList.toggle("leg-unavailable", unavail);
   } else {
     el.batmanCallDesc.textContent = "Click a call fly";
     el.batmanCallDesc.classList.remove("leg-unavailable");
   }
   if (state.pinnedPut) {
-    const unavail = state.pinnedPut.available === false || state.pinnedPut.is_actionable === false;
-    el.batmanPutDesc.textContent = `${fmtStrike(state.pinnedPut.lower)}/${fmtStrike(state.pinnedPut.center)}/${fmtStrike(state.pinnedPut.upper)} @${Number(state.pinnedPut.debit).toFixed(2)}${unavail ? " (N/A)" : ""}`;
+    const unavail =
+      state.pinnedPut.available === false ||
+      (!isReplay && state.pinnedPut.is_actionable === false);
+    const basis = Number(state.pinnedPut.entryDebit ?? state.pinnedPut.debit);
+    el.batmanPutDesc.textContent = `${fmtStrike(state.pinnedPut.lower)}/${fmtStrike(state.pinnedPut.center)}/${fmtStrike(state.pinnedPut.upper)} @${basis.toFixed(2)}${unavail ? " (N/A)" : ""}`;
     el.batmanPutDesc.classList.toggle("leg-unavailable", unavail);
   } else {
     el.batmanPutDesc.textContent = "Click a put fly";
@@ -528,7 +959,7 @@ function renderBatmanSidebar() {
   }
 
   const hasPins = Boolean(state.pinnedCall || state.pinnedPut);
-  const summary = computeBatmanSummary(state.pinnedCall, state.pinnedPut, state.qty);
+  const summary = computeBatmanSummary(state.pinnedCall, state.pinnedPut, state.qty, { isReplay });
   const callCanCopy =
     !state.pinnedCall ||
     (state.pinnedCall.available !== false &&
@@ -653,27 +1084,35 @@ function renderHeader() {
   el.jumpLowBtn.disabled = state.isLive || state.timeline?.low_idx === null || state.timeline?.low_idx === undefined;
 }
 
+function renderHeatmap() {
+  heatmap.render({
+    surface: state.surface,
+    side: state.side,
+    view: state.view,
+    widthAlignment: state.widthAlignment,
+    valueMode: state.valueMode,
+    batmanEnabled: state.batmanEnabled,
+    bgOverlay: state.bgOverlay,
+    maskTenPct: state.maskTenPct,
+    showCurrentCurve: state.showCurrentCurve,
+    isLive: state.isLive,
+    qty: state.qty,
+    pinnedCall: state.pinnedCall,
+    pinnedPut: state.pinnedPut,
+    hovered: state.hovered,
+  });
+}
+
 function renderAll() {
   renderHeader();
+  renderReplayPerf();
   renderBatmanSidebar();
   scrubber.render({
     timeline: state.timeline,
     currentIdx: state.frameIdx,
     isLive: state.isLive,
   });
-  heatmap.render({
-    surface: state.surface,
-    side: state.side,
-    view: state.view,
-    valueMode: state.valueMode,
-    batmanEnabled: state.batmanEnabled,
-    bgOverlay: state.bgOverlay,
-    maskTenPct: state.maskTenPct,
-    qty: state.qty,
-    pinnedCall: state.pinnedCall,
-    pinnedPut: state.pinnedPut,
-    hovered: state.hovered,
-  });
+  renderHeatmap();
   if (state.hovered?.type === "cell") {
     updateHoverCard(state.hovered, state.hoverClientX, state.hoverClientY);
   }
@@ -681,7 +1120,7 @@ function renderAll() {
 
 /* ---------- Floating Hover Inspector Card ---------- */
 
-function buildPayoffSvg(cell, spot) {
+function buildPayoffSvg(cell, spot, surface = null, showCurrentCurve = false) {
   const W = 236;
   const H = 58;
   const padX = 8;
@@ -698,14 +1137,26 @@ function buildPayoffSvg(cell, spot) {
 
   const samples = [lo, Number(cell.lower), c, Number(cell.upper), hi];
   const pnls = samples.map((p) => flyPnlAtPrice(cell, p, 1));
-  const minY = Math.min(0, ...pnls);
-  const maxY = Math.max(10, ...pnls);
+  const curSamples = [];
+  if (showCurrentCurve && surface) {
+    const nCur = 28;
+    for (let i = 0; i <= nCur; i++) {
+      const p = lo + (i / nCur) * (hi - lo);
+      curSamples.push([p, flyCurrentPnlAtPrice(cell, p, surface, 1)]);
+    }
+  }
+  const allVals = [...pnls, ...curSamples.map(([, v]) => v)];
+  const minY = Math.min(0, ...allVals);
+  const maxY = Math.max(10, ...allVals);
   const ySpan = Math.max(10, maxY - minY);
   const toY = (v) => padY + ((maxY - v) / ySpan) * plotH;
   const zeroY = toY(0);
 
   const pts = samples.map((p, i) => `${toX(p).toFixed(1)},${toY(pnls[i]).toFixed(1)}`).join(" ");
   const polyPts = `${toX(lo).toFixed(1)},${zeroY.toFixed(1)} ${pts} ${toX(hi).toFixed(1)},${zeroY.toFixed(1)}`;
+  const curPolyline = curSamples.length
+    ? `<polyline points="${curSamples.map(([p, v]) => `${toX(p).toFixed(1)},${toY(v).toFixed(1)}`).join(" ")}" fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-linejoin="round"/>`
+    : "";
   const spotX = spot !== null && spot !== undefined ? toX(Number(spot)) : null;
   const spotLine =
     spotX !== null && spotX >= padX && spotX <= W - padX
@@ -723,6 +1174,7 @@ function buildPayoffSvg(cell, spot) {
       <polygon points="${polyPts}" fill="rgba(239, 68, 68, 0.32)" clip-path="url(#${uid}-neg)"/>
       <line x1="${padX}" y1="${zeroY.toFixed(1)}" x2="${W - padX}" y2="${zeroY.toFixed(1)}" stroke="rgba(148,163,184,0.45)" stroke-width="1"/>
       <polyline points="${pts}" fill="none" stroke="#e2e8f0" stroke-width="1.4" stroke-linejoin="round"/>
+      ${curPolyline}
       ${spotLine}
     </svg>
   `;
@@ -784,7 +1236,7 @@ function updateHoverCard(hit, clientX, clientY) {
       <span class="hc-strikes">${fmtStrike(c.lower)} / ${fmtStrike(c.center)} / ${fmtStrike(c.upper)}</span>
       ${bgPill}
     </div>
-    <div class="hc-svg-wrap">${buildPayoffSvg(c, state.surface?.spot)}</div>
+    <div class="hc-svg-wrap">${buildPayoffSvg(c, state.surface?.spot, state.surface, state.showCurrentCurve)}</div>
     <div class="hc-greeks">
       <span>Δ ${Number(c.delta ?? 0).toFixed(3)}</span>
       <span>Γ ${Number(c.gamma ?? 0).toFixed(4)}</span>
@@ -1284,8 +1736,12 @@ function syncControlUi() {
   for (const btn of el.viewControl.querySelectorAll(".seg-btn")) {
     btn.classList.toggle("active", btn.dataset.view === state.view);
   }
+  for (const btn of el.alignmentControl.querySelectorAll(".seg-btn")) {
+    btn.classList.toggle("active", btn.dataset.alignment === state.widthAlignment);
+  }
   el.batmanToggle.checked = state.batmanEnabled;
   el.qtySelect.value = String(state.qty);
+  el.currentCurveToggle.checked = state.showCurrentCurve;
   el.bgOverlayToggle.checked = state.bgOverlay;
   el.tenPctMaskToggle.checked = state.maskTenPct;
   el.valueModeSelect.value = state.valueMode;
@@ -1308,9 +1764,37 @@ function applyTemplate(templateId) {
   }
 }
 
+function resetReplayEntry() {
+  if (state.isLive || !state.surface) return;
+  const frameMin = Number(state.timeline?.frames?.[state.frameIdx]?.minutes_from_open ?? 0);
+  const reanchor = (pin) => {
+    if (!pin || pin.available === false) return pin;
+    const basis = Number(pin.currentDebit ?? pin.debit);
+    return {
+      ...pin,
+      debit: basis,
+      entryDebit: basis,
+      entryBid: Number(pin.currentBid ?? pin.entryBid ?? 0),
+      entryAsk: Number(pin.currentAsk ?? pin.entryAsk ?? 0),
+      entrySpot: Number(state.surface.spot),
+      entryTimeEt: state.surface.time_et || "",
+      entryTimestamp: state.surface.timestamp || "",
+      entryFrameIdx: state.frameIdx,
+      entryMinutesFromOpen: Number.isFinite(frameMin) ? frameMin : null,
+    };
+  };
+  state.pinnedCall = reanchor(state.pinnedCall);
+  state.pinnedPut = reanchor(state.pinnedPut);
+  state.pnlHistory = [];
+  recordReplayHistoryPoint(state.surface);
+  renderAll();
+  showToast("Re-anchored replay entry at current frame.");
+}
+
 function clearBatman() {
   state.pinnedCall = null;
   state.pinnedPut = null;
+  state.pnlHistory = [];
   renderAll();
   showToast("Cleared pinned Batman legs.");
 }
@@ -1361,6 +1845,7 @@ function bindEvents() {
     state.liveExpiration = "";
     state.pinnedCall = null;
     state.pinnedPut = null;
+    state.pnlHistory = [];
     loadSessions(state.source);
   });
 
@@ -1374,6 +1859,7 @@ function bindEvents() {
     state.frameIdx = 0;
     state.pinnedCall = null;
     state.pinnedPut = null;
+    state.pnlHistory = [];
     loadTimeline(state.sessionDate);
   });
 
@@ -1463,19 +1949,7 @@ function bindEvents() {
       el.surfaceCanvas.style.cursor = "pointer";
       state.hovered = null;
       el.hoverCard.hidden = true;
-      heatmap.render({
-        surface: state.surface,
-        side: state.side,
-        view: state.view,
-        valueMode: state.valueMode,
-        batmanEnabled: state.batmanEnabled,
-        bgOverlay: state.bgOverlay,
-        maskTenPct: state.maskTenPct,
-        qty: state.qty,
-        pinnedCall: state.pinnedCall,
-        pinnedPut: state.pinnedPut,
-        hovered: null,
-      });
+      renderHeatmap();
       return;
     }
 
@@ -1496,38 +1970,14 @@ function bindEvents() {
     }
 
     if (changed) {
-      heatmap.render({
-        surface: state.surface,
-        side: state.side,
-        view: state.view,
-        valueMode: state.valueMode,
-        batmanEnabled: state.batmanEnabled,
-        bgOverlay: state.bgOverlay,
-        maskTenPct: state.maskTenPct,
-        qty: state.qty,
-        pinnedCall: state.pinnedCall,
-        pinnedPut: state.pinnedPut,
-        hovered: state.hovered,
-      });
+      renderHeatmap();
     }
   });
 
   el.surfaceCanvas.addEventListener("mouseleave", () => {
     state.hovered = null;
     el.hoverCard.hidden = true;
-    heatmap.render({
-      surface: state.surface,
-      side: state.side,
-      view: state.view,
-      valueMode: state.valueMode,
-      batmanEnabled: state.batmanEnabled,
-      bgOverlay: state.bgOverlay,
-      maskTenPct: state.maskTenPct,
-      qty: state.qty,
-      pinnedCall: state.pinnedCall,
-      pinnedPut: state.pinnedPut,
-      hovered: null,
-    });
+    renderHeatmap();
   });
 
   el.surfaceCanvas.addEventListener("click", async (ev) => {
@@ -1548,6 +1998,10 @@ function bindEvents() {
         } else if (c.side === "PUT" && state.pinnedPut?.center === c.center && state.pinnedPut?.width === c.width) {
           state.pinnedPut = null;
         }
+        state.pnlHistory = [];
+        if (!state.isLive && (state.pinnedCall || state.pinnedPut)) {
+          recordReplayHistoryPoint(state.surface);
+        }
         renderAll();
         showToast(`Unpinned ${c.side} ${fmtStrike(c.lower)}/${fmtStrike(c.center)}/${fmtStrike(c.upper)}`);
         return;
@@ -1558,14 +2012,27 @@ function bindEvents() {
         return;
       }
 
-      // Pin contract-bound leg for Batman builder
-      const pin = createPinFromCell(c, state.surface);
-      if (c.side === "CALL") {
-        state.pinnedCall = pin;
-      } else {
-        state.pinnedPut = pin;
+      const existingPin = c.side === "CALL" ? state.pinnedCall : state.pinnedPut;
+      const isSamePinnedCell =
+        !state.isLive &&
+        existingPin &&
+        Number(existingPin.width) === Number(c.width) &&
+        Number(existingPin.center) === Number(c.center);
+
+      if (!isSamePinnedCell) {
+        // Pin contract-bound leg for Batman & replay tracker
+        const pin = createPinFromCell(c, state.surface);
+        if (c.side === "CALL") {
+          state.pinnedCall = pin;
+        } else {
+          state.pinnedPut = pin;
+        }
+        if (!state.isLive) {
+          state.pnlHistory = [];
+          recordReplayHistoryPoint(state.surface);
+        }
+        renderAll();
       }
-      renderAll();
 
       const tos = buildTosOrder(c, state.qty, c.root || state.surface?.underlying || "SPX");
       if (!tos) {
@@ -1596,6 +2063,14 @@ function bindEvents() {
     renderAll();
   });
 
+  el.alignmentControl.addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".seg-btn");
+    if (!btn) return;
+    state.widthAlignment = btn.dataset.alignment;
+    syncControlUi();
+    renderAll();
+  });
+
   el.batmanToggle.addEventListener("change", () => {
     state.batmanEnabled = el.batmanToggle.checked;
     renderAll();
@@ -1603,6 +2078,11 @@ function bindEvents() {
 
   el.qtySelect.addEventListener("change", () => {
     state.qty = Math.max(1, parseInt(el.qtySelect.value, 10) || 1);
+    renderAll();
+  });
+
+  el.currentCurveToggle.addEventListener("change", () => {
+    state.showCurrentCurve = el.currentCurveToggle.checked;
     renderAll();
   });
 
@@ -1632,6 +2112,8 @@ function bindEvents() {
     }, 120);
   });
 
+  el.rpResetEntryBtn.addEventListener("click", resetReplayEntry);
+  el.rpClearBtn.addEventListener("click", clearBatman);
   el.bmCopyBtn.addEventListener("click", copyBatmanCombined);
   el.bmClearBtn.addEventListener("click", clearBatman);
 
@@ -1676,6 +2158,13 @@ function bindEvents() {
       state.view = state.view === "horizontal" ? "vertical" : "horizontal";
       syncControlUi();
       renderAll();
+    } else if (ev.key === "a" || ev.key === "A") {
+      const curIdx = ALIGNMENT_KEYS.indexOf(state.widthAlignment);
+      const next = ALIGNMENT_KEYS[(curIdx + 1) % ALIGNMENT_KEYS.length];
+      state.widthAlignment = next;
+      syncControlUi();
+      renderAll();
+      showToast(`Alignment: ${ALIGNMENT_LABELS[next] || next}`);
     } else if (ev.key === "h" || ev.key === "H") {
       if (state.timeline?.high_idx !== null && state.timeline?.high_idx !== undefined) {
         stopPlayback();

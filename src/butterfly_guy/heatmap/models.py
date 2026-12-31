@@ -233,6 +233,8 @@ class FlySurfacePayload:
     vix_age_seconds: float | None = None
     freshness_status: Literal["live", "delayed", "stale", "closed", "replay"] = "replay"
     is_live_mode: bool = False
+    t_years: float | None = None
+    risk_free_rate: float = 0.045
     value_modes: list[dict[str, str]] = field(
         default_factory=lambda: [dict(m) for m in VALUE_MODES]
     )

@@ -1004,3 +1004,51 @@ def test_overlay_suppressed_on_stale_chain_and_stale_vix_and_sanitizes_errors() 
         assert call.args == ("bg_overlay_selection_failed",)
         assert call.kwargs["error_type"] == "RuntimeError"
         assert "super-secret-value" not in repr(call)
+
+
+def test_payload_includes_t_years_and_risk_free_rate() -> None:
+    quotes = [
+        _make_quote(5990.0, "CALL", 15.0, 15.4, mark=15.2, iv=0.18),
+        _make_quote(6000.0, "CALL", 9.0, 9.4, mark=9.2, iv=0.18),
+        _make_quote(6010.0, "CALL", 4.0, 4.4, mark=4.2, iv=0.18),
+    ]
+    morning = _snapshot(
+        quotes,
+        spot=6000.0,
+        vix=16.0,
+        ts_et=dt.datetime(2026, 12, 30, 10, 0, tzinfo=EASTERN),
+    )
+    afternoon = _snapshot(
+        quotes,
+        spot=6000.0,
+        vix=16.0,
+        ts_et=dt.datetime(2026, 12, 30, 15, 0, tzinfo=EASTERN),
+    )
+    after_close = _snapshot(
+        quotes,
+        spot=6000.0,
+        vix=16.0,
+        ts_et=dt.datetime(2026, 12, 30, 16, 15, tzinfo=EASTERN),
+    )
+
+    p_am = compute_fly_surface(
+        morning, widths=(10,), strike_range=20.0, include_bg_overlay=False, risk_free_rate=0.05
+    )
+    p_pm = compute_fly_surface(
+        afternoon, widths=(10,), strike_range=20.0, include_bg_overlay=False, risk_free_rate=0.05
+    )
+    p_eod = compute_fly_surface(
+        after_close, widths=(10,), strike_range=20.0, include_bg_overlay=False, risk_free_rate=0.05
+    )
+
+    assert p_am.t_years is not None and p_am.t_years > 0.0
+    assert p_pm.t_years is not None and p_pm.t_years > 0.0
+    assert p_am.t_years > p_pm.t_years
+    assert p_eod.t_years == pytest.approx(round(MIN_T_YEARS, 8), abs=1e-9)
+    assert p_am.risk_free_rate == pytest.approx(0.05)
+
+    for payload in (p_am, p_pm, p_eod):
+        raw = json.dumps(payload.to_dict(), allow_nan=False)
+        parsed = json.loads(raw)
+        assert "t_years" in parsed and parsed["t_years"] > 0
+        assert "risk_free_rate" in parsed and parsed["risk_free_rate"] == pytest.approx(0.05)

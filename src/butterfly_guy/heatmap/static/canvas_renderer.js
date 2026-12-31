@@ -205,32 +205,241 @@ export function buildTosOrder(cell, qty = 1, underlying = "SPX") {
   return order;
 }
 
+const MIN_T_YEARS = 1 / (365 * 24 * 60);
+
 /**
- * Compute butterfly expiration P&L per share at underlying price `price`.
+ * Return the ordered wing widths for a heatmap panel based on alignment mode.
+ * Never mutates the input array.
+ */
+export function getPanelWidths(widths, side, alignment = "standard") {
+  const list = Array.isArray(widths) ? [...widths] : [];
+  const isPut = String(side || "").toUpperCase() === "PUT";
+  if (alignment === "mirror_50") {
+    return isPut ? list.reverse() : list;
+  }
+  if (alignment === "mirror_10") {
+    return isPut ? list : list.reverse();
+  }
+  return list;
+}
+
+/**
+ * Standard normal CDF via Abramowitz & Stegun 7.1.26 erf approximation.
+ */
+export function normCdf(x) {
+  const v = Number(x);
+  if (!Number.isFinite(v)) return v > 0 ? 1 : v < 0 ? 0 : 0.5;
+  if (v < -8) return 0;
+  if (v > 8) return 1;
+  const sign = v < 0 ? -1 : 1;
+  const z = Math.abs(v) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * z);
+  const a1 = 0.254829592;
+  const a2 = -0.284496736;
+  const a3 = 1.421413741;
+  const a4 = -1.453152027;
+  const a5 = 1.061405429;
+  const erf = 1 - (((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t) * Math.exp(-z * z);
+  return 0.5 * (1 + sign * erf);
+}
+
+/**
+ * European Black-Scholes option price (call or put).
+ */
+export function bsOptionPrice(S, K, T, r, sigma, side = "CALL") {
+  const s = Number(S);
+  const k = Number(K);
+  const t = Number(T);
+  const rate = Number.isFinite(Number(r)) ? Number(r) : 0;
+  const vol = Number(sigma);
+  const isPut = String(side || "").toUpperCase() === "PUT";
+
+  if (!Number.isFinite(s) || !Number.isFinite(k) || s <= 0 || k <= 0) {
+    return 0;
+  }
+  if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(vol) || vol <= 0) {
+    return isPut ? Math.max(0, k - s) : Math.max(0, s - k);
+  }
+  const sqrtT = Math.sqrt(t);
+  const volSqrtT = vol * sqrtT;
+  const d1 = (Math.log(s / k) + (rate + 0.5 * vol * vol) * t) / volSqrtT;
+  const d2 = d1 - volSqrtT;
+  const df = Math.exp(-rate * t);
+  if (isPut) {
+    return Math.max(0, k * df * normCdf(-d2) - s * normCdf(-d1));
+  }
+  return Math.max(0, s * normCdf(d1) - k * df * normCdf(d2));
+}
+
+/**
+ * Theoretical Black-Scholes value of a balanced long butterfly, clamped to [0, width].
+ */
+export function bsFlyValue(S, lower, center, upper, T, r, sigma, side = "CALL") {
+  const l = bsOptionPrice(S, lower, T, r, sigma, side);
+  const c = bsOptionPrice(S, center, T, r, sigma, side);
+  const u = bsOptionPrice(S, upper, T, r, sigma, side);
+  const width = Math.max(0, Number(center) - Number(lower));
+  return clamp(l - 2 * c + u, 0, width);
+}
+
+/**
+ * Resolve remaining time to expiration (in years) from a surface payload.
+ */
+export function resolveTimeToExpiryYears(surface) {
+  const direct = Number(surface?.t_years);
+  if (Number.isFinite(direct) && direct > 0) {
+    return Math.max(MIN_T_YEARS, direct);
+  }
+  const dte = Math.max(0, Number(surface?.dte) || 0);
+  const timeEt = typeof surface?.time_et === "string" ? surface.time_et : "";
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(timeEt);
+  if (m) {
+    const h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    const sec = m[3] ? parseInt(m[3], 10) : 0;
+    if (Number.isFinite(h) && Number.isFinite(min) && Number.isFinite(sec)) {
+      const secOfDay = h * 3600 + min * 60 + sec;
+      const closeSec = 16 * 3600;
+      const remSec = dte * 86400 + (closeSec - secOfDay);
+      return Math.max(MIN_T_YEARS, remSec / (365 * 86400));
+    }
+  }
+  if (dte > 0) {
+    return Math.max(MIN_T_YEARS, dte / 365);
+  }
+  return MIN_T_YEARS;
+}
+
+/**
+ * Format time-to-expiry years as a compact human-readable label (e.g. "3h 15m").
+ */
+export function formatRemainingTime(tYears) {
+  const t = Number(tYears);
+  if (!Number.isFinite(t) || t <= 0) return "0m";
+  const totalMins = Math.max(0, Math.round(t * 365 * 24 * 60));
+  if (totalMins >= 1440) {
+    const d = Math.floor(totalMins / 1440);
+    const h = Math.floor((totalMins % 1440) / 60);
+    return h > 0 ? `${d}d ${h}h` : `${d}d`;
+  }
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return `${m}m`;
+}
+
+/**
+ * Resolve decimal implied volatility for a butterfly leg from percent IV or VIX fallback.
+ */
+export function resolveLegSigma(leg, surface) {
+  for (const raw of [leg?.currentIv, leg?.iv]) {
+    if (raw === null || raw === undefined) continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) {
+      return clamp(n / 100, 0.01, 5.0);
+    }
+  }
+  const vix = surface?.vix !== null && surface?.vix !== undefined ? Number(surface.vix) : NaN;
+  if (Number.isFinite(vix) && vix > 0) {
+    return clamp(vix / 100, 0.01, 5.0);
+  }
+  return 0.16;
+}
+
+/**
+ * Spot-mark calibrated Black-Scholes estimated current (T+0) value of a butterfly.
+ */
+export function flyCurrentValueAtPrice(leg, price, surface) {
+  if (!leg) return 0;
+  const lower = Number(leg.lower);
+  const center = Number(leg.center);
+  const upper = Number(leg.upper);
+  const width = Math.max(0, Number(leg.width ?? center - lower));
+  const side = String(leg.side || "").toUpperCase() === "PUT" ? "PUT" : "CALL";
+  const T = resolveTimeToExpiryYears(surface);
+  const rRaw = Number(surface?.risk_free_rate);
+  const r = Number.isFinite(rRaw) ? rRaw : 0.045;
+  const sigma = resolveLegSigma(leg, surface);
+  const raw = bsFlyValue(price, lower, center, upper, T, r, sigma, side);
+
+  const spot = Number(surface?.spot);
+  const currentMarkRaw =
+    leg.currentDebit !== undefined && leg.currentDebit !== null ? leg.currentDebit : leg.debit;
+  const currentMark =
+    currentMarkRaw === null || currentMarkRaw === undefined ? NaN : Number(currentMarkRaw);
+
+  if (Number.isFinite(spot) && spot > 0 && Number.isFinite(currentMark)) {
+    const rawAtSpot = bsFlyValue(spot, lower, center, upper, T, r, sigma, side);
+    const residual = clamp(currentMark, 0, width) - rawAtSpot;
+    const calWidth = Math.max(width, spot * sigma * Math.sqrt(Math.max(T, 1e-6)));
+    const dist = (Number(price) - spot) / calWidth;
+    const weight = Math.exp(-0.5 * dist * dist);
+    return clamp(raw + residual * weight, 0, width);
+  }
+  return raw;
+}
+
+/**
+ * Estimated current (T+0) dollar P&L of a butterfly relative to entryDebit (or debit).
+ */
+export function flyCurrentPnlAtPrice(leg, price, surface, qty = 1) {
+  if (!leg) return 0;
+  const basis = Number(leg.entryDebit !== undefined ? leg.entryDebit : leg.debit);
+  return (flyCurrentValueAtPrice(leg, price, surface) - basis) * 100 * qty;
+}
+
+/**
+ * Compute butterfly expiration P&L in dollars at underlying price `price`.
  */
 export function flyPnlAtPrice(cell, price, qty = 1) {
   if (!cell) return 0;
   const w = Number(cell.width);
   const c = Number(cell.center);
-  const debit = Number(cell.debit);
+  const debit = Number(cell.entryDebit !== undefined ? cell.entryDebit : cell.debit);
   const intrinsic = Math.max(0, w - Math.abs(price - c));
   return (intrinsic - debit) * 100 * qty;
 }
 
 /**
- * Compute exact combined Batman summary stats (max profit, risk, net debit).
- * Marks summary invalid (valid: false) if any pinned leg is unavailable or non-actionable.
+ * Compute exact combined Batman summary stats (max profit, risk, net debit, current mark P&L).
+ * In replay mode, held legs remain valid even when current mark drops to 0.00 (is_actionable=false).
  */
-export function computeBatmanSummary(callCell, putCell, qty = 1) {
+export function computeBatmanSummary(callCell, putCell, qty = 1, { isReplay = false } = {}) {
   const q = Math.max(1, Math.round(Number(qty) || 1));
   if (!callCell && !putCell) return null;
 
-  const callInvalid = Boolean(
-    callCell && (callCell.available === false || callCell.is_actionable === false),
-  );
-  const putInvalid = Boolean(
-    putCell && (putCell.available === false || putCell.is_actionable === false),
-  );
+  const entryBasis = (leg) => {
+    const raw = leg.entryDebit !== undefined ? leg.entryDebit : leg.debit;
+    return raw === null || raw === undefined ? NaN : Number(raw);
+  };
+  const currentMark = (leg) => {
+    const raw = leg.currentDebit !== undefined ? leg.currentDebit : leg.debit;
+    return raw === null || raw === undefined ? NaN : Number(raw);
+  };
+  const currentBid = (leg) => {
+    const raw = leg.currentBid !== undefined ? leg.currentBid : leg.bid;
+    return raw === null || raw === undefined ? NaN : Number(raw);
+  };
+
+  const callEntry = callCell ? entryBasis(callCell) : 0;
+  const putEntry = putCell ? entryBasis(putCell) : 0;
+
+  const isInvalidReplayLeg = (leg, basis) =>
+    Boolean(
+      leg &&
+        (leg.available === false ||
+          !Number.isFinite(basis) ||
+          basis <= 0 ||
+          basis >= Number(leg.width)),
+    );
+
+  const callInvalid = isReplay
+    ? isInvalidReplayLeg(callCell, callEntry)
+    : Boolean(callCell && (callCell.available === false || callCell.is_actionable === false));
+  const putInvalid = isReplay
+    ? isInvalidReplayLeg(putCell, putEntry)
+    : Boolean(putCell && (putCell.available === false || putCell.is_actionable === false));
+
   if (callInvalid || putInvalid) {
     return {
       qty: q,
@@ -241,11 +450,16 @@ export function computeBatmanSummary(callCell, putCell, qty = 1) {
       minPnl: null,
       risk: null,
       maxRisk: null,
+      currentDebitPer: null,
+      currentDebitDollars: null,
+      currentPnlDollars: null,
+      currentPnlPct: null,
+      currentBidPer: null,
+      liqPnlDollars: null,
     };
   }
 
-  const netDebitPer =
-    (callCell ? Number(callCell.debit) : 0) + (putCell ? Number(putCell.debit) : 0);
+  const netDebitPer = (callCell ? callEntry : 0) + (putCell ? putEntry : 0);
   const netDebitDollars = netDebitPer * 100 * q;
 
   // Critical prices where piecewise-linear P&L attains extrema
@@ -269,6 +483,24 @@ export function computeBatmanSummary(callCell, putCell, qty = 1) {
 
   const risk = Math.max(0, -minPnl);
 
+  const legs = [callCell, putCell].filter(Boolean);
+  const curMarks = legs.map(currentMark);
+  const allMarksFinite = curMarks.every((v) => Number.isFinite(v));
+  const currentDebitPer = allMarksFinite ? curMarks.reduce((a, b) => a + b, 0) : null;
+  const currentDebitDollars = currentDebitPer !== null ? currentDebitPer * 100 * q : null;
+  const currentPnlDollars =
+    currentDebitPer !== null ? (currentDebitPer - netDebitPer) * 100 * q : null;
+  const currentPnlPct =
+    currentDebitPer !== null && netDebitPer > 0
+      ? ((currentDebitPer - netDebitPer) / netDebitPer) * 100
+      : null;
+
+  const curBids = legs.map(currentBid);
+  const allBidsFinite = curBids.every((v) => Number.isFinite(v));
+  const currentBidPer = allBidsFinite ? curBids.reduce((a, b) => a + b, 0) : null;
+  const liqPnlDollars =
+    currentBidPer !== null ? (currentBidPer - netDebitPer) * 100 * q : null;
+
   return {
     qty: q,
     valid: true,
@@ -278,6 +510,12 @@ export function computeBatmanSummary(callCell, putCell, qty = 1) {
     minPnl,
     risk,
     maxRisk: risk,
+    currentDebitPer,
+    currentDebitDollars,
+    currentPnlDollars,
+    currentPnlPct,
+    currentBidPer,
+    liqPnlDollars,
   };
 }
 
@@ -466,10 +704,13 @@ export class HeatmapRenderer {
       surface,
       side = "both",
       view = "horizontal",
+      widthAlignment = "standard",
       valueMode = "debit",
       batmanEnabled = false,
       bgOverlay = true,
       maskTenPct = false,
+      showCurrentCurve = true,
+      isLive = false,
       qty = 1,
       pinnedCall = null,
       pinnedPut = null,
@@ -497,7 +738,7 @@ export class HeatmapRenderer {
       return;
     }
 
-    const showBatmanStrip = side === "both" || batmanEnabled;
+    const showBatmanStrip = side === "both" || batmanEnabled || Boolean(pinnedCall || pinnedPut);
     const showCalls = side === "call" || side === "both" || batmanEnabled;
     const showPuts = side === "put" || side === "both" || batmanEnabled;
 
@@ -507,9 +748,12 @@ export class HeatmapRenderer {
         showCalls,
         showPuts,
         showBatmanStrip,
+        widthAlignment,
         valueMode,
         bgOverlay,
         maskTenPct,
+        showCurrentCurve,
+        isLive,
         qty,
         pinnedCall,
         pinnedPut,
@@ -521,9 +765,12 @@ export class HeatmapRenderer {
         showCalls,
         showPuts,
         showBatmanStrip,
+        widthAlignment,
         valueMode,
         bgOverlay,
         maskTenPct,
+        showCurrentCurve,
+        isLive,
         qty,
         pinnedCall,
         pinnedPut,
@@ -543,9 +790,12 @@ export class HeatmapRenderer {
       showCalls,
       showPuts,
       showBatmanStrip,
+      widthAlignment = "standard",
       valueMode,
       bgOverlay,
       maskTenPct,
+      showCurrentCurve = true,
+      isLive = false,
       qty,
       pinnedCall,
       pinnedPut,
@@ -609,8 +859,14 @@ export class HeatmapRenderer {
     );
 
     const panels = [];
-    if (callRect) panels.push(callRect);
-    if (putRect) panels.push(putRect);
+    if (callRect) {
+      callRect.widths = getPanelWidths(widths, "CALL", widthAlignment);
+      panels.push(callRect);
+    }
+    if (putRect) {
+      putRect.widths = getPanelWidths(widths, "PUT", widthAlignment);
+      panels.push(putRect);
+    }
 
     this.layout = {
       view: "horizontal",
@@ -666,8 +922,9 @@ export class HeatmapRenderer {
       }
 
       // Draw width labels on BOTH left and right gutters
+      const panelWidths = panel.widths || widths;
       for (let r = 0; r < nRows; r++) {
-        const wVal = widths[r];
+        const wVal = panelWidths[r];
         const y = panel.y + r * rowH;
         const isActiveVix = activeWidthsSet.has(Number(wVal));
 
@@ -698,7 +955,7 @@ export class HeatmapRenderer {
       ctx.textBaseline = "middle";
 
       for (let r = 0; r < nRows; r++) {
-        const wVal = widths[r];
+        const wVal = panelWidths[r];
         const y = panel.y + r * rowH;
         for (let c = 0; c < nCols; c++) {
           const strike = strikes[c];
@@ -806,7 +1063,7 @@ export class HeatmapRenderer {
 
           // Exact hovered cell bright outline
           if (hovered.side === panel.side) {
-            const hr = widths.findIndex((w) => Number(w) === Number(hovered.width));
+            const hr = panelWidths.findIndex((w) => Number(w) === Number(hovered.width));
             if (hr >= 0) {
               const hy = panel.y + hr * rowH;
               ctx.strokeStyle = "#ffffff";
@@ -829,6 +1086,8 @@ export class HeatmapRenderer {
         pinnedPut,
         qty,
         sigmaCols,
+        showCurrentCurve,
+        isLive,
       });
     }
 
@@ -928,9 +1187,12 @@ export class HeatmapRenderer {
       showCalls,
       showPuts,
       showBatmanStrip,
+      widthAlignment = "standard",
       valueMode,
       bgOverlay,
       maskTenPct,
+      showCurrentCurve = true,
+      isLive = false,
       qty,
       pinnedCall,
       pinnedPut,
@@ -968,7 +1230,16 @@ export class HeatmapRenderer {
 
     const panels = [];
     if (showCalls) {
-      panels.push({ x: leftGutter, y: gridTop, w: panelW, h: gridH, side: "CALL", colW, rowH });
+      panels.push({
+        x: leftGutter,
+        y: gridTop,
+        w: panelW,
+        h: gridH,
+        side: "CALL",
+        colW,
+        rowH,
+        widths: getPanelWidths(widths, "CALL", widthAlignment),
+      });
     }
     if (showPuts) {
       panels.push({
@@ -979,6 +1250,7 @@ export class HeatmapRenderer {
         side: "PUT",
         colW,
         rowH,
+        widths: getPanelWidths(widths, "PUT", widthAlignment),
       });
     }
 
@@ -1031,8 +1303,9 @@ export class HeatmapRenderer {
         10,
       );
 
+      const panelWidths = panel.widths || widths;
       for (let c = 0; c < nCols; c++) {
-        const wVal = widths[c];
+        const wVal = panelWidths[c];
         const x = panel.x + c * colW;
         const isActiveVix = activeWidthsSet.has(Number(wVal));
         if (isActiveVix) {
@@ -1052,7 +1325,7 @@ export class HeatmapRenderer {
         const strike = strikes[r];
         const y = panel.y + r * rowH;
         for (let c = 0; c < nCols; c++) {
-          const wVal = widths[c];
+          const wVal = panelWidths[c];
           const x = panel.x + c * colW;
           const cell = getCell(surface, panel.side, wVal, strike);
 
@@ -1163,6 +1436,8 @@ export class HeatmapRenderer {
         pinnedPut,
         qty,
         sigmaCols: this._computeSigmaColumns(surface, strikes, stripRect.x, stripRect.w / strikes.length),
+        showCurrentCurve,
+        isLive,
       });
     }
   }
@@ -1171,7 +1446,21 @@ export class HeatmapRenderer {
    * Draw Batman expiration payoff strip using piecewise strike interpolation
    * so price coordinates sit dead-center on cells even on sparse strike grids.
    */
-  _drawBatmanStrip(ctx, { rect, surface, strikes, colW, pinnedCall, pinnedPut, qty, sigmaCols }) {
+  _drawBatmanStrip(
+    ctx,
+    {
+      rect,
+      surface,
+      strikes,
+      colW,
+      pinnedCall,
+      pinnedPut,
+      qty,
+      sigmaCols,
+      showCurrentCurve = true,
+      isLive = false,
+    },
+  ) {
     const { x, y, w, h } = rect;
     ctx.fillStyle = "#080c14";
     ctx.fillRect(x, y, w, h);
@@ -1182,7 +1471,7 @@ export class HeatmapRenderer {
     const priceAtX = (px) => axisPosToPrice(px, strikes, x, colW);
     const xAtPrice = (p) => strikeToAxisPos(p, strikes, x, colW);
 
-    const summary = computeBatmanSummary(pinnedCall, pinnedPut, qty);
+    const summary = computeBatmanSummary(pinnedCall, pinnedPut, qty, { isReplay: !isLive });
 
     // Draw subtle σ lines
     if (sigmaCols.lowX !== null) this._drawVerticalSigmaLine(ctx, sigmaCols.lowX, y, y + h);
@@ -1275,6 +1564,7 @@ export class HeatmapRenderer {
     const callPts = [];
     const putPts = [];
     const netPts = [];
+    const netCurrentPts = [];
     let yMin = 0;
     let yMax = 1;
 
@@ -1292,6 +1582,14 @@ export class HeatmapRenderer {
       if (cp > yMax) yMax = cp;
       if (pp < yMin) yMin = pp;
       if (pp > yMax) yMax = pp;
+      if (showCurrentCurve) {
+        const curVal =
+          (pinnedCall ? flyCurrentPnlAtPrice(pinnedCall, p, surface, qty) : 0) +
+          (pinnedPut ? flyCurrentPnlAtPrice(pinnedPut, p, surface, qty) : 0);
+        netCurrentPts.push([px, curVal]);
+        if (curVal < yMin) yMin = curVal;
+        if (curVal > yMax) yMax = curVal;
+      }
     }
 
     // Add gentle vertical headroom
@@ -1354,12 +1652,27 @@ export class HeatmapRenderer {
       ctx.stroke();
     }
 
-    // Combined Batman net curve
+    // Combined Batman net curve (at expiration)
     ctx.strokeStyle = "#f8fafc";
     ctx.lineWidth = 2;
     ctx.beginPath();
     netPts.forEach(([px, np], idx) => (idx ? ctx.lineTo(px, toY(np)) : ctx.moveTo(px, toY(np))));
     ctx.stroke();
+
+    // Estimated current (T+0) curve
+    if (showCurrentCurve && netCurrentPts.length) {
+      ctx.save();
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2.1;
+      ctx.shadowColor = "rgba(56, 189, 248, 0.35)";
+      ctx.shadowBlur = 4;
+      ctx.beginPath();
+      netCurrentPts.forEach(([px, cv], idx) =>
+        idx ? ctx.lineTo(px, toY(cv)) : ctx.moveTo(px, toY(cv)),
+      );
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Spot vertical dashed orange line
     const spotX = xAtPrice(surface.spot);
@@ -1373,26 +1686,106 @@ export class HeatmapRenderer {
       ctx.lineTo(spotX, y + h);
       ctx.stroke();
       ctx.restore();
+
+      // Current P&L marker dot & compact badge at spot
+      if (showCurrentCurve && Number.isFinite(Number(surface.spot))) {
+        const spotCurrentPnl =
+          (pinnedCall ? flyCurrentPnlAtPrice(pinnedCall, Number(surface.spot), surface, qty) : 0) +
+          (pinnedPut ? flyCurrentPnlAtPrice(pinnedPut, Number(surface.spot), surface, qty) : 0);
+        const dotY = toY(spotCurrentPnl);
+
+        ctx.save();
+        ctx.fillStyle = "#38bdf8";
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(spotX, dotY, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        const roundedPnl = Math.round(spotCurrentPnl);
+        const badgeText =
+          roundedPnl > 0
+            ? `+$${roundedPnl.toLocaleString("en-US")}`
+            : roundedPnl < 0
+              ? `-$${Math.abs(roundedPnl).toLocaleString("en-US")}`
+              : "$0";
+        ctx.font = `700 9.5px ${MONO_FONT}`;
+        const bw = ctx.measureText(badgeText).width + 8;
+        const bh = 14;
+        let bx = spotX + 7;
+        if (bx + bw > x + w - 4) bx = spotX - bw - 7;
+        bx = clamp(bx, x + 3, Math.max(x + 3, x + w - bw - 3));
+        const by = clamp(dotY - bh / 2, y + padTop, Math.max(y + padTop, y + h - bh - 3));
+
+        ctx.fillStyle = "rgba(8, 12, 20, 0.9)";
+        ctx.strokeStyle = roundedPnl >= 0 ? "rgba(52, 211, 153, 0.7)" : "rgba(248, 113, 113, 0.7)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = roundedPnl >= 0 ? "#34d399" : "#f87171";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(badgeText, bx + bw / 2, by + bh / 2 + 0.5);
+        ctx.restore();
+      }
     }
 
-    // Left caption
-    ctx.textBaseline = "top";
+    // Left mini-legend (Exp + optional T+0 remaining time)
+    ctx.save();
+    let lx = x + 8;
+    const ly = y + 9;
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(lx + 11, ly);
+    ctx.stroke();
+    lx += 14;
+    ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    ctx.font = `700 9.5px ${SANS_FONT}`;
-    ctx.fillStyle = "#94a3b8";
-    ctx.fillText("One call, one put — same canvas", x + 8, y + 4);
+    ctx.font = `700 9px ${SANS_FONT}`;
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText("Exp", lx, ly + 0.5);
+    lx += ctx.measureText("Exp").width + 10;
+
+    if (showCurrentCurve) {
+      const remLabel = formatRemainingTime(resolveTimeToExpiryYears(surface));
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx + 11, ly);
+      ctx.stroke();
+      lx += 14;
+      ctx.fillStyle = "#7dd3fc";
+      ctx.fillText(`T+0 · ${remLabel}`, lx, ly + 0.5);
+    }
+    ctx.restore();
 
     // Right summary readout + clickable Clear pill
     const parts = [];
     if (pinnedCall) {
       parts.push(
-        `C ${formatStrike(pinnedCall.lower)}/${formatStrike(pinnedCall.center)}/${formatStrike(pinnedCall.upper)} x${qty} @${Number(pinnedCall.debit).toFixed(2)}`,
+        `C ${formatStrike(pinnedCall.lower)}/${formatStrike(pinnedCall.center)}/${formatStrike(pinnedCall.upper)} x${qty} @${Number(pinnedCall.entryDebit ?? pinnedCall.debit).toFixed(2)}`,
       );
     }
     if (pinnedPut) {
       parts.push(
-        `P ${formatStrike(pinnedPut.lower)}/${formatStrike(pinnedPut.center)}/${formatStrike(pinnedPut.upper)} x${qty} @${Number(pinnedPut.debit).toFixed(2)}`,
+        `P ${formatStrike(pinnedPut.lower)}/${formatStrike(pinnedPut.center)}/${formatStrike(pinnedPut.upper)} x${qty} @${Number(pinnedPut.entryDebit ?? pinnedPut.debit).toFixed(2)}`,
       );
+    }
+    if (!isLive && summary.currentPnlDollars !== null) {
+      const np = Math.round(summary.currentPnlDollars);
+      const npStr = np > 0 ? `+$${np}` : np < 0 ? `-$${Math.abs(np)}` : "$0";
+      const pctStr =
+        summary.currentPnlPct !== null
+          ? ` (${summary.currentPnlPct >= 0 ? "+" : ""}${Math.round(summary.currentPnlPct)}%)`
+          : "";
+      parts.push(`Now ${npStr}${pctStr}`);
     }
     const riskStr = summary.risk > 0 ? `-$${Math.round(summary.risk)}` : "$0";
     parts.push(`Net $${Math.round(summary.netDebitDollars)}`);
@@ -1477,11 +1870,12 @@ export class HeatmapRenderer {
           canvasY >= panel.y &&
           canvasY < panel.y + panel.h
         ) {
+          const panelWidths = panel.widths || L.widths;
           const c = Math.floor((canvasX - panel.x) / L.colW);
           const r = Math.floor((canvasY - panel.y) / panel.rowH);
-          if (c < 0 || c >= L.strikes.length || r < 0 || r >= L.widths.length) return null;
+          if (c < 0 || c >= L.strikes.length || r < 0 || r >= panelWidths.length) return null;
           const center = L.strikes[c];
-          const width = L.widths[r];
+          const width = panelWidths[r];
           const cell = getCell(surface, panel.side, width, center);
           if (!cell) return null;
           return { type: "cell", side: panel.side, width, center, cell };
@@ -1495,10 +1889,11 @@ export class HeatmapRenderer {
           canvasY >= panel.y &&
           canvasY < panel.y + panel.h
         ) {
+          const panelWidths = panel.widths || L.widths;
           const c = Math.floor((canvasX - panel.x) / panel.colW);
           const r = Math.floor((canvasY - panel.y) / panel.rowH);
-          if (c < 0 || c >= L.widths.length || r < 0 || r >= L.strikes.length) return null;
-          const width = L.widths[c];
+          if (c < 0 || c >= panelWidths.length || r < 0 || r >= L.strikes.length) return null;
+          const width = panelWidths[c];
           const center = L.strikes[r];
           const cell = getCell(surface, panel.side, width, center);
           if (!cell) return null;

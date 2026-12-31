@@ -339,6 +339,8 @@ async def test_surface_sanitizes_non_finite_and_validates_query() -> None:
         assert payload["spot_change"] is None
         assert payload["vix"] is None
         assert payload["widths"] == [10, 20]
+        assert "t_years" in payload
+        assert "risk_free_rate" in payload
         assert payload["butterfly_guy_overlay"] == {
             "enabled": False,
             "strike_range": 120.0,

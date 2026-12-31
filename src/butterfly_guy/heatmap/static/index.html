@@ -168,6 +168,46 @@
         </div>
 
         <div class="sidebar-scroll">
+          <!-- Replay Performance Tracker -->
+          <div class="ctrl-group" id="replay-perf-group">
+            <div class="ctrl-label-row">
+              <span class="ctrl-label">Replay Performance</span>
+              <span class="rp-meta-tags">
+                <span class="rp-status-pill" id="rp-status-pill">IDLE</span>
+                <span class="batman-qty-tag" id="rp-qty-tag">x1</span>
+              </span>
+            </div>
+            <div class="replay-perf-card" id="replay-perf-card">
+              <div class="rp-empty" id="rp-empty">Click any fly to track replay P&amp;L over time.</div>
+              <div class="rp-body" id="rp-body" hidden>
+                <div class="rp-entry-meta" id="rp-entry-meta">Entry —</div>
+                <div class="rp-hero">
+                  <span class="rp-pnl-val" id="rp-pnl-dollars">$0</span>
+                  <span class="rp-pnl-pct" id="rp-pnl-pct">0.0%</span>
+                </div>
+                <div class="rp-mark-sub" id="rp-mark-sub">—</div>
+                <div class="rp-sparkline-wrap" id="rp-sparkline-wrap">
+                  <svg id="rp-sparkline" viewBox="0 0 220 44" xmlns="http://www.w3.org/2000/svg"></svg>
+                </div>
+                <div class="rp-legs" id="rp-legs"></div>
+                <div class="rp-stats">
+                  <div class="rp-stat"><span>Peak</span><strong id="rp-peak">—</strong></div>
+                  <div class="rp-stat"><span>Max DD</span><strong id="rp-dd">—</strong></div>
+                  <div class="rp-stat"><span>Liq (Bid)</span><strong id="rp-liq">—</strong></div>
+                  <div class="rp-stat"><span>% Max</span><strong id="rp-pct-max">—</strong></div>
+                  <div class="rp-stat"><span>Spot Δ</span><strong id="rp-spot-chg">—</strong></div>
+                  <div class="rp-stat"><span>To Ctr</span><strong id="rp-to-center">—</strong></div>
+                </div>
+                <div class="rp-greeks" id="rp-greeks"></div>
+                <div class="rp-note" id="rp-note" hidden></div>
+                <div class="rp-actions">
+                  <button type="button" id="rp-reset-entry-btn" class="bm-btn bm-btn-primary">Mark @ Now</button>
+                  <button type="button" id="rp-clear-btn" class="bm-btn">Clear</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Template -->
           <div class="ctrl-group">
             <label class="ctrl-label" for="template-select">Template</label>
@@ -198,6 +238,16 @@
             </div>
           </div>
 
+          <!-- Alignment segmented control -->
+          <div class="ctrl-group">
+            <span class="ctrl-label">Alignment</span>
+            <div class="seg-control" id="alignment-control" role="group" aria-label="Width alignment">
+              <button type="button" class="seg-btn active" data-alignment="standard" title="Call 10→50, Put 10→50">Standard</button>
+              <button type="button" class="seg-btn" data-alignment="mirror_50" title="Mirror wide inside: Call 10→50, Put 50→10">50↔50</button>
+              <button type="button" class="seg-btn" data-alignment="mirror_10" title="Mirror narrow inside: Call 50→10, Put 10→50">10↔10</button>
+            </div>
+          </div>
+
           <!-- Toggles -->
           <div class="ctrl-group ctrl-toggles">
             <div class="toggle-row">
@@ -210,6 +260,11 @@
                 <select id="qty-select" class="qty-select"></select>
               </label>
             </div>
+
+            <label class="check-label">
+              <input type="checkbox" id="current-curve-toggle" checked />
+              <span>Est. Current Curve (T+0)</span>
+            </label>
 
             <label class="check-label">
               <input type="checkbox" id="bg-overlay-toggle" checked />
@@ -298,6 +353,7 @@
               <span><kbd>H</kbd>/<kbd>L</kbd> High/Low</span>
               <span><kbd>B</kbd> Batman</span>
               <span><kbd>V</kbd> View</span>
+              <span><kbd>A</kbd> Align</span>
               <span><kbd>1–6</kbd> Mode</span>
             </div>
           </div>
@@ -343,13 +399,16 @@
           <li><strong>Ernie's 10% Rule Mask:</strong> Dims cells that exceed 10% of wing width so compliant asymmetric flies stand out.</li>
           <li><strong>Butterfly Guy Overlay:</strong> Marks active VIX-regime wing widths and outlines the strategy's selected Call/Put butterfly picks with an emerald/gold border and corner marker.</li>
           <li><strong>Batman Payoff Builder:</strong> Click any Call fly and Put fly to pin them on the strike-aligned expiration P&amp;L strip. Combined net P&amp;L, max profit, max risk, and ToS order strings automatically scale by <code>Qty</code>.</li>
+          <li><strong>Replay Performance:</strong> In replay mode, clicking a fly locks its entry debit and tracks live mark P&amp;L, ROI %, peak, max drawdown, bid liquidation P&amp;L, sparkline curve, and Greeks as you play or scrub forward.</li>
+          <li><strong>Estimated Current Curve (T+0):</strong> Cyan Black-Scholes curve calibrated to the current spot mark, overlaid on the expiration tent in both the payoff strip and hover card to show how the curve tightens into expiry.</li>
+          <li><strong>Width Alignment:</strong> Switch between <code>Standard</code> (10→50 / 10→50), <code>50↔50</code> (wide widths meeting at the center), and <code>10↔10</code> (narrow widths meeting at the center).</li>
         </ul>
 
         <h3>Keyboard Shortcuts</h3>
         <p class="modal-shortcuts">
           <kbd>Space</kbd> Play/Pause · <kbd>←</kbd>/<kbd>→</kbd> Step (±1 frame, <kbd>Shift</kbd> ±10) ·
           <kbd>H</kbd>/<kbd>L</kbd> Intraday High/Low · <kbd>B</kbd> Toggle Batman ·
-          <kbd>V</kbd> Toggle Vertical/Horizontal · <kbd>1</kbd>–<kbd>6</kbd> Value mode · <kbd>Esc</kbd> Close modal.
+          <kbd>V</kbd> Toggle Vertical/Horizontal · <kbd>A</kbd> Cycle Alignment · <kbd>1</kbd>–<kbd>6</kbd> Value mode · <kbd>Esc</kbd> Close modal.
         </p>
 
         <p class="modal-note">
