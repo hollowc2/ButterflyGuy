@@ -3,7 +3,7 @@
 - Asset: SPX
 - Cohort label: prospective
 - Prospective start: 2026-10-02
-- Generated: 2027-01-01T02:37:21.261016+00:00
+- Generated: 2027-01-02T02:36:48.761913+00:00
 - Primary result: **stressed_marketable** (corrected midpoint is a comparison baseline only)
 - Registered amendment effective 2026-11-27 (code 156e177113f25ba189ff60bf7b2f2c43c18435f3)
 - Registered amendment effective 2026-12-07 (code 9a93a988c89954bae7bdf1d191c7507f166f2e5e)
