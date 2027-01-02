@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime as dt
+import inspect
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import signal
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 from dotenv import dotenv_values
 from schwab_gateway_sdk.client import GatewayMarketDataClient
@@ -34,11 +36,13 @@ from butterfly_guy.core.metrics import (
 )
 from butterfly_guy.core.time_utils import (
     EASTERN,
+    MARKET_OPEN,
     get_0dte_expiration,
     is_market_open,
     is_trading_day,
     market_close_time,
     now_eastern,
+    now_utc,
     session_date,
 )
 from butterfly_guy.data.collector import OptionChainCollector
@@ -2860,6 +2864,116 @@ def _assert_live_config_supported(
         )
 
 
+ENTRY_LOOP_CLOSED_SLEEP_SECONDS = 30.0
+ENTRY_LOOP_IDLE_SLEEP_SECONDS = 15.0
+ENTRY_WAKEUP_BUFFER_SECONDS = 0.05
+
+
+def _as_utc_aware(value: dt.datetime) -> dt.datetime:
+    return (
+        value.replace(tzinfo=dt.timezone.utc)
+        if value.tzinfo is None
+        else value.astimezone(dt.timezone.utc)
+    )
+
+
+def _check_market_open(at: dt.datetime) -> bool:
+    """Evaluate ``is_market_open`` at ``at`` while supporting zero-arg test mocks."""
+    try:
+        params = inspect.signature(is_market_open).parameters.values()
+    except (TypeError, ValueError):
+        return is_market_open()
+    accepts_positional = any(
+        param.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        )
+        for param in params
+    )
+    if accepts_positional:
+        return is_market_open(at)
+    return is_market_open()
+
+
+def _market_closed_sleep_seconds(
+    now_utc_dt: dt.datetime,
+    entry_settings: Any = None,
+    *,
+    default_seconds: float = ENTRY_LOOP_CLOSED_SLEEP_SECONDS,
+) -> float:
+    """Closed-market sleep for ``entry_loop``, clamped to wake cleanly at market open.
+
+    On trading days within ``default_seconds`` before the 09:30 ET cash open, clamp the
+    sleep to ``until_open + 0.05s`` (capped at ``default_seconds``) so the loop transitions
+    promptly into ``is_market_open() == True`` and an ``entry.start_time`` of ``09:30``
+    never overshoots by up to 30 seconds. Non-trading days and post-close times (including
+    early-close sessions) always return ``default_seconds``.
+    """
+    _ = entry_settings
+    now_aware = _as_utc_aware(now_utc_dt)
+    now_et = now_aware.astimezone(EASTERN)
+    if not is_trading_day(now_et.date()):
+        return default_seconds
+
+    market_open_et = dt.datetime.combine(now_et.date(), MARKET_OPEN, tzinfo=EASTERN)
+    until_open = (market_open_et.astimezone(dt.timezone.utc) - now_aware).total_seconds()
+    if 0.0 < until_open < default_seconds:
+        return min(default_seconds, until_open + ENTRY_WAKEUP_BUFFER_SECONDS)
+    return default_seconds
+
+
+def _entry_loop_sleep_seconds(
+    now_utc_dt: dt.datetime,
+    entry_settings: Any,
+    *,
+    default_seconds: float = ENTRY_LOOP_IDLE_SLEEP_SECONDS,
+    active_trade_open: bool = False,
+    attempt_started_at: dt.datetime | None = None,
+) -> float:
+    """Idle sleep for ``entry_loop``, clamped so wakeup aligns to ``entry.start_time``.
+
+    When no trade is open and ``now_utc_dt`` is within ``default_seconds`` before today's
+    configured ``entry.start_time``, clamp the sleep to ``until_start + 0.05s`` (capped
+    at ``default_seconds``) so the first entry attempt lands cleanly inside the entry
+    window instead of sleeping randomly past ``start_time``.
+
+    If ``attempt_started_at`` was captured before ``entry.start_time`` and ``now_utc_dt``
+    crossed ``entry.start_time`` before returning, sleep only the short wakeup buffer so
+    the loop retries immediately inside the window without spinning on subsequent cycles.
+    """
+    if active_trade_open or entry_settings is None:
+        return default_seconds
+
+    start_time_str = getattr(entry_settings, "start_time", None)
+    tz_name = getattr(entry_settings, "timezone", None)
+    if not isinstance(start_time_str, str) or not isinstance(tz_name, str):
+        return default_seconds
+
+    try:
+        zone = ZoneInfo(tz_name)
+        start_time = dt.time.fromisoformat(start_time_str)
+    except (ValueError, KeyError, TypeError):
+        return default_seconds
+
+    now_aware = _as_utc_aware(now_utc_dt)
+    now_local = now_aware.astimezone(zone)
+    entry_start_local = dt.datetime.combine(now_local.date(), start_time, tzinfo=zone)
+    entry_start_utc = entry_start_local.astimezone(dt.timezone.utc)
+    until_start = (entry_start_utc - now_aware).total_seconds()
+
+    if 0.0 < until_start < default_seconds:
+        return min(default_seconds, until_start + ENTRY_WAKEUP_BUFFER_SECONDS)
+
+    if attempt_started_at is not None:
+        started_aware = _as_utc_aware(attempt_started_at)
+        if started_aware < entry_start_utc <= now_aware:
+            return min(default_seconds, ENTRY_WAKEUP_BUFFER_SECONDS)
+
+    return default_seconds
+
+
 async def entry_loop(
     trade_service: TradeService,
     position_service: PositionService,
@@ -2957,10 +3071,13 @@ async def entry_loop(
                 log.info("entry_loop_collector_only_complete")
                 return
 
-            if not is_market_open():
-                await asyncio.sleep(30)
+            market_check_now = now_utc()
+            if not _check_market_open(market_check_now):
+                entry_settings = getattr(getattr(trade_service, "config", None), "entry", None)
+                await asyncio.sleep(_market_closed_sleep_seconds(market_check_now, entry_settings))
                 continue
 
+            attempt_started_at: dt.datetime | None = None
             # If no active position, try entry
             if active_trade is None:
                 if broker_gate is not None and broker_gate.unsafe:
@@ -2982,6 +3099,7 @@ async def entry_loop(
                         )
                     outcome = EntryOutcome.FAILED
                     try:
+                        attempt_started_at = now_utc()
                         result = await trade_service.attempt_entry()
                         if consecutive_errors >= ENTRY_LOOP_ERROR_THRESHOLD:
                             clear_readiness("entry_loop_repeated_failures")
@@ -3015,6 +3133,7 @@ async def entry_loop(
                             if completed and completed.outcome == EntryOutcome.TIMED_OUT:
                                 latch_expired_entry(completed.intent_id)
                 except Exception as e:
+                    attempt_started_at = None
                     log.error("entry_loop_error", error=str(e))
                     if isinstance(
                         e,
@@ -3050,7 +3169,15 @@ async def entry_loop(
                     except Exception as audit_error:
                         log.error("entry_loop_audit_error", error=str(audit_error))
 
-            await asyncio.sleep(15)
+            entry_settings = getattr(getattr(trade_service, "config", None), "entry", None)
+            await asyncio.sleep(
+                _entry_loop_sleep_seconds(
+                    now_utc(),
+                    entry_settings,
+                    active_trade_open=active_trade is not None,
+                    attempt_started_at=attempt_started_at if consecutive_errors == 0 else None,
+                )
+            )
     finally:
         # The monitor runs outside main()'s TaskGroup: stop it before main() closes
         # the broker client and DB it uses.

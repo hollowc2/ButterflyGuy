@@ -1396,13 +1396,36 @@ def load_subminute_session(
             stem = stem[: -len(".jsonl.zst")]
         elif stem.endswith(".jsonl"):
             stem = stem[: -len(".jsonl")]
+        file_date: dt.date | None = None
+        try:
+            file_date = dt.date.fromisoformat(stem)
+        except ValueError:
+            file_date = None
         if session_date is None:
-            session_date = dt.date.fromisoformat(stem)
+            if file_date is None:
+                raise ValueError(
+                    f"could not determine session_date from filename {target.name!r}"
+                )
+            session_date = file_date
+        elif file_date is not None and file_date != session_date:
+            raise ValueError(
+                f"sub-minute filename date {file_date.isoformat()} conflicts with "
+                f"requested session_date {session_date.isoformat()}"
+            )
         manifest_file = target.parent / f"{stem}.manifest.json"
+
+    if session_date is None:
+        raise ValueError("could not determine session_date")
+    session_key = session_date.isoformat()
 
     manifest: dict[str, Any] = {}
     if manifest_file.exists():
         manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        if manifest.get("session_key") is not None and str(manifest["session_key"]) != session_key:
+            raise ValueError(
+                f"sub-minute manifest session_key {manifest['session_key']!r} conflicts "
+                f"with session_date {session_key!r}"
+            )
 
     if (
         verify_manifest_hash
@@ -1424,10 +1447,6 @@ def load_subminute_session(
         raw_lines = raw_text.splitlines()
     else:
         raw_lines = journal_file.read_text(encoding="utf-8").splitlines()
-
-    if session_date is None:
-        raise ValueError("could not determine session_date")
-    session_key = session_date.isoformat()
 
     prof_overrides = dict(profile_overrides or {})
     profile = _profile_from_config(
@@ -1505,8 +1524,19 @@ def load_subminute_session(
         spot_raw = tick.get("spot")
         if spot_raw is None:
             continue
+        if tick.get("session_key") is not None and str(tick["session_key"]) != session_key:
+            raise ValueError(
+                f"sub-minute tick session_key {tick['session_key']!r} conflicts "
+                f"with session_date {session_key!r}"
+            )
         spot_price = float(spot_raw)
         receipt_ts = parse_utc(tick["receipt_ts"])
+        tick_et_date = session_date_et(receipt_ts)
+        if tick_et_date != session_date:
+            raise ValueError(
+                f"sub-minute tick receipt_ts ET date {tick_et_date.isoformat()} conflicts "
+                f"with session_date {session_key}"
+            )
         snapshot_ts = (
             parse_utc(tick["scheduled_ts"]) if tick.get("scheduled_ts") else receipt_ts
         )

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import datetime as dt
 import json
 import logging
+import math
 import shlex
 import sys
 from collections.abc import Iterator
@@ -41,6 +43,46 @@ def _quiet_logs() -> Iterator[None]:
         structlog.configure(**saved)
 
 
+def _assert_writable_run_dir(
+    out_dir: Path,
+    run_id: str,
+    *,
+    artifact_names: tuple[str, ...] = ("result.json", "event_ledger.jsonl", "run_metadata.json"),
+) -> Path:
+    canonical_v1 = (
+        REPO_ROOT / "reports" / "research" / "spx-fill-aware-prereg-v1"
+    ).resolve()
+    resolved_out = out_dir.resolve()
+    target = out_dir / run_id
+    resolved_target = target.resolve()
+    if (
+        resolved_out == canonical_v1
+        or resolved_out.is_relative_to(canonical_v1)
+        or resolved_target == canonical_v1
+        or resolved_target.is_relative_to(canonical_v1)
+    ):
+        raise SystemExit(
+            "refusing to write diagnostic/working-tree CLI output into canonical frozen v1 "
+            "study directory; use a separate --out directory or "
+            "deploy/spx-prospective/run_fill_aware.py"
+        )
+    if target.is_symlink():
+        raise SystemExit(f"refusing to write into symlink run directory: {target}")
+    if target.exists() and not target.is_dir():
+        raise SystemExit(f"refusing to write into non-directory path: {target}")
+    prov_path = target / "provenance.json"
+    if prov_path.exists() or prov_path.is_symlink():
+        raise SystemExit(
+            f"refusing to overwrite frozen/provenance-bearing run directory: {target}"
+        )
+    for artifact_name in artifact_names:
+        if (target / artifact_name).is_symlink():
+            raise SystemExit(
+                f"refusing to overwrite symlink artifact: {target / artifact_name}"
+            )
+    return target
+
+
 def _write_single_result(
     *,
     result: SessionReplayResult,
@@ -49,7 +91,7 @@ def _write_single_result(
     command: str,
     extra_metadata: dict[str, Any] | None = None,
 ) -> Path:
-    target = out_dir / run_id
+    target = _assert_writable_run_dir(out_dir, run_id)
     target.mkdir(parents=True, exist_ok=True)
     summary_payload = {
         "session_key": result.session_key,
@@ -189,6 +231,88 @@ def _cmd_reconstruct_impl(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_positive_close(value: Any, *, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SystemExit(f"{label} must be a positive finite number, got {value!r}")
+    try:
+        val = float(value)
+    except OverflowError as exc:
+        raise SystemExit(f"{label} must be a positive finite number, got {value!r}") from exc
+    if not math.isfinite(val) or val <= 0.0:
+        raise SystemExit(f"{label} must be a positive finite number, got {value!r}")
+    return val
+
+
+def _lookup_official_close_json(path: Path, session_key: str) -> float:
+    if not path.is_file():
+        raise SystemExit(f"--official-closes-json not found: {path}")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"--official-closes-json is not valid JSON ({path}): {exc}") from exc
+    if not isinstance(payload, dict):
+        raise SystemExit(f"--official-closes-json must be a JSON object: {path}")
+
+    mapping: Any = payload
+    if "closes" in payload and isinstance(payload["closes"], dict) and session_key not in payload:
+        mapping = payload["closes"]
+
+    if session_key not in mapping:
+        raise SystemExit(
+            f"--official-closes-json ({path}) has no entry for session {session_key!r}"
+        )
+    entry = mapping[session_key]
+    if entry is None:
+        raise SystemExit(
+            f"--official-closes-json[{session_key!r}] is null; expected a positive finite number"
+        )
+    if isinstance(entry, dict):
+        if "official_close" in entry:
+            raw = entry["official_close"]
+            label = f"--official-closes-json[{session_key!r}].official_close"
+        elif "close" in entry:
+            raw = entry["close"]
+            label = f"--official-closes-json[{session_key!r}].close"
+        else:
+            raise SystemExit(
+                f"--official-closes-json[{session_key!r}] missing 'official_close' or 'close'"
+            )
+        if raw is None:
+            raise SystemExit(f"{label} is null; expected a positive finite number")
+        return _parse_positive_close(raw, label=label)
+    return _parse_positive_close(entry, label=f"--official-closes-json[{session_key!r}]")
+
+
+def _resolve_external_official_close(
+    *,
+    explicit_close: float | None,
+    closes_json_path: str | None,
+    session_key: str | None,
+) -> tuple[float | None, str | None]:
+    explicit_val: float | None = None
+    if explicit_close is not None:
+        explicit_val = _parse_positive_close(explicit_close, label="--official-close")
+
+    json_val: float | None = None
+    if closes_json_path is not None:
+        if not session_key:
+            raise SystemExit("--date YYYY-MM-DD is required with --official-closes-json")
+        json_val = _lookup_official_close_json(Path(closes_json_path), session_key)
+
+    if explicit_val is not None and json_val is not None:
+        if abs(explicit_val - json_val) > 1e-6:
+            raise SystemExit(
+                f"conflicting official close values for {session_key}: "
+                f"--official-close={explicit_val} vs --official-closes-json={json_val}"
+            )
+        return explicit_val, "cli_official_close"
+    if explicit_val is not None:
+        return explicit_val, "cli_official_close"
+    if json_val is not None:
+        return json_val, f"official_closes_json:{closes_json_path}"
+    return None, None
+
+
 def cmd_simulate(args: argparse.Namespace) -> int:
     with _quiet_logs():
         return _cmd_simulate_impl(args)
@@ -217,6 +341,34 @@ def _cmd_simulate_impl(args: argparse.Namespace) -> int:
         apply_finding11_delay=bool(args.apply_finding11_delay),
     )
 
+    input_modes = [
+        flag
+        for flag, val in (
+            ("--session-json", args.session_json),
+            ("--subminute-dir", args.subminute_dir),
+            ("--dataset-dir", args.dataset_dir),
+            ("--audit-root", args.audit_root),
+        )
+        if val
+    ]
+    if len(input_modes) == 0:
+        raise SystemExit(
+            "provide one of --session-json, --subminute-dir, --dataset-dir, or --audit-root"
+        )
+    if len(input_modes) > 1:
+        raise SystemExit(
+            f"provide only one input mode, got: {', '.join(input_modes)}"
+        )
+
+    req_date: dt.date | None = None
+    canonical_date: str | None = None
+    if args.date is not None:
+        try:
+            req_date = dt.date.fromisoformat(args.date)
+        except ValueError as exc:
+            raise SystemExit(f"invalid --date (expected YYYY-MM-DD): {args.date!r}") from exc
+        canonical_date = req_date.isoformat()
+
     profile_overrides = None
     if args.profile_overrides:
         if not args.subminute_dir:
@@ -227,41 +379,59 @@ def _cmd_simulate_impl(args: argparse.Namespace) -> int:
 
     if args.session_json:
         sim_input = load_standalone_session_json(Path(args.session_json), config)
+        if canonical_date is not None and canonical_date != sim_input.session_key:
+            raise SystemExit(
+                f"--date {canonical_date!r} conflicts with session JSON "
+                f"session_key {sim_input.session_key!r}"
+            )
     elif args.subminute_dir:
         sub_path = Path(args.subminute_dir)
-        sub_date = dt.date.fromisoformat(args.date) if args.date else None
-        if sub_path.is_dir() and sub_date is None:
+        if sub_path.is_dir() and req_date is None:
             raise SystemExit("--date YYYY-MM-DD is required with --subminute-dir directory")
-        sim_input = load_subminute_session(
-            sub_path, sub_date, config, profile_overrides=profile_overrides
-        )
+        try:
+            sim_input = load_subminute_session(
+                sub_path,
+                req_date,
+                config,
+                profile_overrides=profile_overrides,
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
     elif args.dataset_dir:
-        if not args.date:
+        if req_date is None:
             raise SystemExit("--date YYYY-MM-DD is required with --dataset-dir")
         sim_input = load_research_dataset_session(
             Path(args.dataset_dir),
-            dt.date.fromisoformat(args.date),
+            req_date,
             config,
         )
-    elif args.audit_root:
-        if not args.date:
+    else:
+        if canonical_date is None:
             raise SystemExit("--date YYYY-MM-DD is required with --audit-root in simulate")
         bundle = load_pilot_audit_bundle(Path(args.audit_root), REPO_ROOT, config)
-        if args.date not in bundle["simulation_inputs"]:
-            raise SystemExit(f"session {args.date} not found in audit bundle")
-        sim_input = bundle["simulation_inputs"][args.date]
-    else:
-        raise SystemExit(
-            "provide one of --session-json, --subminute-dir, --dataset-dir, or --audit-root"
-        )
+        if canonical_date not in bundle["simulation_inputs"]:
+            raise SystemExit(f"session {canonical_date} not found in audit bundle")
+        sim_input = bundle["simulation_inputs"][canonical_date]
+
+    ext_close, ext_close_source = _resolve_external_official_close(
+        explicit_close=args.official_close,
+        closes_json_path=args.official_closes_json,
+        session_key=sim_input.session_key,
+    )
+    if ext_close is not None:
+        sim_input = dataclasses.replace(sim_input, official_close=ext_close)
 
     res = run_independent_simulation(sim_input, config, scenario)
+    extra_meta: dict[str, Any] = {"session_profile": sim_input.profile.__dict__}
+    if ext_close is not None:
+        extra_meta["official_close_override"] = ext_close
+        extra_meta["official_close_source"] = ext_close_source
     out_path = _write_single_result(
         result=res,
         out_dir=Path(args.out),
         run_id=args.run_id or f"simulate_{res.session_key}_{scenario.scenario_id}",
         command=" ".join(shlex.quote(x) for x in sys.argv),
-        extra_metadata={"session_profile": sim_input.profile.__dict__},
+        extra_metadata=extra_meta,
     )
     print(
         json.dumps(
@@ -296,6 +466,18 @@ def _cmd_compare_impl(args: argparse.Namespace) -> int:
         write_comparison_artifacts,
     )
 
+    run_id = args.run_id or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%MZ")
+    _assert_writable_run_dir(
+        Path(args.out),
+        run_id,
+        artifact_names=(
+            "session_comparison.csv",
+            "event_ledger.jsonl",
+            "summary.json",
+            "report.md",
+            "run_metadata.json",
+        ),
+    )
     config = load_config(Path(args.config))
     audit_root = Path(args.audit_root)
     comparison = build_pilot_comparison(
@@ -303,7 +485,6 @@ def _cmd_compare_impl(args: argparse.Namespace) -> int:
         repo_root=REPO_ROOT,
         config=config,
     )
-    run_id = args.run_id or dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%MZ")
     out_dir = write_comparison_artifacts(
         comparison=comparison,
         out_dir=Path(args.out),
@@ -374,6 +555,28 @@ def _attach_subcommands(sub: argparse._SubParsersAction) -> None:
         "--profile-overrides",
         default=None,
         help="JSON object of SessionProfile overrides (with --subminute-dir only)",
+    )
+    sim.add_argument(
+        "--official-close",
+        type=float,
+        default=None,
+        help=(
+            "Explicit official SPX close price for EOD cash settlement; replaces any "
+            "native/manifest close (if both --official-close and --official-closes-json "
+            "are given, they must agree; diagnostic/v2 only; frozen "
+            "prereg/spx-fill-aware-v1 runs omit this flag)."
+        ),
+    )
+    sim.add_argument(
+        "--official-closes-json",
+        default=None,
+        help=(
+            "Path to JSON mapping session dates to official SPX closes (supports "
+            "{date: float}, {date: {official_close: float}}, or {closes: {...}}); "
+            "replaces any native/manifest close and requires a matching non-null entry "
+            "(if both --official-close and --official-closes-json are given, they must "
+            "agree; diagnostic/v2 only; frozen prereg/spx-fill-aware-v1 runs omit this flag)."
+        ),
     )
     sim.add_argument("--dataset-dir", default=None)
     sim.add_argument("--audit-root", default=None)

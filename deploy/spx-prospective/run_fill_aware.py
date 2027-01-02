@@ -14,6 +14,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,13 +59,90 @@ def _engine_sha256(bundle: Path) -> str:
     if not root.exists():
         raise RuntimeError(f"fill_aware directory missing in bundle: {root}")
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*.py")):
+    for path in sorted(root.rglob("*.py"), key=lambda p: p.relative_to(bundle).as_posix()):
         rel = path.relative_to(bundle).as_posix()
         digest.update(rel.encode("utf-8"))
         digest.update(b"\0")
         digest.update(health.sha256_file(path).encode("utf-8"))
         digest.update(b"\n")
     return digest.hexdigest()
+
+
+def expected_frozen_engine_sha256(repo: Path) -> str:
+    """Compute the deterministic fill_aware engine SHA-256 directly from the pinned git commit."""
+    commit = health.FILL_AWARE_COMMIT
+    proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "ls-tree",
+            "-r",
+            "--name-only",
+            commit,
+            "--",
+            "src/butterfly_guy/research/fill_aware",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git ls-tree failed for {commit} in {repo}: {proc.stderr.strip()}"
+        )
+    rel_paths = sorted(
+        line.strip()
+        for line in proc.stdout.splitlines()
+        if line.strip().endswith(".py")
+    )
+    if not rel_paths:
+        raise RuntimeError(
+            f"no fill_aware Python sources found at {commit} in {repo}"
+        )
+    digest = hashlib.sha256()
+    for rel in rel_paths:
+        blob = health._git_blob_bytes(repo, f"{commit}:{rel}")
+        if blob is None:
+            raise RuntimeError(f"git show failed for {commit}:{rel}")
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(blob).hexdigest().encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def _locate_subminute_inputs(subminute_dir: Path, date: str) -> tuple[Path | None, Path | None]:
+    """Locate the sub-minute archive and optional manifest without following file symlinks."""
+    sub = subminute_dir.resolve()
+    if sub.is_dir():
+        archive_path: Path | None = None
+        for suffix in (".jsonl.zst", ".jsonl"):
+            cand = sub / f"{date}{suffix}"
+            if cand.is_symlink():
+                raise RuntimeError(f"refusing symlink subminute archive: {cand}")
+            if cand.is_file():
+                archive_path = cand
+                break
+        manifest_cand = sub / f"{date}.manifest.json"
+        if manifest_cand.is_symlink():
+            raise RuntimeError(f"refusing symlink subminute manifest: {manifest_cand}")
+        manifest_path = manifest_cand if manifest_cand.is_file() else None
+        return archive_path, manifest_path
+    if subminute_dir.is_symlink():
+        raise RuntimeError(f"refusing symlink subminute input: {subminute_dir}")
+    if sub.is_file():
+        stem = sub.name
+        if stem.endswith(".jsonl.zst"):
+            stem = stem[: -len(".jsonl.zst")]
+        elif stem.endswith(".jsonl"):
+            stem = stem[: -len(".jsonl")]
+        manifest_cand = sub.parent / f"{stem}.manifest.json"
+        if manifest_cand.is_symlink():
+            raise RuntimeError(f"refusing symlink subminute manifest: {manifest_cand}")
+        manifest_path = manifest_cand if manifest_cand.is_file() else None
+        return sub, manifest_path
+    return None, None
 
 
 def _inline_launcher_code(bundle: Path, cli_args: list[str]) -> str:
@@ -156,15 +234,44 @@ def run_frozen_fill_aware(
     if run_dir.exists() or run_dir.is_symlink():
         raise FileExistsError(f"refusing to overwrite run: {run_dir}")
 
+    archive_path, manifest_path = _locate_subminute_inputs(subminute_dir, date)
+    input_is_file = subminute_dir.resolve().is_file()
+
     with tempfile.TemporaryDirectory(dir=out_dir, prefix=".fill-aware-") as scratch:
-        stage = Path(scratch)
+        scratch_root = Path(scratch)
+        input_snapshot = scratch_root / "inputs"
+        output_stage = scratch_root / "out"
+        input_snapshot.mkdir(parents=True, exist_ok=True)
+        output_stage.mkdir(parents=True, exist_ok=True)
+        snap_archive: Path | None = None
+        snap_manifest: Path | None = None
+        if archive_path is not None:
+            snap_archive = input_snapshot / archive_path.name
+            shutil.copy2(archive_path, snap_archive)
+        if manifest_path is not None:
+            snap_manifest = input_snapshot / manifest_path.name
+            shutil.copy2(manifest_path, snap_manifest)
+
+        input_archive_file = snap_archive.name if snap_archive is not None else None
+        input_archive_sha256 = (
+            health.sha256_file(snap_archive) if snap_archive is not None else None
+        )
+        input_manifest_sha256 = (
+            health.sha256_file(snap_manifest) if snap_manifest is not None else None
+        )
+
+        sim_subminute_arg = (
+            snap_archive.resolve()
+            if input_is_file and snap_archive is not None
+            else input_snapshot.resolve()
+        )
         eff_scenario_id = scenario_id or f"prereg_v1_{fill_policy}"
         profile_path = bundle_dir / health.FILL_AWARE_PROFILE_REL
         cli_args = [
             "fill-aware",
             "simulate",
             "--subminute-dir",
-            str(subminute_dir.resolve()),
+            str(sim_subminute_arg),
             "--date",
             date,
             "--profile-overrides",
@@ -174,7 +281,7 @@ def run_frozen_fill_aware(
             "--scenario-id",
             eff_scenario_id,
             "--out",
-            str(stage),
+            str(output_stage),
             "--run-id",
             eff_run_id,
         ]
@@ -193,7 +300,7 @@ def run_frozen_fill_aware(
             detail = (proc.stderr or proc.stdout).strip()
             raise RuntimeError(f"frozen fill-aware simulation failed ({proc.returncode}): {detail}")
 
-        staged = stage / eff_run_id
+        staged = output_stage / eff_run_id
         if staged.is_symlink() or not staged.is_dir():
             raise RuntimeError("missing or unsafe staged run directory")
         for name in ("result.json", "event_ledger.jsonl", "run_metadata.json"):
@@ -212,6 +319,12 @@ def run_frozen_fill_aware(
             "fill_policy": fill_policy,
             "scenario_id": eff_scenario_id,
             "run_id": eff_run_id,
+            "input_archive_file": input_archive_file,
+            "input_archive_sha256": input_archive_sha256,
+            "input_manifest_sha256": input_manifest_sha256,
+            "result_sha256": health.sha256_file(staged / "result.json"),
+            "event_ledger_sha256": health.sha256_file(staged / "event_ledger.jsonl"),
+            "run_metadata_sha256": health.sha256_file(staged / "run_metadata.json"),
         }
         health.write_json_atomic(staged / "provenance.json", provenance)
         with health.file_lock(out_dir / ".fill-aware.lock"):

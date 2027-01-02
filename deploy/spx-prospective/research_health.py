@@ -1380,13 +1380,55 @@ def build_regime_health(
     }
 
 
-def _fill_aware_known_sessions(repo: Path) -> list[str]:
+def _fill_aware_pilot_entries(repo: Path) -> list[Any]:
     path = repo / FILL_AWARE_STUDY_REL / "pilot-sessions.json"
     if not path.exists():
         return []
     payload = read_json(path)
-    dates = payload.get("sessions") if isinstance(payload, dict) else payload
-    return sorted(str(item["date"] if isinstance(item, dict) else item) for item in dates or [])
+    entries = payload.get("sessions") if isinstance(payload, dict) else payload
+    return list(entries or [])
+
+
+def _fill_aware_known_sessions(repo: Path) -> list[str]:
+    return sorted(
+        str(item["date"] if isinstance(item, dict) else item)
+        for item in _fill_aware_pilot_entries(repo)
+    )
+
+
+def _fill_aware_manual_close_from_pilot_sessions(repo: Path) -> set[str]:
+    dates: set[str] = set()
+    for item in _fill_aware_pilot_entries(repo):
+        if isinstance(item, dict) and (
+            item.get("disposition") == "manual_close" or item.get("manual_close") is True
+        ):
+            if item.get("date"):
+                dates.add(str(item["date"]))
+    return dates
+
+
+def _fill_aware_evidence_has_manual_close(study: Path, date_str: str) -> bool:
+    ev_path = study / f"{date_str}-evidence" / "evidence.redacted.json"
+    if not ev_path.is_file():
+        return False
+    try:
+        payload = read_json(ev_path)
+    except Exception:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    for trade in payload.get("trades") or ():
+        if not isinstance(trade, dict):
+            continue
+        trade_date = str(trade.get("trade_date") or "")[:10]
+        if trade_date != date_str:
+            continue
+        underlying = trade.get("underlying")
+        if underlying and underlying != "SPX":
+            continue
+        if trade.get("exit_reason") == "manual_close":
+            return True
+    return False
 
 
 def classify_fill_aware_disposition(
@@ -1415,27 +1457,31 @@ def build_fill_aware_health(
     known = _fill_aware_known_sessions(repo)
     present: list[str] = []
     unresolved: list[str] = []
-    manual_closes: list[str] = []
-    if scored_dates is None:
-        for date_str in known:
-            if (study / f"{date_str}-scorecard.md").exists():
-                present.append(date_str)
-            result_paths = sorted(study.glob(f"{date_str}_*/result.json"))
-            for result_path in result_paths:
-                result = read_json(result_path)
-                disposition = classify_fill_aware_disposition(
-                    exit_reason=result.get("exit_reason"),
-                    manual_intervention=bool(
-                        (result.get("metadata") or {}).get("manual_intervention")
-                    ),
-                    outcome_status=result.get("outcome_status"),
-                )
-                if disposition == "unresolved":
-                    unresolved.append(date_str)
-                if disposition == "manual_close_counted_separately":
-                    manual_closes.append(date_str)
-    else:
+    manual_closes: list[str] = list(_fill_aware_manual_close_from_pilot_sessions(repo))
+    for date_str in known:
+        if scored_dates is None and (study / f"{date_str}-scorecard.md").exists():
+            present.append(date_str)
+        if _fill_aware_evidence_has_manual_close(study, date_str):
+            manual_closes.append(date_str)
+        for policy in ("touch_only", "mid_cross_deterministic"):
+            result_path = study / f"{date_str}_{policy}" / "result.json"
+            if not result_path.is_file():
+                continue
+            result = read_json(result_path)
+            disposition = classify_fill_aware_disposition(
+                exit_reason=result.get("exit_reason"),
+                manual_intervention=bool(
+                    (result.get("metadata") or {}).get("manual_intervention")
+                ),
+                outcome_status=result.get("outcome_status"),
+            )
+            if disposition == "unresolved":
+                unresolved.append(date_str)
+            if disposition == "manual_close_counted_separately":
+                manual_closes.append(date_str)
+    if scored_dates is not None:
         present = sorted(scored_dates)
+    unresolved_dates = sorted(set(unresolved))
     missing = sorted(set(known) - set(present))
     expected_commit = FILL_AWARE_COMMIT
     ok = tag_commit == expected_commit
@@ -1451,8 +1497,8 @@ def build_fill_aware_health(
         "manual_close_sessions": sorted(set(manual_closes)),
         "missing_eligible_sessions": missing,
         "missing_eligible_session_count": len(missing),
-        "unresolved_sessions": len(unresolved),
-        "unresolved_session_dates": sorted(set(unresolved)),
+        "unresolved_sessions": len(unresolved_dates),
+        "unresolved_session_dates": unresolved_dates,
     }
 
 

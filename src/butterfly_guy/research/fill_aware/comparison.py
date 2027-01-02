@@ -1126,7 +1126,42 @@ def write_comparison_artifacts(
     command: str,
 ) -> Path:
     """Write deterministic comparison outputs plus run_metadata.json to ``out_dir / run_id``."""
+    canonical_v1 = (
+        repo_root / "reports" / "research" / "spx-fill-aware-prereg-v1"
+    ).resolve()
+    resolved_out = out_dir.resolve()
     target_dir = out_dir / run_id
+    resolved_target = target_dir.resolve()
+    if (
+        resolved_out == canonical_v1
+        or resolved_out.is_relative_to(canonical_v1)
+        or resolved_target == canonical_v1
+        or resolved_target.is_relative_to(canonical_v1)
+    ):
+        raise ValueError(
+            "refusing to write comparison artifacts into canonical frozen v1 study directory: "
+            f"{target_dir}"
+        )
+    if target_dir.is_symlink():
+        raise ValueError(f"refusing to write comparison artifacts into symlink: {target_dir}")
+    if target_dir.exists() and not target_dir.is_dir():
+        raise ValueError(f"refusing to write comparison artifacts into non-directory: {target_dir}")
+    prov_path = target_dir / "provenance.json"
+    if prov_path.exists() or prov_path.is_symlink():
+        raise ValueError(
+            f"refusing to overwrite frozen/provenance-bearing run directory: {target_dir}"
+        )
+    for artifact_name in (
+        "session_comparison.csv",
+        "event_ledger.jsonl",
+        "summary.json",
+        "report.md",
+        "run_metadata.json",
+    ):
+        if (target_dir / artifact_name).is_symlink():
+            raise ValueError(
+                f"refusing to overwrite symlink artifact: {target_dir / artifact_name}"
+            )
     target_dir.mkdir(parents=True, exist_ok=True)
 
     csv_str = _csv_text(comparison["session_rows"])
